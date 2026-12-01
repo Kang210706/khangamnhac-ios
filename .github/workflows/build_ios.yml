@@ -1,0 +1,38 @@
+﻿name: Build Khang Music iOS IPA
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    name: Build Unsigned IPA
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          channel: 'stable'
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Build iOS without codesigning
+        run: flutter build ios --release --no-codesign
+
+      - name: Package Runner.ipa
+        run: |
+          mkdir -p build/ios/ipa/Payload
+          cp -r build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
+          cd build/ios/ipa && zip -r Runner.ipa Payload
+
+      - name: Upload Runner.ipa artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KhangMusic-iOS-IPA
+          path: build/ios/ipa/Runner.ipa
