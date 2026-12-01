@@ -1,0 +1,910 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:math';
+import 'package:flutter/foundation.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
+import '../models/music_models.dart';
+import '../services/audio_handler.dart';
+import '../services/lyrics_service.dart';
+import '../services/music_api_service.dart';
+import '../services/offline_download_service.dart';
+import '../services/supabase_sync_service.dart';
+
+class AppState extends ChangeNotifier {
+  final KhangAudioHandler audioHandler;
+
+  static const String _kThemeKey = 'khang_theme';
+  static const String _kCrossfadeEnabledKey = 'khang_crossfade_enabled';
+  static const String _kCrossfadeDurationKey = 'khang_crossfade_duration';
+  static const String _kNormalizeVolumeKey = 'khang_normalize_volume';
+  static const String _kLikedSongsKey = 'khang_liked_songs';
+  static const String _kPlaylistsKey = 'khang_custom_playlists';
+  static const String _kHistoryKey = 'khang_history';
+  static const String _kPlayRecordsKey = 'khang_play_records';
+  static const String _kFollowedArtistsKey = 'khang_followed_artists';
+  static const String _kSearchHistoryKey = 'khang_search_history';
+  static const String _kSettingsUpdatedAtKey = 'khang_settings_updated_at';
+
+  bool _isLightTheme = false;
+  bool _crossfadeEnabled = false;
+  int _crossfadeDuration = 3;
+  bool _normalizeVolume = false;
+  int _settingsUpdatedAt = 0;
+
+  AuthUserProfile? _authUser;
+  CloudSyncStatus _syncStatus = CloudSyncStatus.idle;
+  StreamSubscription<AuthState>? _authSub;
+
+  List<Playlist> _homeShelves = [];
+  bool _isLoadingHome = false;
+
+  List<Track> _likedSongs = [];
+  List<Playlist> _customPlaylists = [];
+  List<Track> _history = [];
+  List<PlayHistoryRecord> _playRecords = [];
+  List<FollowedArtist> _followedArtists = [];
+  List<String> _searchHistory = [];
+
+  String _searchQuery = '';
+  List<Track> _searchTracks = [];
+  List<ArtistSearchResult> _searchArtists = [];
+  bool _isSearching = false;
+  Timer? _searchDebounce;
+
+  List<DownloadRecord> _downloads = [];
+  final Map<String, int> _downloadProgress = {};
+
+  Track? _currentTrack;
+  List<Track> _queue = [];
+  bool _isPlaying = false;
+  bool _isLoadingStream = false;
+  Duration _position = Duration.zero;
+  Duration _duration = Duration.zero;
+  bool _isShuffle = false;
+  RepeatMode _repeatMode = RepeatMode.off;
+
+  LyricsResult _currentLyrics = const LyricsResult();
+  bool _isLoadingLyrics = false;
+
+  String? _statusNotice;
+  Timer? _noticeTimer;
+  bool _applyingRemote = false;
+
+  AppState({required this.audioHandler}) {
+    _bindAudioStreams();
+  }
+
+  bool get isLightTheme => _isLightTheme;
+  bool get crossfadeEnabled => _crossfadeEnabled;
+  int get crossfadeDuration => _crossfadeDuration;
+  bool get normalizeVolume => _normalizeVolume;
+  AuthUserProfile? get authUser => _authUser;
+  CloudSyncStatus get syncStatus => _syncStatus;
+
+  List<Playlist> get homeShelves => _homeShelves;
+  bool get isLoadingHome => _isLoadingHome;
+
+  List<Track> get likedSongs => _likedSongs;
+  Set<String> get likedTrackIds => _likedSongs.map((t) => t.id).toSet();
+  List<Playlist> get customPlaylists => _customPlaylists;
+  List<Track> get history => _history;
+  List<PlayHistoryRecord> get playRecords => _playRecords;
+  List<FollowedArtist> get followedArtists => _followedArtists;
+  List<String> get searchHistory => _searchHistory;
+
+  String get searchQuery => _searchQuery;
+  List<Track> get searchTracks => _searchTracks;
+  List<ArtistSearchResult> get searchArtists => _searchArtists;
+  bool get isSearching => _isSearching;
+
+  List<DownloadRecord> get downloads => _downloads;
+  Set<String> get downloadedTrackIds =>
+      _downloads.map((d) => d.track.id).toSet();
+  Map<String, int> get downloadProgress => _downloadProgress;
+
+  Track? get currentTrack => _currentTrack;
+  List<Track> get queue => _queue;
+  bool get isPlaying => _isPlaying;
+  bool get isLoadingStream => _isLoadingStream;
+  Duration get position => _position;
+  Duration get duration => _duration;
+  bool get isShuffle => _isShuffle;
+  RepeatMode get repeatMode => _repeatMode;
+
+  LyricsResult get currentLyrics => _currentLyrics;
+  bool get isLoadingLyrics => _isLoadingLyrics;
+  String? get statusNotice => _statusNotice;
+
+  void _bindAudioStreams() {
+    audioHandler.onSkipNextCallback = () => skipNext();
+    audioHandler.onSkipPreviousCallback = () => skipPrevious();
+    audioHandler.onTrackCompletedCallback = () => _handleTrackCompleted();
+
+    audioHandler.player.playingStream.listen((playing) {
+      if (_isPlaying != playing) {
+        _isPlaying = playing;
+        notifyListeners();
+      }
+    });
+
+    audioHandler.player.positionStream.listen((pos) {
+      _position = pos;
+      notifyListeners();
+    });
+
+    audioHandler.player.durationStream.listen((dur) {
+      if (dur != null) {
+        _duration = dur;
+        notifyListeners();
+      }
+    });
+  }
+
+  Future<void> init() async {
+    await _loadLocalState();
+    _downloads = await OfflineDownloadService.loadDownloads();
+    notifyListeners();
+
+    _initAuthListener();
+    unawaited(refreshHome());
+  }
+
+  void showNotice(String message) {
+    _statusNotice = message;
+    notifyListeners();
+    _noticeTimer?.cancel();
+    _noticeTimer = Timer(const Duration(seconds: 3), () {
+      _statusNotice = null;
+      notifyListeners();
+    });
+  }
+
+  Future<void> _loadLocalState() async {
+    final prefs = await SharedPreferences.getInstance();
+    _isLightTheme = prefs.getString(_kThemeKey) == 'light';
+    _crossfadeEnabled = prefs.getBool(_kCrossfadeEnabledKey) ?? false;
+    final savedDur = prefs.getInt(_kCrossfadeDurationKey) ?? 3;
+    _crossfadeDuration =
+        [3, 5, 8, 10].contains(savedDur) ? savedDur : 3;
+    _normalizeVolume = prefs.getBool(_kNormalizeVolumeKey) ?? false;
+    _settingsUpdatedAt = prefs.getInt(_kSettingsUpdatedAtKey) ?? 0;
+
+    _likedSongs = _decodeTrackList(prefs.getString(_kLikedSongsKey));
+    _history = _decodeTrackList(prefs.getString(_kHistoryKey));
+    _customPlaylists = _decodePlaylistList(prefs.getString(_kPlaylistsKey));
+    _followedArtists = _decodeArtistList(prefs.getString(_kFollowedArtistsKey));
+    _playRecords = _decodePlayRecords(prefs.getString(_kPlayRecordsKey));
+    _searchHistory = prefs.getStringList(_kSearchHistoryKey) ?? [];
+  }
+
+  List<Track> _decodeTrackList(String? raw) {
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final list = jsonDecode(raw);
+      if (list is! List) return [];
+      return list
+          .whereType<Map>()
+          .map((e) => Track.fromJson(Map<String, dynamic>.from(e)))
+          .where((t) => t.id.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  List<Playlist> _decodePlaylistList(String? raw) {
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final list = jsonDecode(raw);
+      if (list is! List) return [];
+      return list
+          .whereType<Map>()
+          .map((e) => Playlist.fromJson(Map<String, dynamic>.from(e)))
+          .where((p) => p.id.startsWith('pl-custom-'))
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  List<FollowedArtist> _decodeArtistList(String? raw) {
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final list = jsonDecode(raw);
+      if (list is! List) return [];
+      return list
+          .whereType<Map>()
+          .map((e) => FollowedArtist.fromJson(Map<String, dynamic>.from(e)))
+          .where((a) => a.name.trim().isNotEmpty)
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  List<PlayHistoryRecord> _decodePlayRecords(String? raw) {
+    if (raw == null || raw.isEmpty) return [];
+    try {
+      final list = jsonDecode(raw);
+      if (list is! List) return [];
+      return list
+          .whereType<Map>()
+          .map((e) => PlayHistoryRecord.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+    } catch (_) {
+      return [];
+    }
+  }
+
+  Future<void> _persistLocalLibrary() async {
+    final prefs = await SharedPreferences.getInstance();
+    await Future.wait([
+      prefs.setString(_kThemeKey, _isLightTheme ? 'light' : 'dark'),
+      prefs.setBool(_kCrossfadeEnabledKey, _crossfadeEnabled),
+      prefs.setInt(_kCrossfadeDurationKey, _crossfadeDuration),
+      prefs.setBool(_kNormalizeVolumeKey, _normalizeVolume),
+      prefs.setInt(_kSettingsUpdatedAtKey, _settingsUpdatedAt),
+      prefs.setString(
+        _kLikedSongsKey,
+        jsonEncode(_likedSongs.map((t) => t.toJson()).toList()),
+      ),
+      prefs.setString(
+        _kPlaylistsKey,
+        jsonEncode(_customPlaylists.map((p) => p.toJson()).toList()),
+      ),
+      prefs.setString(
+        _kHistoryKey,
+        jsonEncode(_history.take(60).map((t) => t.toJson()).toList()),
+      ),
+      prefs.setString(
+        _kFollowedArtistsKey,
+        jsonEncode(_followedArtists.map((a) => a.toJson()).toList()),
+      ),
+      prefs.setString(
+        _kPlayRecordsKey,
+        jsonEncode(_playRecords.take(300).map((r) => r.toJson()).toList()),
+      ),
+      prefs.setStringList(_kSearchHistoryKey, _searchHistory.take(12).toList()),
+    ]);
+  }
+
+  void _initAuthListener() {
+    final sb = SupabaseSyncService.client;
+    if (sb == null) return;
+
+    final currentSessionUser = sb.auth.currentUser;
+    if (currentSessionUser != null) {
+      _authUser = SupabaseSyncService.extractUserProfile(currentSessionUser);
+      _startRealtimeAndSync();
+    }
+
+    _authSub?.cancel();
+    _authSub = sb.auth.onAuthStateChange.listen((data) {
+      final user = data.session?.user;
+      final profile = SupabaseSyncService.extractUserProfile(user);
+      final changed = _authUser?.id != profile?.id;
+      _authUser = profile;
+      notifyListeners();
+
+      if (profile != null && changed) {
+        _startRealtimeAndSync();
+      } else if (profile == null) {
+        SupabaseSyncService.unsubscribeFromUserLibrary();
+        SupabaseSyncService.cancelScheduledCloudSync();
+        _syncStatus = CloudSyncStatus.idle;
+        notifyListeners();
+      }
+    });
+  }
+
+  void _startRealtimeAndSync() {
+    final uid = _authUser?.id;
+    if (uid == null) return;
+    SupabaseSyncService.subscribeToUserLibrary(uid, _applyRemotePayload);
+    unawaited(syncWithCloud(showFeedback: false));
+  }
+
+  CloudLibraryPayload _buildLocalPayload() {
+    return CloudLibraryPayload(
+      likedSongs: List<Track>.from(_likedSongs),
+      playlists: List<Playlist>.from(_customPlaylists),
+      history: _history.take(50).toList(),
+      settings: CloudSettingsPayload(
+        theme: _isLightTheme ? 'light' : 'dark',
+        crossfadeEnabled: _crossfadeEnabled,
+        crossfadeDuration: _crossfadeDuration,
+        normalizeVolume: _normalizeVolume,
+        followedArtists: List<FollowedArtist>.from(_followedArtists),
+        updatedAt: _settingsUpdatedAt > 0
+            ? _settingsUpdatedAt
+            : DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+  }
+
+  Future<void> _applyMergedPayload(CloudLibraryPayload merged) async {
+    _likedSongs = merged.likedSongs;
+    _customPlaylists = merged.playlists;
+    _history = merged.history;
+    _followedArtists = merged.settings.followedArtists;
+    if (merged.settings.theme != null) {
+      _isLightTheme = merged.settings.theme == 'light';
+    }
+    if (merged.settings.crossfadeEnabled != null) {
+      _crossfadeEnabled = merged.settings.crossfadeEnabled!;
+    }
+    if (merged.settings.crossfadeDuration != null) {
+      _crossfadeDuration = merged.settings.crossfadeDuration!;
+    }
+    if (merged.settings.normalizeVolume != null) {
+      _normalizeVolume = merged.settings.normalizeVolume!;
+      unawaited(audioHandler.setNormalizedVolume(_normalizeVolume));
+    }
+    _settingsUpdatedAt =
+        merged.settings.updatedAt ?? DateTime.now().millisecondsSinceEpoch;
+    await _persistLocalLibrary();
+    notifyListeners();
+  }
+
+  Future<void> _applyRemotePayload(CloudLibraryPayload remote) async {
+    if (_applyingRemote) return;
+    _applyingRemote = true;
+    try {
+      final merged = SupabaseSyncService.mergeLibraryPayloads(
+        _buildLocalPayload(),
+        remote,
+      );
+      await _applyMergedPayload(merged);
+      _syncStatus = CloudSyncStatus.synced;
+      notifyListeners();
+    } finally {
+      _applyingRemote = false;
+    }
+  }
+
+  void _triggerAutoCloudSync() {
+    final uid = _authUser?.id;
+    if (uid == null) return;
+    SupabaseSyncService.scheduleCloudSync(
+      uid,
+      () async => _buildLocalPayload(),
+      (status) {
+        _syncStatus = status;
+        notifyListeners();
+      },
+    );
+  }
+
+  Future<void> syncWithCloud({bool showFeedback = true}) async {
+    final uid = _authUser?.id;
+    if (uid == null) {
+      if (showFeedback) showNotice('Vui lòng đăng nhập để đồng bộ đám mây.');
+      return;
+    }
+    _syncStatus = CloudSyncStatus.syncing;
+    notifyListeners();
+
+    try {
+      final cloud = await SupabaseSyncService.fetchCloudLibrary(uid);
+      final local = _buildLocalPayload();
+      final merged = SupabaseSyncService.mergeLibraryPayloads(local, cloud);
+      await _applyMergedPayload(merged);
+      await SupabaseSyncService.pushCloudLibrary(uid, merged);
+      _syncStatus = CloudSyncStatus.synced;
+      notifyListeners();
+      if (showFeedback) {
+        showNotice('Đã đồng bộ dữ liệu đám mây thành công.');
+      }
+    } catch (_) {
+      _syncStatus = CloudSyncStatus.error;
+      notifyListeners();
+      if (showFeedback) {
+        showNotice('Đồng bộ thất bại. Vui lòng kiểm tra kết nối mạng.');
+      }
+    }
+  }
+
+  Future<String?> signIn(String email, String password) async {
+    final sb = SupabaseSyncService.client;
+    if (sb == null) return 'Chưa cấu hình Supabase (.env).';
+    try {
+      await sb.auth.signInWithPassword(
+        email: email.trim(),
+        password: password,
+      );
+      return null;
+    } on AuthException catch (e) {
+      return SupabaseSyncService.mapAuthErrorVi(e.message);
+    } catch (e) {
+      return SupabaseSyncService.mapAuthErrorVi(e.toString());
+    }
+  }
+
+  Future<({String? error, String? info})> signUp(
+    String email,
+    String password,
+    String displayName,
+  ) async {
+    final sb = SupabaseSyncService.client;
+    if (sb == null) {
+      return (error: 'Chưa cấu hình Supabase (.env).', info: null);
+    }
+    try {
+      final res = await sb.auth.signUp(
+        email: email.trim(),
+        password: password,
+        data: {'display_name': displayName.trim()},
+      );
+      if (res.session == null) {
+        return (
+          error: null,
+          info: 'Tài khoản đã được tạo. Vui lòng kiểm tra email để xác nhận.',
+        );
+      }
+      return (error: null, info: null);
+    } on AuthException catch (e) {
+      return (error: SupabaseSyncService.mapAuthErrorVi(e.message), info: null);
+    } catch (e) {
+      return (error: SupabaseSyncService.mapAuthErrorVi(e.toString()), info: null);
+    }
+  }
+
+  Future<void> signOut() async {
+    final sb = SupabaseSyncService.client;
+    if (sb == null) return;
+    SupabaseSyncService.unsubscribeFromUserLibrary();
+    SupabaseSyncService.cancelScheduledCloudSync();
+    await sb.auth.signOut();
+    _authUser = null;
+    _syncStatus = CloudSyncStatus.idle;
+    notifyListeners();
+    showNotice('Đã đăng xuất tài khoản.');
+  }
+
+  Future<void> refreshHome() async {
+    _isLoadingHome = true;
+    notifyListeners();
+    try {
+      _homeShelves = await MusicApiService.getHomeShelves();
+    } finally {
+      _isLoadingHome = false;
+      notifyListeners();
+    }
+  }
+
+  void setTheme(bool light) {
+    if (_isLightTheme == light) return;
+    _isLightTheme = light;
+    _settingsUpdatedAt = DateTime.now().millisecondsSinceEpoch;
+    notifyListeners();
+    unawaited(_persistLocalLibrary());
+    _triggerAutoCloudSync();
+  }
+
+  void setCrossfadeEnabled(bool enabled) {
+    _crossfadeEnabled = enabled;
+    _settingsUpdatedAt = DateTime.now().millisecondsSinceEpoch;
+    notifyListeners();
+    unawaited(_persistLocalLibrary());
+    _triggerAutoCloudSync();
+  }
+
+  void setCrossfadeDuration(int seconds) {
+    if (![3, 5, 8, 10].contains(seconds)) return;
+    _crossfadeDuration = seconds;
+    _settingsUpdatedAt = DateTime.now().millisecondsSinceEpoch;
+    notifyListeners();
+    unawaited(_persistLocalLibrary());
+    _triggerAutoCloudSync();
+  }
+
+  void setNormalizeVolume(bool enabled) {
+    _normalizeVolume = enabled;
+    _settingsUpdatedAt = DateTime.now().millisecondsSinceEpoch;
+    unawaited(audioHandler.setNormalizedVolume(enabled));
+    notifyListeners();
+    unawaited(_persistLocalLibrary());
+    _triggerAutoCloudSync();
+  }
+
+  void toggleLike(Track track) {
+    final exists = _likedSongs.any((t) => t.id == track.id);
+    if (exists) {
+      _likedSongs = _likedSongs.where((t) => t.id != track.id).toList();
+      showNotice('Đã bỏ thích "${track.title}"');
+    } else {
+      _likedSongs = [
+        track.copyWith(dateAdded: DateTime.now().toIso8601String()),
+        ..._likedSongs,
+      ];
+      showNotice('Đã thêm vào Bài hát đã thích');
+    }
+    notifyListeners();
+    unawaited(_persistLocalLibrary());
+    _triggerAutoCloudSync();
+  }
+
+  bool isArtistFollowed(String artistName) {
+    final key = artistName.trim().toLowerCase();
+    return _followedArtists.any((a) => a.name.trim().toLowerCase() == key);
+  }
+
+  void toggleFollowArtist({
+    required String id,
+    required String name,
+    required String avatar,
+    String? subscribers,
+  }) {
+    final key = name.trim().toLowerCase();
+    final exists =
+        _followedArtists.any((a) => a.name.trim().toLowerCase() == key);
+    if (exists) {
+      _followedArtists = _followedArtists
+          .where((a) => a.name.trim().toLowerCase() != key)
+          .toList();
+      showNotice('Đã hủy theo dõi $name');
+    } else {
+      _followedArtists = [
+        FollowedArtist(
+          id: id.isNotEmpty ? id : 'artist-${key.hashCode.abs()}',
+          name: name.trim(),
+          avatar: avatar.isNotEmpty ? avatar : kFallbackArtwork,
+          subscribers: subscribers,
+          followedAt: DateTime.now().millisecondsSinceEpoch,
+        ),
+        ..._followedArtists,
+      ];
+      showNotice('Đang theo dõi $name');
+    }
+    _settingsUpdatedAt = DateTime.now().millisecondsSinceEpoch;
+    notifyListeners();
+    unawaited(_persistLocalLibrary());
+    _triggerAutoCloudSync();
+  }
+
+  Playlist createPlaylist(String name, {Track? initialTrack}) {
+    final trimmed = name.trim();
+    final count = _customPlaylists.length;
+    final pl = Playlist(
+      id: 'pl-custom-${DateTime.now().millisecondsSinceEpoch}',
+      name: trimmed.isNotEmpty ? trimmed : 'My Playlist #${count + 1}',
+      description: 'Custom playlist',
+      owner: _authUser?.displayName ?? 'You',
+      artworkUrl: initialTrack?.artworkUrl,
+      tracks: initialTrack != null ? [initialTrack] : const [],
+      type: 'playlist',
+    );
+    _customPlaylists = [pl, ..._customPlaylists];
+    notifyListeners();
+    unawaited(_persistLocalLibrary());
+    _triggerAutoCloudSync();
+    showNotice('Đã tạo playlist "${pl.name}"');
+    return pl;
+  }
+
+  void renamePlaylist(String playlistId, String newName) {
+    final trimmed = newName.trim();
+    if (trimmed.isEmpty) return;
+    _customPlaylists = _customPlaylists
+        .map((p) => p.id == playlistId ? p.copyWith(name: trimmed) : p)
+        .toList();
+    notifyListeners();
+    unawaited(_persistLocalLibrary());
+    _triggerAutoCloudSync();
+  }
+
+  void deletePlaylist(String playlistId) {
+    _customPlaylists =
+        _customPlaylists.where((p) => p.id != playlistId).toList();
+    notifyListeners();
+    unawaited(_persistLocalLibrary());
+    _triggerAutoCloudSync();
+    showNotice('Đã xóa playlist');
+  }
+
+  void addTrackToPlaylist(String playlistId, Track track) {
+    _customPlaylists = _customPlaylists.map((p) {
+      if (p.id != playlistId) return p;
+      if (p.tracks.any((t) => t.id == track.id)) return p;
+      return p.copyWith(
+        artworkUrl: p.artworkUrl ?? track.artworkUrl,
+        tracks: [...p.tracks, track],
+      );
+    }).toList();
+    notifyListeners();
+    unawaited(_persistLocalLibrary());
+    _triggerAutoCloudSync();
+    showNotice('Đã thêm "${track.title}" vào playlist');
+  }
+
+  void removeTrackFromPlaylist(String playlistId, String trackId) {
+    _customPlaylists = _customPlaylists.map((p) {
+      if (p.id != playlistId) return p;
+      return p.copyWith(
+        tracks: p.tracks.where((t) => t.id != trackId).toList(),
+      );
+    }).toList();
+    notifyListeners();
+    unawaited(_persistLocalLibrary());
+    _triggerAutoCloudSync();
+  }
+
+  void onSearchQueryChanged(String query) {
+    _searchQuery = query;
+    _searchDebounce?.cancel();
+    if (query.trim().isEmpty) {
+      _searchTracks = [];
+      _searchArtists = [];
+      _isSearching = false;
+      notifyListeners();
+      return;
+    }
+    _isSearching = true;
+    notifyListeners();
+    _searchDebounce = Timer(const Duration(milliseconds: 420), () {
+      unawaited(performSearch(query));
+    });
+  }
+
+  Future<void> performSearch(String query, {bool saveToHistory = false}) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return;
+    _searchQuery = trimmed;
+    _isSearching = true;
+    if (saveToHistory) {
+      _searchHistory = [
+        trimmed,
+        ..._searchHistory
+            .where((q) => q.toLowerCase() != trimmed.toLowerCase()),
+      ].take(12).toList();
+      unawaited(_persistLocalLibrary());
+    }
+    notifyListeners();
+
+    try {
+      final res = await MusicApiService.searchMusic(trimmed);
+      if (_searchQuery.trim() == trimmed) {
+        _searchTracks = res.tracks;
+        _searchArtists = res.artists;
+      }
+    } finally {
+      _isSearching = false;
+      notifyListeners();
+    }
+  }
+
+  void removeSearchHistoryItem(String query) {
+    _searchHistory = _searchHistory.where((q) => q != query).toList();
+    notifyListeners();
+    unawaited(_persistLocalLibrary());
+  }
+
+  void clearSearchHistory() {
+    _searchHistory = [];
+    notifyListeners();
+    unawaited(_persistLocalLibrary());
+  }
+
+  Future<void> playTrack(Track track, {List<Track>? contextQueue}) async {
+    if (contextQueue != null && contextQueue.isNotEmpty) {
+      _queue = List<Track>.from(contextQueue);
+    } else if (!_queue.any((t) => t.id == track.id)) {
+      _queue = [track, ..._queue];
+    }
+
+    _currentTrack = track;
+    _isLoadingStream = true;
+    _position = Duration.zero;
+    _duration =
+        track.duration > 0 ? Duration(seconds: track.duration) : Duration.zero;
+    notifyListeners();
+
+    _recordHistory(track);
+    unawaited(_loadLyricsForTrack(track));
+
+    try {
+      final downloaded =
+          _downloads.where((d) => d.track.id == track.id).firstOrNull;
+      if (downloaded != null) {
+        await audioHandler.loadAndPlay(
+          track: track,
+          localFilePath: downloaded.filePath,
+          crossfadeEnabled: _crossfadeEnabled,
+          crossfadeSeconds: _crossfadeDuration,
+          normalizeVolume: _normalizeVolume,
+        );
+      } else {
+        final uri = await MusicApiService.resolveAudioStreamUri(track);
+        if (uri == null) {
+          showNotice('Không tìm thấy nguồn phát cho "${track.title}".');
+          return;
+        }
+        await audioHandler.loadAndPlay(
+          track: track,
+          streamUri: uri,
+          crossfadeEnabled: _crossfadeEnabled,
+          crossfadeSeconds: _crossfadeDuration,
+          normalizeVolume: _normalizeVolume,
+        );
+      }
+    } catch (_) {
+      showNotice('Lỗi khi phát bài hát. Vui lòng thử lại.');
+    } finally {
+      _isLoadingStream = false;
+      notifyListeners();
+    }
+  }
+
+  void _recordHistory(Track track) {
+    _history = [
+      track,
+      ..._history.where((t) => t.id != track.id),
+    ].take(60).toList();
+
+    _playRecords = [
+      PlayHistoryRecord(
+        trackId: track.id,
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        artworkUrl: track.artworkUrl,
+        playedAt: DateTime.now().millisecondsSinceEpoch,
+        durationListened: track.duration > 0 ? track.duration : 180,
+      ),
+      ..._playRecords,
+    ].take(300).toList();
+
+    unawaited(_persistLocalLibrary());
+    _triggerAutoCloudSync();
+  }
+
+  Future<void> _loadLyricsForTrack(Track track) async {
+    _isLoadingLyrics = true;
+    _currentLyrics = const LyricsResult();
+    notifyListeners();
+    try {
+      final res = await LyricsService.fetchLyrics(track);
+      if (_currentTrack?.id == track.id) {
+        _currentLyrics = res;
+      }
+    } finally {
+      if (_currentTrack?.id == track.id) {
+        _isLoadingLyrics = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> togglePlayPause() async {
+    if (_isPlaying) {
+      await audioHandler.pause();
+    } else {
+      await audioHandler.play();
+    }
+  }
+
+  Future<void> seekTo(Duration pos) async {
+    await audioHandler.seek(pos);
+  }
+
+  void toggleShuffle() {
+    _isShuffle = !_isShuffle;
+    notifyListeners();
+  }
+
+  void cycleRepeatMode() {
+    switch (_repeatMode) {
+      case RepeatMode.off:
+        _repeatMode = RepeatMode.all;
+        break;
+      case RepeatMode.all:
+        _repeatMode = RepeatMode.one;
+        break;
+      case RepeatMode.one:
+        _repeatMode = RepeatMode.off;
+        break;
+    }
+    notifyListeners();
+  }
+
+  void addToQueue(Track track) {
+    if (!_queue.any((t) => t.id == track.id)) {
+      _queue = [..._queue, track];
+      notifyListeners();
+      showNotice('Đã thêm "${track.title}" vào danh sách chờ');
+    }
+  }
+
+  void removeFromQueue(String trackId) {
+    _queue = _queue.where((t) => t.id != trackId).toList();
+    notifyListeners();
+  }
+
+  Future<void> skipNext() async {
+    if (_queue.isEmpty || _currentTrack == null) return;
+    final idx = _queue.indexWhere((t) => t.id == _currentTrack!.id);
+    if (_isShuffle && _queue.length > 1) {
+      final rng = Random();
+      int nextIdx = idx;
+      while (nextIdx == idx) {
+        nextIdx = rng.nextInt(_queue.length);
+      }
+      await playTrack(_queue[nextIdx], contextQueue: _queue);
+      return;
+    }
+    if (idx + 1 < _queue.length) {
+      await playTrack(_queue[idx + 1], contextQueue: _queue);
+    } else if (_repeatMode == RepeatMode.all) {
+      await playTrack(_queue.first, contextQueue: _queue);
+    }
+  }
+
+  Future<void> skipPrevious() async {
+    if (_position.inSeconds > 3) {
+      await seekTo(Duration.zero);
+      return;
+    }
+    if (_queue.isEmpty || _currentTrack == null) return;
+    final idx = _queue.indexWhere((t) => t.id == _currentTrack!.id);
+    if (idx > 0) {
+      await playTrack(_queue[idx - 1], contextQueue: _queue);
+    } else {
+      await seekTo(Duration.zero);
+    }
+  }
+
+  void _handleTrackCompleted() {
+    if (_repeatMode == RepeatMode.one && _currentTrack != null) {
+      unawaited(seekTo(Duration.zero).then((_) => audioHandler.play()));
+    } else {
+      unawaited(skipNext());
+    }
+  }
+
+  Future<void> downloadTrack(Track track) async {
+    if (downloadedTrackIds.contains(track.id) ||
+        _downloadProgress.containsKey(track.id)) {
+      return;
+    }
+    _downloadProgress[track.id] = 1;
+    notifyListeners();
+
+    final record = await OfflineDownloadService.downloadTrack(
+      track,
+      onProgress: (pct) {
+        _downloadProgress[track.id] = pct;
+        notifyListeners();
+      },
+    );
+
+    _downloadProgress.remove(track.id);
+    if (record != null) {
+      _downloads = [
+        record,
+        ..._downloads.where((d) => d.track.id != track.id),
+      ];
+      showNotice('Đã tải ngoại tuyến "${track.title}"');
+    } else {
+      showNotice('Tải xuống thất bại cho "${track.title}"');
+    }
+    notifyListeners();
+  }
+
+  Future<void> deleteDownload(String trackId) async {
+    await OfflineDownloadService.deleteDownload(trackId);
+    _downloads = _downloads.where((d) => d.track.id != trackId).toList();
+    notifyListeners();
+    showNotice('Đã xóa bản tải xuống');
+  }
+
+  @override
+  void dispose() {
+    _authSub?.cancel();
+    _searchDebounce?.cancel();
+    _noticeTimer?.cancel();
+    SupabaseSyncService.unsubscribeFromUserLibrary();
+    SupabaseSyncService.cancelScheduledCloudSync();
+    super.dispose();
+  }
+}
