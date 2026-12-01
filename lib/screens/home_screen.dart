@@ -4,10 +4,19 @@ import 'package:provider/provider.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
+import '../widgets/glass_components.dart';
+import '../widgets/khang_logo.dart';
 import '../widgets/track_widgets.dart';
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  final VoidCallback? onOpenStats;
+  final VoidCallback? onOpenSettings;
+
+  const HomeScreen({
+    super.key,
+    this.onOpenStats,
+    this.onOpenSettings,
+  });
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -16,13 +25,12 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   String _selectedFilter = 'Tất cả';
 
-  String _greeting() {
+  String _greetingVi() {
     final hour = DateTime.now().hour;
-    if (hour >= 5 && hour <= 10) return 'Good morning';
-    if (hour >= 11 && hour <= 12) return 'Good noon';
-    if (hour >= 13 && hour <= 17) return 'Good afternoon';
-    if (hour >= 18 && hour <= 22) return 'Good evening';
-    return 'Good night';
+    if (hour >= 5 && hour <= 10) return 'Chào buổi sáng';
+    if (hour >= 11 && hour <= 13) return 'Chào buổi trưa';
+    if (hour >= 14 && hour <= 17) return 'Chào buổi chiều';
+    return 'Chào buổi tối';
   }
 
   @override
@@ -39,227 +47,396 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final trendingTracks = vnShelf?.tracks ?? const <Track>[];
     final globalTracks = globalShelf?.tracks ?? const <Track>[];
-    final featuredTrack = state.history.isNotEmpty
-        ? state.history.first
-        : (trendingTracks.isNotEmpty ? trendingTracks.first : null);
 
-    return SafeArea(
-      bottom: false,
-      child: RefreshIndicator(
-        color: p.accent,
-        backgroundColor: p.panel,
-        onRefresh: state.refreshHome,
-        child: CustomScrollView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          slivers: [
-            SliverToBoxAdapter(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(18, 12, 18, 8),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+    final quickSix = <Track>[];
+    final seenQuick = <String>{};
+    for (final t in [...state.history, ...state.likedSongs, ...trendingTracks]) {
+      if (seenQuick.add(t.id)) {
+        quickSix.add(t);
+        if (quickSix.length == 6) break;
+      }
+    }
+
+    final featuredTrack = _selectedFilter == 'Podcast / Chill' &&
+            globalTracks.isNotEmpty
+        ? globalTracks.first
+        : (state.history.isNotEmpty
+            ? state.history.first
+            : (trendingTracks.isNotEmpty ? trendingTracks.first : null));
+
+    return AmbientStudioBackdrop(
+      child: SafeArea(
+        bottom: false,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final isWide = constraints.maxWidth >= 760;
+            final hPad = isWide ? 28.0 : 16.0;
+
+            return RefreshIndicator(
+              color: p.accent,
+              backgroundColor: p.panel,
+              onRefresh: state.refreshHome,
+              child: SingleChildScrollView(
+                physics: const AlwaysScrollableScrollPhysics(),
+                child: ResponsiveCenter(
+                  child: Padding(
+                    padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 152),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
+                        Row(
                           children: [
-                            Text(
-                              _greeting(),
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w600,
-                                color: p.textSecondary,
+                            const KhangLogo(size: 38, borderRadius: 10),
+                            const SizedBox(width: 11),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    _greetingVi(),
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 18,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: -0.4,
+                                      color: p.textPrimary,
+                                    ),
+                                  ),
+                                  Text(
+                                    'KHANG MUSIC',
+                                    style: TextStyle(
+                                      fontSize: 10,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: 1.5,
+                                      color: p.accent,
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                            const SizedBox(height: 2),
-                            Text(
-                              'Khang Music',
-                              style: TextStyle(
-                                fontSize: 24,
-                                fontWeight: FontWeight.w800,
-                                letterSpacing: -0.5,
-                                color: p.textPrimary,
-                              ),
+                            _HeaderQuickAction(
+                              icon: CupertinoIcons.chart_bar_alt_fill,
+                              tooltip: 'Thống kê',
+                              onTap: widget.onOpenStats,
+                            ),
+                            const SizedBox(width: 8),
+                            _HeaderQuickAction(
+                              icon: CupertinoIcons.settings,
+                              tooltip: 'Cài đặt',
+                              onTap: widget.onOpenSettings,
                             ),
                           ],
                         ),
-                        if (state.authUser != null)
-                          Container(
-                            width: 36,
-                            height: 36,
-                            decoration: BoxDecoration(
-                              shape: BoxShape.circle,
-                              color: p.accent.withValues(alpha: 0.16),
-                              border: Border.all(
-                                color: p.accent.withValues(alpha: 0.45),
-                              ),
-                            ),
-                            child: Center(
-                              child: Text(
-                                state.authUser!.displayName
-                                    .substring(0, 1)
-                                    .toUpperCase(),
-                                style: TextStyle(
-                                  color: p.accent,
-                                  fontWeight: FontWeight.w800,
-                                  fontSize: 14,
+                        const SizedBox(height: 16),
+                        SingleChildScrollView(
+                          scrollDirection: Axis.horizontal,
+                          clipBehavior: Clip.none,
+                          child: Row(
+                            children: ['Tất cả', 'Âm nhạc', 'Podcast / Chill']
+                                .map((chip) {
+                              return Padding(
+                                padding: const EdgeInsets.only(right: 8),
+                                child: InteractiveFilterChip(
+                                  label: chip,
+                                  selected: _selectedFilter == chip,
+                                  onTap: () =>
+                                      setState(() => _selectedFilter = chip),
                                 ),
+                              );
+                            }).toList(),
+                          ),
+                        ),
+                        const SizedBox(height: 18),
+                        if (state.isLoadingHome && state.homeShelves.isEmpty)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 56),
+                            child: Center(
+                              child: CircularProgressIndicator(color: p.accent),
+                            ),
+                          )
+                        else ...[
+                          if (quickSix.isNotEmpty) ...[
+                            GridView.builder(
+                              shrinkWrap: true,
+                              physics: const NeverScrollableScrollPhysics(),
+                              gridDelegate:
+                                  SliverGridDelegateWithFixedCrossAxisCount(
+                                crossAxisCount: isWide ? 3 : 2,
+                                mainAxisSpacing: 8,
+                                crossAxisSpacing: 8,
+                                mainAxisExtent: 58,
+                              ),
+                              itemCount: quickSix.length,
+                              itemBuilder: (_, idx) => _SpotifyQuickTile(
+                                track: quickSix[idx],
+                                contextQueue: quickSix,
                               ),
                             ),
-                          ),
+                            const SizedBox(height: 22),
+                          ],
+                          if (featuredTrack != null) ...[
+                            _ForYouSpotlightBanner(
+                              featuredTrack: featuredTrack,
+                              contextTracks: trendingTracks.isNotEmpty
+                                  ? trendingTracks
+                                  : [featuredTrack],
+                              isWide: isWide,
+                            ),
+                            const SizedBox(height: 26),
+                          ],
+                          if (trendingTracks.isNotEmpty) ...[
+                            Row(
+                              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                              children: [
+                                Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'BẢNG XẾP HẠNG',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: 1.4,
+                                        color: p.accent,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      'Trending V-Pop',
+                                      style: TextStyle(
+                                        fontSize: 20,
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: -0.4,
+                                        color: p.textPrimary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                                InteractiveFilterChip(
+                                  label: 'Phát tất cả',
+                                  selected: false,
+                                  onTap: () => state.playTrack(
+                                    trendingTracks.first,
+                                    contextQueue: trendingTracks,
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 10),
+                            GlassContainer(
+                              borderRadius: 18,
+                              padding: const EdgeInsets.symmetric(
+                                vertical: 6,
+                                horizontal: 4,
+                              ),
+                              child: isWide
+                                  ? Row(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Expanded(
+                                          child: Column(
+                                            children: List.generate(
+                                              trendingTracks.length >= 5
+                                                  ? 5
+                                                  : trendingTracks.length,
+                                              (idx) => TrackTile(
+                                                track: trendingTracks[idx],
+                                                contextQueue: trendingTracks,
+                                                rankIndex: idx,
+                                                appleMusicStyle: true,
+                                              ),
+                                            ),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 8),
+                                        Expanded(
+                                          child: Column(
+                                            children: List.generate(
+                                              trendingTracks.length > 5
+                                                  ? (trendingTracks.length >= 10
+                                                      ? 5
+                                                      : trendingTracks.length -
+                                                          5)
+                                                  : 0,
+                                              (i) {
+                                                final idx = i + 5;
+                                                return TrackTile(
+                                                  track: trendingTracks[idx],
+                                                  contextQueue: trendingTracks,
+                                                  rankIndex: idx,
+                                                  appleMusicStyle: true,
+                                                );
+                                              },
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    )
+                                  : Column(
+                                      children: List.generate(
+                                        trendingTracks.length > 10
+                                            ? 10
+                                            : trendingTracks.length,
+                                        (idx) => TrackTile(
+                                          track: trendingTracks[idx],
+                                          contextQueue: trendingTracks,
+                                          rankIndex: idx,
+                                          appleMusicStyle: true,
+                                        ),
+                                      ),
+                                    ),
+                            ),
+                          ],
+                          if (globalTracks.isNotEmpty) ...[
+                            const SizedBox(height: 26),
+                            _ShelfSection(
+                              title: _selectedFilter == 'Podcast / Chill'
+                                  ? 'Tuyển chọn Chill & Quốc tế'
+                                  : 'Nhạc Quốc Tế Thịnh Hành',
+                              tracks: globalTracks.take(10).toList(),
+                              isWide: isWide,
+                            ),
+                          ],
+                        ],
                       ],
                     ),
-                    const SizedBox(height: 14),
-                    Row(
-                      children: ['Tất cả', 'Âm nhạc'].map((chip) {
-                        final active = _selectedFilter == chip;
-                        return Padding(
-                          padding: const EdgeInsets.only(right: 8),
-                          child: GestureDetector(
-                            onTap: () => setState(() => _selectedFilter = chip),
-                            child: AnimatedContainer(
-                              duration: const Duration(milliseconds: 160),
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 16,
-                                vertical: 8,
-                              ),
-                              decoration: BoxDecoration(
-                                color: active ? p.chipActiveBg : p.chipInactiveBg,
-                                borderRadius: BorderRadius.circular(999),
-                                border: Border.all(
-                                  color: active ? Colors.transparent : p.border,
-                                ),
-                              ),
-                              child: Text(
-                                chip,
-                                style: TextStyle(
-                                  fontSize: 12.5,
-                                  fontWeight:
-                                      active ? FontWeight.w700 : FontWeight.w500,
-                                  color: active ? p.chipActiveFg : p.textPrimary,
-                                ),
-                              ),
-                            ),
-                          ),
-                        );
-                      }).toList(),
+                  ),
+                ),
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+}
+
+class _HeaderQuickAction extends StatefulWidget {
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onTap;
+
+  const _HeaderQuickAction({
+    required this.icon,
+    required this.tooltip,
+    this.onTap,
+  });
+
+  @override
+  State<_HeaderQuickAction> createState() => _HeaderQuickActionState();
+}
+
+class _HeaderQuickActionState extends State<_HeaderQuickAction> {
+  bool _hovered = false;
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final active = _hovered || _pressed;
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: Tooltip(
+        message: widget.tooltip,
+        child: GestureDetector(
+          onTap: widget.onTap,
+          onTapDown: (_) => setState(() => _pressed = true),
+          onTapUp: (_) => setState(() => _pressed = false),
+          onTapCancel: () => setState(() => _pressed = false),
+          child: AnimatedScale(
+            scale: _pressed ? 0.94 : (_hovered ? 1.06 : 1.0),
+            duration: kMicroDuration,
+            curve: kMicroCurve,
+            child: AnimatedContainer(
+              duration: kMicroDuration,
+              curve: kMicroCurve,
+              width: 38,
+              height: 38,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: active ? p.accent.withValues(alpha: 0.16) : p.card,
+                border: Border.all(color: active ? p.borderGlow : p.border),
+              ),
+              child: Icon(
+                widget.icon,
+                size: 18,
+                color: active ? p.accent : p.textPrimary,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SpotifyQuickTile extends StatelessWidget {
+  final Track track;
+  final List<Track> contextQueue;
+
+  const _SpotifyQuickTile({
+    required this.track,
+    required this.contextQueue,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final state = context.watch<AppState>();
+    final isCurrent = state.currentTrack?.id == track.id;
+    final isPlaying = isCurrent && state.isPlaying;
+
+    return InteractiveHoverCard(
+      borderRadius: 10,
+      hoverScale: 1.02,
+      isSelected: isCurrent,
+      padding: EdgeInsets.zero,
+      onTap: () {
+        if (isCurrent) {
+          state.togglePlayPause();
+        } else {
+          state.playTrack(track, contextQueue: contextQueue);
+        }
+      },
+      builder: (_, isHovered) => ClipRRect(
+        borderRadius: BorderRadius.circular(10),
+        child: Row(
+          children: [
+            ArtworkImage(url: track.artworkUrl, size: 58, borderRadius: 0),
+            const SizedBox(width: 10),
+            Expanded(
+              child: Padding(
+                padding: const EdgeInsets.only(right: 8),
+                child: Row(
+                  children: [
+                    if (isPlaying) ...[
+                      MiniEqualizer(color: p.accent, height: 11),
+                      const SizedBox(width: 6),
+                    ],
+                    Expanded(
+                      child: Text(
+                        track.title,
+                        maxLines: 2,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          height: 1.2,
+                          letterSpacing: -0.15,
+                          fontWeight: FontWeight.w700,
+                          color: isCurrent || isHovered
+                              ? p.accent
+                              : p.textPrimary,
+                        ),
+                      ),
                     ),
                   ],
                 ),
               ),
             ),
-            if (state.isLoadingHome && state.homeShelves.isEmpty)
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.all(24),
-                  child: Center(
-                    child: CircularProgressIndicator(color: p.accent),
-                  ),
-                ),
-              )
-            else ...[
-              if (featuredTrack != null)
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(18, 10, 18, 18),
-                    child: _ForYouBanner(
-                      featuredTrack: featuredTrack,
-                      contextTracks:
-                          trendingTracks.isNotEmpty ? trendingTracks : [featuredTrack],
-                    ),
-                  ),
-                ),
-              if (state.history.isNotEmpty && _selectedFilter == 'Tất cả')
-                SliverToBoxAdapter(
-                  child: _RecentSection(
-                    title: 'Nghe gần đây',
-                    tracks: state.history.take(10).toList(),
-                  ),
-                ),
-              if (trendingTracks.isNotEmpty) ...[
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.fromLTRB(18, 12, 18, 10),
-                    child: Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                      children: [
-                        Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'BẢNG XẾP HẠNG',
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w700,
-                                letterSpacing: 1.2,
-                                color: p.accent,
-                              ),
-                            ),
-                            const SizedBox(height: 2),
-                            Text(
-                              'Trending V-Pop',
-                              style: TextStyle(
-                                fontSize: 19,
-                                fontWeight: FontWeight.w800,
-                                letterSpacing: -0.3,
-                                color: p.textPrimary,
-                              ),
-                            ),
-                          ],
-                        ),
-                        TextButton(
-                          onPressed: () => state.playTrack(
-                            trendingTracks.first,
-                            contextQueue: trendingTracks,
-                          ),
-                          child: Text(
-                            'Phát tất cả',
-                            style: TextStyle(
-                              fontSize: 12.5,
-                              fontWeight: FontWeight.w700,
-                              color: p.accent,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-                SliverToBoxAdapter(
-                  child: Container(
-                    margin: const EdgeInsets.symmetric(horizontal: 18),
-                    padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 4),
-                    decoration: BoxDecoration(
-                      color: p.panel,
-                      borderRadius: BorderRadius.circular(16),
-                      border: Border.all(color: p.border),
-                    ),
-                    child: Column(
-                      children: List.generate(
-                        trendingTracks.length > 10 ? 10 : trendingTracks.length,
-                        (idx) => TrackTile(
-                          track: trendingTracks[idx],
-                          contextQueue: trendingTracks,
-                          rankIndex: idx,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ],
-              if (globalTracks.isNotEmpty)
-                SliverToBoxAdapter(
-                  child: Padding(
-                    padding: const EdgeInsets.only(top: 22),
-                    child: _RecentSection(
-                      title: 'Nhạc Quốc Tế Thịnh Hành',
-                      tracks: globalTracks.take(10).toList(),
-                    ),
-                  ),
-                ),
-              const SliverToBoxAdapter(child: SizedBox(height: 140)),
-            ],
           ],
         ),
       ),
@@ -267,122 +444,164 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
-class _ForYouBanner extends StatelessWidget {
+class _ForYouSpotlightBanner extends StatelessWidget {
   final Track featuredTrack;
   final List<Track> contextTracks;
+  final bool isWide;
 
-  const _ForYouBanner({
+  const _ForYouSpotlightBanner({
     required this.featuredTrack,
     required this.contextTracks,
+    required this.isWide,
   });
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final state = context.read<AppState>();
+    final state = context.watch<AppState>();
+    final isCurrent = state.currentTrack?.id == featuredTrack.id;
+    final isPlaying = isCurrent && state.isPlaying;
 
-    return GestureDetector(
-      onTap: () => state.playTrack(featuredTrack, contextQueue: contextTracks),
-      child: Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(color: p.border),
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: p.isLight
-                ? [
-                    const Color(0xFFFFFFFF),
-                    const Color(0xFFE0F2FE),
-                  ]
-                : [
-                    const Color(0xFF121215),
-                    const Color(0xFF0C2233),
-                  ],
-          ),
-        ),
-        child: Row(
+    final bannerGradient = LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+      colors: p.isLight
+          ? [
+              const Color(0xFFFFFFFF),
+              const Color(0xFFE0F2FE),
+            ]
+          : [
+              const Color(0xFF141822),
+              const Color(0xFF0A2236),
+            ],
+    );
+
+    final hoverGradient = LinearGradient(
+      begin: Alignment.topLeft,
+      end: Alignment.bottomRight,
+      colors: p.isLight
+          ? [
+              const Color(0xFFFFFFFF),
+              const Color(0xFFBAE6FD).withValues(alpha: 0.72),
+            ]
+          : [
+              const Color(0xFF1A202E),
+              const Color(0xFF0D2E47),
+            ],
+    );
+
+    return InteractiveHoverCard(
+      borderRadius: 16,
+      enableGlass: true,
+      hoverScale: 1.012,
+      padding: EdgeInsets.all(isWide ? 22 : 16),
+      normalGradient: bannerGradient,
+      hoverGradient: hoverGradient,
+      onTap: () {
+        if (isCurrent) {
+          state.togglePlayPause();
+        } else {
+          state.playTrack(featuredTrack, contextQueue: contextTracks);
+        }
+      },
+      builder: (ctx, isHovered) {
+        final artSize = isWide ? 136.0 : 96.0;
+        return Row(
           children: [
-            ArtworkImage(
-              url: featuredTrack.artworkUrl,
-              size: 92,
-              borderRadius: 14,
+            AnimatedScale(
+              scale: isHovered ? 1.03 : 1.0,
+              duration: kMicroDuration,
+              curve: kMicroCurve,
+              child: Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  boxShadow: [
+                    BoxShadow(
+                      color: Colors.black
+                          .withValues(alpha: p.isLight ? 0.16 : 0.55),
+                      blurRadius: 22,
+                      offset: const Offset(0, 10),
+                    ),
+                  ],
+                ),
+                child: ArtworkImage(
+                  url: featuredTrack.artworkUrl,
+                  size: artSize,
+                  borderRadius: 12,
+                ),
+              ),
             ),
-            const SizedBox(width: 14),
+            SizedBox(width: isWide ? 20 : 14),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Container(
-                    padding:
-                        const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-                    decoration: BoxDecoration(
-                      color: p.accent.withValues(alpha: 0.16),
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: p.accent.withValues(alpha: 0.35)),
-                    ),
-                    child: Text(
-                      'DÀNH RIÊNG CHO BẠN',
-                      style: TextStyle(
-                        fontSize: 10,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.8,
-                        color: p.accent,
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 8),
                   Text(
-                    featuredTrack.title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
+                    'DÀNH RIÊNG CHO BẠN',
                     style: TextStyle(
-                      fontSize: 16,
+                      fontSize: 10.5,
                       fontWeight: FontWeight.w800,
-                      color: p.textPrimary,
+                      letterSpacing: 1.2,
+                      color: p.accent,
                     ),
                   ),
-                  const SizedBox(height: 2),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      if (isPlaying) ...[
+                        MiniEqualizer(color: p.accent, height: 13),
+                        const SizedBox(width: 7),
+                      ],
+                      Expanded(
+                        child: Text(
+                          featuredTrack.title,
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: isWide ? 22 : 17,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: -0.4,
+                            height: 1.2,
+                            color: p.textPrimary,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
                   Text(
                     featuredTrack.artist,
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
-                      fontSize: 12.5,
+                      fontSize: 13,
                       color: p.textSecondary,
                     ),
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 12),
                   Row(
                     children: [
-                      Container(
-                        padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 7,
-                        ),
-                        decoration: BoxDecoration(
+                      GlowPlayCircle(
+                        isPlaying: isPlaying,
+                        size: 40,
+                        onTap: () {
+                          if (isCurrent) {
+                            state.togglePlayPause();
+                          } else {
+                            state.playTrack(
+                              featuredTrack,
+                              contextQueue: contextTracks,
+                            );
+                          }
+                        },
+                      ),
+                      const SizedBox(width: 10),
+                      Text(
+                        isPlaying ? 'Đang phát' : 'Phát ngay',
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w700,
                           color: p.accent,
-                          borderRadius: BorderRadius.circular(999),
-                        ),
-                        child: Row(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            Icon(
-                              CupertinoIcons.play_fill,
-                              size: 12,
-                              color: p.accentContrast,
-                            ),
-                            const SizedBox(width: 5),
-                            Text(
-                              'Phát ngay',
-                              style: TextStyle(
-                                fontSize: 12,
-                                fontWeight: FontWeight.w800,
-                                color: p.accentContrast,
-                              ),
-                            ),
-                          ],
                         ),
                       ),
                     ],
@@ -391,96 +610,70 @@ class _ForYouBanner extends StatelessWidget {
               ),
             ),
           ],
-        ),
-      ),
+        );
+      },
     );
   }
 }
 
-class _RecentSection extends StatelessWidget {
+class _ShelfSection extends StatelessWidget {
   final String title;
   final List<Track> tracks;
+  final bool isWide;
 
-  const _RecentSection({
+  const _ShelfSection({
     required this.title,
     required this.tracks,
+    required this.isWide,
   });
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final state = context.read<AppState>();
-
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        Padding(
-          padding: const EdgeInsets.fromLTRB(18, 0, 18, 10),
-          child: Text(
-            title,
-            style: TextStyle(
-              fontSize: 18,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -0.3,
-              color: p.textPrimary,
+        Text(
+          title,
+          style: TextStyle(
+            fontSize: 19,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.35,
+            color: p.textPrimary,
+          ),
+        ),
+        const SizedBox(height: 12),
+        if (isWide)
+          GridView.builder(
+            shrinkWrap: true,
+            physics: const NeverScrollableScrollPhysics(),
+            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+              maxCrossAxisExtent: 190,
+              mainAxisSpacing: 14,
+              crossAxisSpacing: 14,
+              childAspectRatio: 0.78,
+            ),
+            itemCount: tracks.length > 5 ? 5 : tracks.length,
+            itemBuilder: (_, idx) => AlbumMediaCard(
+              track: tracks[idx],
+              contextQueue: tracks,
+            ),
+          )
+        else
+          SizedBox(
+            height: 204,
+            child: ListView.separated(
+              clipBehavior: Clip.none,
+              scrollDirection: Axis.horizontal,
+              itemCount: tracks.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 12),
+              itemBuilder: (_, idx) => AlbumMediaCard(
+                track: tracks[idx],
+                contextQueue: tracks,
+                width: 148,
+              ),
             ),
           ),
-        ),
-        SizedBox(
-          height: 182,
-          child: ListView.separated(
-            padding: const EdgeInsets.symmetric(horizontal: 18),
-            scrollDirection: Axis.horizontal,
-            itemCount: tracks.length,
-            separatorBuilder: (_, __) => const SizedBox(width: 12),
-            itemBuilder: (_, idx) {
-              final track = tracks[idx];
-              return GestureDetector(
-                onTap: () => state.playTrack(track, contextQueue: tracks),
-                child: Container(
-                  width: 132,
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: p.panel,
-                    borderRadius: BorderRadius.circular(14),
-                    border: Border.all(color: p.border),
-                  ),
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      ArtworkImage(
-                        url: track.artworkUrl,
-                        size: 112,
-                        borderRadius: 10,
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        track.title,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 13,
-                          fontWeight: FontWeight.w700,
-                          color: p.textPrimary,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        track.artist,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          fontSize: 11.5,
-                          color: p.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            },
-          ),
-        ),
       ],
     );
   }

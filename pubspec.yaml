@@ -21,6 +21,8 @@ dependencies:
   path_provider: ^2.1.5
   provider: ^6.1.2
   cached_network_image: ^3.4.1
+  google_fonts: ^6.2.1
+  palette_generator: ^0.3.3+7
 
 dev_dependencies:
   flutter_test:
@@ -31,3 +33,4 @@ flutter:
   uses-material-design: true
   assets:
     - .env
+    - assets/images/khang_logo.png

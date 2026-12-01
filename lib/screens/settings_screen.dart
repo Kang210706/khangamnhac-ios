@@ -1,9 +1,12 @@
+import 'dart:ui';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
+import '../widgets/glass_components.dart';
+import '../widgets/khang_logo.dart';
 
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
@@ -15,276 +18,247 @@ class SettingsScreen extends StatelessWidget {
     final p = context.palette;
     final state = context.watch<AppState>();
 
-    return SafeArea(
-      bottom: false,
-      child: ListView(
-        padding: const EdgeInsets.fromLTRB(18, 12, 18, 140),
-        children: [
-          Text(
-            'Cài đặt',
-            style: TextStyle(
-              fontSize: 24,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -0.5,
-              color: p.textPrimary,
-            ),
-          ),
-          const SizedBox(height: 18),
-          _sectionTitle(context, 'TÀI KHOẢN & ĐỒNG BỘ ĐÁM MÂY'),
-          const SizedBox(height: 8),
-          _AccountCard(state: state),
-          const SizedBox(height: 22),
-          _sectionTitle(context, 'GIAO DIỆN'),
-          const SizedBox(height: 8),
-          Row(
-            children: [
-              Expanded(
-                child: _ThemeOptionCard(
-                  selected: !state.isLightTheme,
-                  icon: CupertinoIcons.moon_fill,
-                  title: 'Chủ đề Tối',
-                  subtitle: 'Dark Studio',
-                  previewBg: const Color(0xFF09090B),
-                  previewIconColor: const Color(0xFF38BDF8),
-                  onTap: () => state.setTheme(false),
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: _ThemeOptionCard(
-                  selected: state.isLightTheme,
-                  icon: CupertinoIcons.sun_max_fill,
-                  title: 'Chủ đề Sáng',
-                  subtitle: 'Light Clean',
-                  previewBg: const Color(0xFFEAECEF),
-                  previewIconColor: const Color(0xFF0284C7),
-                  onTap: () => state.setTheme(true),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 22),
-          _sectionTitle(context, 'PHÁT NHẠC (PLAYBACK)'),
-          const SizedBox(height: 8),
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: p.panel,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: p.border),
-            ),
-            child: Column(
-              children: [
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      width: 38,
-                      height: 38,
-                      decoration: BoxDecoration(
-                        color: p.card,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: p.border),
-                      ),
-                      child: Icon(
-                        CupertinoIcons.arrow_right_arrow_left,
-                        size: 17,
-                        color: p.accent,
-                      ),
+    return AmbientStudioBackdrop(
+      child: SafeArea(
+        bottom: false,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final isWide = constraints.maxWidth >= 760;
+            final hPad = isWide ? 28.0 : 18.0;
+
+            return ResponsiveCenter(
+              maxWidth: 820,
+              child: ListView(
+                padding: EdgeInsets.fromLTRB(hPad, 14, hPad, 150),
+                children: [
+                  Text(
+                    'Cài đặt',
+                    style: TextStyle(
+                      fontSize: 26,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.6,
+                      color: p.textPrimary,
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Chuyển bài mượt mà (BETA)',
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w700,
-                              color: p.textPrimary,
-                            ),
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            'Chuyển tiếp mượt mà giữa các bài hát bằng cách làm mờ dần bài hát hiện tại.',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: p.textSecondary,
-                              height: 1.35,
-                            ),
-                          ),
-                        ],
-                      ),
-                    ),
-                    CupertinoSwitch(
-                      value: state.crossfadeEnabled,
-                      activeTrackColor: const Color(0xFF0284C7),
-                      onChanged: state.setCrossfadeEnabled,
-                    ),
-                  ],
-                ),
-                if (state.crossfadeEnabled) ...[
-                  const SizedBox(height: 12),
-                  Divider(color: p.border, height: 1),
-                  const SizedBox(height: 12),
+                  ),
+                  const SizedBox(height: 20),
+                  _sectionTitle(context, 'TÀI KHOẢN & ĐỒNG BỘ ĐÁM MÂY'),
+                  const SizedBox(height: 8),
+                  _AccountCard(state: state),
+                  const SizedBox(height: 24),
+                  _sectionTitle(context, 'GIAO DIỆN'),
+                  const SizedBox(height: 8),
                   Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
-                      Text(
-                        'Thời gian chuyển tiếp',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: p.textSecondary,
+                      Expanded(
+                        child: _ThemeOptionCard(
+                          selected: !state.isLightTheme,
+                          icon: CupertinoIcons.moon_fill,
+                          title: 'Chủ đề Tối',
+                          subtitle: 'Dark Studio',
+                          previewBg: const Color(0xFF09090B),
+                          previewIconColor: const Color(0xFF38BDF8),
+                          onTap: () => state.setTheme(false),
                         ),
                       ),
-                      Row(
-                        children: _crossfadeDurations.map((sec) {
-                          final active = state.crossfadeDuration == sec;
-                          return Padding(
-                            padding: const EdgeInsets.only(left: 6),
-                            child: GestureDetector(
-                              onTap: () => state.setCrossfadeDuration(sec),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 10,
-                                  vertical: 5,
-                                ),
-                                decoration: BoxDecoration(
-                                  color: active ? p.accent : p.card,
-                                  borderRadius: BorderRadius.circular(8),
-                                  border: Border.all(
-                                    color: active ? p.accent : p.border,
-                                  ),
-                                ),
-                                child: Text(
-                                  '${sec}s',
-                                  style: TextStyle(
-                                    fontSize: 12,
-                                    fontWeight: FontWeight.w700,
-                                    color: active
-                                        ? p.accentContrast
-                                        : p.textPrimary,
-                                  ),
-                                ),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: _ThemeOptionCard(
+                          selected: state.isLightTheme,
+                          icon: CupertinoIcons.sun_max_fill,
+                          title: 'Chủ đề Sáng',
+                          subtitle: 'Light Clean',
+                          previewBg: const Color(0xFFEAECEF),
+                          previewIconColor: const Color(0xFF0284C7),
+                          onTap: () => state.setTheme(true),
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 24),
+                  _sectionTitle(context, 'PHÁT NHẠC (PLAYBACK)'),
+                  const SizedBox(height: 8),
+                  GlassContainer(
+                    borderRadius: 20,
+                    padding: const EdgeInsets.all(16),
+                    child: Column(
+                      children: [
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Container(
+                              width: 40,
+                              height: 40,
+                              decoration: BoxDecoration(
+                                color: p.card,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: p.border),
+                              ),
+                              child: Icon(
+                                CupertinoIcons.arrow_right_arrow_left,
+                                size: 17,
+                                color: p.accent,
                               ),
                             ),
-                          );
-                        }).toList(),
-                      ),
-                    ],
-                  ),
-                ],
-                const SizedBox(height: 14),
-                Divider(color: p.border, height: 1),
-                const SizedBox(height: 14),
-                Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Container(
-                      width: 38,
-                      height: 38,
-                      decoration: BoxDecoration(
-                        color: p.card,
-                        borderRadius: BorderRadius.circular(10),
-                        border: Border.all(color: p.border),
-                      ),
-                      child: Icon(
-                        CupertinoIcons.volume_up,
-                        size: 18,
-                        color: p.accent,
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Cân bằng âm lượng',
-                            style: TextStyle(
-                              fontSize: 14,
-                              fontWeight: FontWeight.w700,
-                              color: p.textPrimary,
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Chuyển bài mượt mà (BETA)',
+                                    style: TextStyle(
+                                      fontSize: 14.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: p.textPrimary,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    'Chuyển tiếp mượt mà giữa các bài hát bằng cách làm mờ dần bài hát hiện tại.',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: p.textSecondary,
+                                      height: 1.4,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
-                          const SizedBox(height: 3),
-                          Text(
-                            'Giữ mức âm lượng đồng đều giữa các bài hát khác nhau.',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: p.textSecondary,
-                              height: 1.35,
+                            CupertinoSwitch(
+                              value: state.crossfadeEnabled,
+                              activeTrackColor: const Color(0xFF0284C7),
+                              onChanged: state.setCrossfadeEnabled,
                             ),
+                          ],
+                        ),
+                        if (state.crossfadeEnabled) ...[
+                          const SizedBox(height: 14),
+                          Divider(color: p.border, height: 1),
+                          const SizedBox(height: 14),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                'Thời gian chuyển tiếp',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  fontWeight: FontWeight.w600,
+                                  color: p.textSecondary,
+                                ),
+                              ),
+                              Row(
+                                children: _crossfadeDurations.map((sec) {
+                                  final active = state.crossfadeDuration == sec;
+                                  return Padding(
+                                    padding: const EdgeInsets.only(left: 6),
+                                    child: InteractiveFilterChip(
+                                      label: '${sec}s',
+                                      selected: active,
+                                      onTap: () =>
+                                          state.setCrossfadeDuration(sec),
+                                    ),
+                                  );
+                                }).toList(),
+                              ),
+                            ],
                           ),
                         ],
-                      ),
-                    ),
-                    CupertinoSwitch(
-                      value: state.normalizeVolume,
-                      activeTrackColor: const Color(0xFF0284C7),
-                      onChanged: state.setNormalizeVolume,
-                    ),
-                  ],
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 22),
-          _sectionTitle(context, 'GIỚI THIỆU'),
-          const SizedBox(height: 8),
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: p.panel,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: p.border),
-            ),
-            child: Row(
-              children: [
-                Container(
-                  width: 42,
-                  height: 42,
-                  decoration: BoxDecoration(
-                    color: p.accent.withValues(alpha: 0.14),
-                    borderRadius: BorderRadius.circular(12),
-                    border: Border.all(color: p.accent.withValues(alpha: 0.35)),
-                  ),
-                  child: Icon(
-                    CupertinoIcons.info_circle_fill,
-                    color: p.accent,
-                    size: 20,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        'Khang Music v1.0.4',
-                        style: TextStyle(
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w800,
-                          color: p.textPrimary,
+                        const SizedBox(height: 14),
+                        Divider(color: p.border, height: 1),
+                        const SizedBox(height: 14),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Container(
+                              width: 40,
+                              height: 40,
+                              decoration: BoxDecoration(
+                                color: p.card,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: p.border),
+                              ),
+                              child: Icon(
+                                CupertinoIcons.volume_up,
+                                size: 18,
+                                color: p.accent,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Cân bằng âm lượng',
+                                    style: TextStyle(
+                                      fontSize: 14.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: p.textPrimary,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    'Giữ mức âm lượng đồng đều giữa các bài hát khác nhau.',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: p.textSecondary,
+                                      height: 1.4,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            CupertinoSwitch(
+                              value: state.normalizeVolume,
+                              activeTrackColor: const Color(0xFF0284C7),
+                              onChanged: state.setNormalizeVolume,
+                            ),
+                          ],
                         ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        'Tác giả: Nguyễn Trọng Khang',
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          color: p.textSecondary,
-                        ),
-                      ),
-                    ],
+                      ],
+                    ),
                   ),
-                ),
-              ],
-            ),
-          ),
-        ],
+                  const SizedBox(height: 24),
+                  _sectionTitle(context, 'GIỚI THIỆU'),
+                  const SizedBox(height: 8),
+                  GlassContainer(
+                    borderRadius: 20,
+                    padding: const EdgeInsets.all(16),
+                    child: Row(
+                      children: [
+                        const KhangLogo(size: 46, borderRadius: 12),
+                        const SizedBox(width: 14),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Khang Music v1.0.4',
+                                style: TextStyle(
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w800,
+                                  color: p.textPrimary,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                'Tác giả: Nguyễn Trọng Khang',
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  color: p.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+              ),
+            );
+          },
+        ),
       ),
     );
   }
@@ -296,7 +270,7 @@ class SettingsScreen extends StatelessWidget {
       style: TextStyle(
         fontSize: 11,
         fontWeight: FontWeight.w700,
-        letterSpacing: 1.2,
+        letterSpacing: 1.25,
         color: p.textSecondary,
       ),
     );
@@ -314,13 +288,9 @@ class _AccountCard extends StatelessWidget {
     final user = state.authUser;
     final status = state.syncStatus;
 
-    return Container(
-      padding: const EdgeInsets.all(15),
-      decoration: BoxDecoration(
-        color: p.panel,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: p.border),
-      ),
+    return GlassContainer(
+      borderRadius: 20,
+      padding: const EdgeInsets.all(16),
       child: user != null
           ? Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -328,11 +298,16 @@ class _AccountCard extends StatelessWidget {
                 Row(
                   children: [
                     Container(
-                      width: 44,
-                      height: 44,
+                      width: 46,
+                      height: 46,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
-                        color: p.accent.withValues(alpha: 0.16),
+                        gradient: LinearGradient(
+                          colors: [
+                            p.accent.withValues(alpha: 0.25),
+                            p.accent.withValues(alpha: 0.08),
+                          ],
+                        ),
                         border: Border.all(
                           color: p.accent.withValues(alpha: 0.45),
                         ),
@@ -343,7 +318,7 @@ class _AccountCard extends StatelessWidget {
                               ? user.displayName[0].toUpperCase()
                               : 'K',
                           style: TextStyle(
-                            fontSize: 17,
+                            fontSize: 18,
                             fontWeight: FontWeight.w800,
                             color: p.accent,
                           ),
@@ -360,7 +335,7 @@ class _AccountCard extends StatelessWidget {
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 15,
+                              fontSize: 15.5,
                               fontWeight: FontWeight.w700,
                               color: p.textPrimary,
                             ),
@@ -383,7 +358,9 @@ class _AccountCard extends StatelessWidget {
                 const SizedBox(height: 12),
                 _SyncBadge(status: status),
                 const SizedBox(height: 14),
-                Row(
+                Wrap(
+                  spacing: 10,
+                  runSpacing: 8,
                   children: [
                     ElevatedButton.icon(
                       style: ElevatedButton.styleFrom(
@@ -391,11 +368,11 @@ class _AccountCard extends StatelessWidget {
                         foregroundColor: p.accentContrast,
                         elevation: 0,
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 10,
+                          horizontal: 15,
+                          vertical: 11,
                         ),
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: BorderRadius.circular(11),
                         ),
                       ),
                       onPressed: status == CloudSyncStatus.syncing
@@ -410,23 +387,24 @@ class _AccountCard extends StatelessWidget {
                         ),
                       ),
                     ),
-                    const SizedBox(width: 10),
                     OutlinedButton.icon(
                       style: OutlinedButton.styleFrom(
                         foregroundColor: p.textPrimary,
                         side: BorderSide(color: p.border),
                         backgroundColor: p.card,
                         padding: const EdgeInsets.symmetric(
-                          horizontal: 14,
-                          vertical: 10,
+                          horizontal: 15,
+                          vertical: 11,
                         ),
                         shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: BorderRadius.circular(11),
                         ),
                       ),
                       onPressed: state.signOut,
-                      icon: const Icon(CupertinoIcons.square_arrow_right,
-                          size: 15),
+                      icon: const Icon(
+                        CupertinoIcons.square_arrow_right,
+                        size: 15,
+                      ),
                       label: const Text(
                         'Đăng xuất',
                         style: TextStyle(
@@ -442,8 +420,8 @@ class _AccountCard extends StatelessWidget {
           : Row(
               children: [
                 Container(
-                  width: 44,
-                  height: 44,
+                  width: 46,
+                  height: 46,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
                     color: p.card,
@@ -463,7 +441,7 @@ class _AccountCard extends StatelessWidget {
                       Text(
                         'Chưa đăng nhập',
                         style: TextStyle(
-                          fontSize: 14.5,
+                          fontSize: 15,
                           fontWeight: FontWeight.w700,
                           color: p.textPrimary,
                         ),
@@ -486,11 +464,11 @@ class _AccountCard extends StatelessWidget {
                     foregroundColor: p.accentContrast,
                     elevation: 0,
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 14,
-                      vertical: 10,
+                      horizontal: 15,
+                      vertical: 11,
                     ),
                     shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(10),
+                      borderRadius: BorderRadius.circular(11),
                     ),
                   ),
                   onPressed: () => _showAuthSheet(context),
@@ -596,58 +574,50 @@ class _ThemeOptionCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return GestureDetector(
+    return InteractiveHoverCard(
+      borderRadius: 16,
+      enableGlass: true,
+      isSelected: selected,
+      padding: const EdgeInsets.all(14),
       onTap: onTap,
-      child: AnimatedContainer(
-        duration: const Duration(milliseconds: 160),
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: selected ? p.accent.withValues(alpha: 0.12) : p.panel,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-            color: selected ? p.accent : p.border,
-            width: selected ? 1.5 : 1,
+      builder: (_, __) => Row(
+        children: [
+          Container(
+            width: 38,
+            height: 38,
+            decoration: BoxDecoration(
+              color: previewBg,
+              borderRadius: BorderRadius.circular(11),
+              border: Border.all(color: p.border),
+            ),
+            child: Icon(icon, size: 17, color: previewIconColor),
           ),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 36,
-              height: 36,
-              decoration: BoxDecoration(
-                color: previewBg,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(color: p.border),
-              ),
-              child: Icon(icon, size: 17, color: previewIconColor),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13,
-                      fontWeight: FontWeight.w700,
-                      color: p.textPrimary,
-                    ),
+          const SizedBox(width: 10),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 13.5,
+                    fontWeight: FontWeight.w700,
+                    color: p.textPrimary,
                   ),
-                  Text(
-                    subtitle,
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: p.textSecondary,
-                    ),
+                ),
+                Text(
+                  subtitle,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    color: p.textSecondary,
                   ),
-                ],
-              ),
+                ),
+              ],
             ),
-          ],
-        ),
+          ),
+        ],
       ),
     );
   }
@@ -718,145 +688,177 @@ class _AuthModalSheetState extends State<_AuthModalSheet> {
     final p = context.palette;
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
 
-    return Container(
-      padding: EdgeInsets.fromLTRB(20, 18, 20, 24 + bottomInset),
-      decoration: BoxDecoration(
-        color: p.panel,
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        border: Border.all(color: p.border),
-      ),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Center(
-              child: Container(
-                width: 38,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: p.textSecondary.withValues(alpha: 0.35),
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
+    return ResponsiveCenter(
+      maxWidth: 520,
+      child: ClipRRect(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+          child: Container(
+            padding: EdgeInsets.fromLTRB(22, 18, 22, 26 + bottomInset),
+            decoration: BoxDecoration(
+              color: p.glassSurface,
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(26)),
+              border: Border.all(color: p.border),
             ),
-            const SizedBox(height: 16),
-            Text(
-              'Khang Music Cloud',
-              style: TextStyle(
-                fontSize: 19,
-                fontWeight: FontWeight.w800,
-                color: p.textPrimary,
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'Đồng bộ Bài hát đã thích, Playlist và Cài đặt với bản Desktop.',
-              style: TextStyle(fontSize: 12.5, color: p.textSecondary),
-            ),
-            const SizedBox(height: 16),
-            Container(
-              padding: const EdgeInsets.all(4),
-              decoration: BoxDecoration(
-                color: p.card,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: p.border),
-              ),
-              child: Row(
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  _tabBtn(context, false, 'Đăng nhập'),
-                  _tabBtn(context, true, 'Tạo tài khoản mới'),
+                  Center(
+                    child: Container(
+                      width: 38,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: p.textSecondary.withValues(alpha: 0.35),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  Row(
+                    children: [
+                      const KhangLogo(size: 40, borderRadius: 11),
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Khang Music Cloud',
+                              style: TextStyle(
+                                fontSize: 19,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: -0.3,
+                                color: p.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Đồng bộ Bài hát đã thích, Playlist và Cài đặt với bản Desktop.',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: p.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 16),
+                  Container(
+                    padding: const EdgeInsets.all(4),
+                    decoration: BoxDecoration(
+                      color: p.card,
+                      borderRadius: BorderRadius.circular(12),
+                      border: Border.all(color: p.border),
+                    ),
+                    child: Row(
+                      children: [
+                        _tabBtn(context, false, 'Đăng nhập'),
+                        _tabBtn(context, true, 'Tạo tài khoản mới'),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 16),
+                  if (_isSignUp) ...[
+                    _inputField(
+                      context,
+                      controller: _nameCtrl,
+                      hint: 'Tên hiển thị (Ví dụ: Khang Nguyễn)',
+                      icon: CupertinoIcons.person,
+                    ),
+                    const SizedBox(height: 10),
+                  ],
+                  _inputField(
+                    context,
+                    controller: _emailCtrl,
+                    hint: 'Email',
+                    icon: CupertinoIcons.mail,
+                    keyboardType: TextInputType.emailAddress,
+                  ),
+                  const SizedBox(height: 10),
+                  _inputField(
+                    context,
+                    controller: _passCtrl,
+                    hint: 'Mật khẩu (tối thiểu 6 ký tự)',
+                    icon: CupertinoIcons.lock,
+                    obscure: true,
+                  ),
+                  if (_errorMsg != null) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: Colors.redAccent.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(
+                          color: Colors.redAccent.withValues(alpha: 0.3),
+                        ),
+                      ),
+                      child: Text(
+                        _errorMsg!,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: Colors.redAccent,
+                        ),
+                      ),
+                    ),
+                  ],
+                  if (_infoMsg != null) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.all(10),
+                      decoration: BoxDecoration(
+                        color: p.accent.withValues(alpha: 0.12),
+                        borderRadius: BorderRadius.circular(10),
+                        border:
+                            Border.all(color: p.accent.withValues(alpha: 0.3)),
+                      ),
+                      child: Text(
+                        _infoMsg!,
+                        style: TextStyle(fontSize: 12, color: p.accent),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    height: 46,
+                    child: ElevatedButton(
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: p.accent,
+                        foregroundColor: p.accentContrast,
+                        elevation: 0,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      onPressed: _submitting ? null : _submit,
+                      child: _submitting
+                          ? SizedBox(
+                              width: 18,
+                              height: 18,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: p.accentContrast,
+                              ),
+                            )
+                          : Text(
+                              _isSignUp ? 'Tạo tài khoản' : 'Đăng nhập',
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w800,
+                              ),
+                            ),
+                    ),
+                  ),
                 ],
               ),
             ),
-            const SizedBox(height: 16),
-            if (_isSignUp) ...[
-              _inputField(
-                context,
-                controller: _nameCtrl,
-                hint: 'Tên hiển thị (Ví dụ: Khang Nguyễn)',
-                icon: CupertinoIcons.person,
-              ),
-              const SizedBox(height: 10),
-            ],
-            _inputField(
-              context,
-              controller: _emailCtrl,
-              hint: 'Email',
-              icon: CupertinoIcons.mail,
-              keyboardType: TextInputType.emailAddress,
-            ),
-            const SizedBox(height: 10),
-            _inputField(
-              context,
-              controller: _passCtrl,
-              hint: 'Mật khẩu (tối thiểu 6 ký tự)',
-              icon: CupertinoIcons.lock,
-              obscure: true,
-            ),
-            if (_errorMsg != null) ...[
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: Colors.redAccent.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(10),
-                  border:
-                      Border.all(color: Colors.redAccent.withValues(alpha: 0.3)),
-                ),
-                child: Text(
-                  _errorMsg!,
-                  style: const TextStyle(fontSize: 12, color: Colors.redAccent),
-                ),
-              ),
-            ],
-            if (_infoMsg != null) ...[
-              const SizedBox(height: 12),
-              Container(
-                padding: const EdgeInsets.all(10),
-                decoration: BoxDecoration(
-                  color: p.accent.withValues(alpha: 0.12),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(color: p.accent.withValues(alpha: 0.3)),
-                ),
-                child: Text(
-                  _infoMsg!,
-                  style: TextStyle(fontSize: 12, color: p.accent),
-                ),
-              ),
-            ],
-            const SizedBox(height: 16),
-            SizedBox(
-              height: 46,
-              child: ElevatedButton(
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: p.accent,
-                  foregroundColor: p.accentContrast,
-                  elevation: 0,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                ),
-                onPressed: _submitting ? null : _submit,
-                child: _submitting
-                    ? SizedBox(
-                        width: 18,
-                        height: 18,
-                        child: CircularProgressIndicator(
-                          strokeWidth: 2,
-                          color: p.accentContrast,
-                        ),
-                      )
-                    : Text(
-                        _isSignUp ? 'Tạo tài khoản' : 'Đăng nhập',
-                        style: const TextStyle(
-                          fontSize: 14,
-                          fontWeight: FontWeight.w800,
-                        ),
-                      ),
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );
@@ -872,13 +874,18 @@ class _AuthModalSheetState extends State<_AuthModalSheet> {
           _errorMsg = null;
           _infoMsg = null;
         }),
-        child: Container(
+        child: AnimatedContainer(
+          duration: kMicroDuration,
+          curve: kMicroCurve,
           padding: const EdgeInsets.symmetric(vertical: 9),
           decoration: BoxDecoration(
-            color: active ? p.accent.withValues(alpha: 0.18) : Colors.transparent,
+            color:
+                active ? p.accent.withValues(alpha: 0.18) : Colors.transparent,
             borderRadius: BorderRadius.circular(9),
             border: Border.all(
-              color: active ? p.accent.withValues(alpha: 0.35) : Colors.transparent,
+              color: active
+                  ? p.accent.withValues(alpha: 0.35)
+                  : Colors.transparent,
             ),
           ),
           child: Center(

@@ -1,3 +1,4 @@
+import 'dart:ui';
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -12,6 +13,7 @@ import 'screens/settings_screen.dart';
 import 'services/audio_handler.dart';
 import 'services/supabase_sync_service.dart';
 import 'theme/app_theme.dart';
+import 'widgets/glass_components.dart';
 import 'widgets/mini_player.dart';
 
 Future<void> main() async {
@@ -72,18 +74,37 @@ class MainShell extends StatefulWidget {
 
 class _MainShellState extends State<MainShell> {
   int _currentIndex = 0;
+  final ValueNotifier<int> _librarySegmentNotifier = ValueNotifier<int>(0);
 
-  static const List<Widget> _pages = [
-    HomeScreen(),
-    SearchScreen(),
-    LibraryScreen(),
-    SettingsScreen(),
-  ];
+  @override
+  void dispose() {
+    _librarySegmentNotifier.dispose();
+    super.dispose();
+  }
+
+  void _openStatsTab() {
+    _librarySegmentNotifier.value = 1;
+    setState(() => _currentIndex = 2);
+  }
+
+  void _openSettingsTab() {
+    setState(() => _currentIndex = 3);
+  }
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
     final notice = context.select<AppState, String?>((s) => s.statusNotice);
+
+    final pages = [
+      HomeScreen(
+        onOpenStats: _openStatsTab,
+        onOpenSettings: _openSettingsTab,
+      ),
+      const SearchScreen(),
+      LibraryScreen(segmentNotifier: _librarySegmentNotifier),
+      const SettingsScreen(),
+    ];
 
     return Scaffold(
       backgroundColor: p.canvas,
@@ -91,30 +112,21 @@ class _MainShellState extends State<MainShell> {
         children: [
           IndexedStack(
             index: _currentIndex,
-            children: _pages,
+            children: pages,
           ),
           if (notice != null)
             Positioned(
-              top: MediaQuery.of(context).padding.top + 10,
+              top: MediaQuery.of(context).padding.top + 12,
               left: 20,
               right: 20,
               child: IgnorePointer(
                 child: Center(
-                  child: Container(
+                  child: GlassContainer(
+                    borderRadius: 999,
+                    borderColor: p.borderGlow,
                     padding: const EdgeInsets.symmetric(
-                      horizontal: 16,
+                      horizontal: 18,
                       vertical: 10,
-                    ),
-                    decoration: BoxDecoration(
-                      color: p.panel.withValues(alpha: 0.96),
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(color: p.accent.withValues(alpha: 0.4)),
-                      boxShadow: [
-                        BoxShadow(
-                          color: Colors.black.withValues(alpha: 0.35),
-                          blurRadius: 16,
-                        ),
-                      ],
                     ),
                     child: Text(
                       notice,
@@ -138,42 +150,63 @@ class _MainShellState extends State<MainShell> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 const MiniPlayer(),
-                Container(
-                  decoration: BoxDecoration(
-                    color: p.panel.withValues(alpha: 0.96),
-                    border: Border(top: BorderSide(color: p.border)),
-                  ),
-                  child: SafeArea(
-                    top: false,
-                    child: SizedBox(
-                      height: 60,
-                      child: Row(
-                        children: [
-                          _navItem(
-                            index: 0,
-                            icon: CupertinoIcons.house,
-                            activeIcon: CupertinoIcons.house_fill,
-                            label: 'Trang chủ',
+                ClipRect(
+                  child: BackdropFilter(
+                    filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+                    child: Container(
+                      decoration: BoxDecoration(
+                        color: p.glassSurface,
+                        border: Border(
+                          top: BorderSide(
+                            color: p.isLight
+                                ? Colors.black.withValues(alpha: 0.08)
+                                : Colors.white.withValues(alpha: 0.08),
                           ),
-                          _navItem(
-                            index: 1,
-                            icon: CupertinoIcons.search,
-                            activeIcon: CupertinoIcons.search,
-                            label: 'Tìm kiếm',
+                        ),
+                      ),
+                      child: SafeArea(
+                        top: false,
+                        child: ResponsiveCenter(
+                          child: SizedBox(
+                            height: 62,
+                            child: Row(
+                              children: [
+                                _NavTabItem(
+                                  active: _currentIndex == 0,
+                                  icon: CupertinoIcons.house,
+                                  activeIcon: CupertinoIcons.house_fill,
+                                  label: 'Trang chủ',
+                                  onTap: () =>
+                                      setState(() => _currentIndex = 0),
+                                ),
+                                _NavTabItem(
+                                  active: _currentIndex == 1,
+                                  icon: CupertinoIcons.search,
+                                  activeIcon: CupertinoIcons.search,
+                                  label: 'Tìm kiếm',
+                                  onTap: () =>
+                                      setState(() => _currentIndex = 1),
+                                ),
+                                _NavTabItem(
+                                  active: _currentIndex == 2,
+                                  icon: CupertinoIcons.music_albums,
+                                  activeIcon: CupertinoIcons.music_albums_fill,
+                                  label: 'Thư viện',
+                                  onTap: () =>
+                                      setState(() => _currentIndex = 2),
+                                ),
+                                _NavTabItem(
+                                  active: _currentIndex == 3,
+                                  icon: CupertinoIcons.settings,
+                                  activeIcon: CupertinoIcons.settings_solid,
+                                  label: 'Cài đặt',
+                                  onTap: () =>
+                                      setState(() => _currentIndex = 3),
+                                ),
+                              ],
+                            ),
                           ),
-                          _navItem(
-                            index: 2,
-                            icon: CupertinoIcons.music_albums,
-                            activeIcon: CupertinoIcons.music_albums_fill,
-                            label: 'Thư viện',
-                          ),
-                          _navItem(
-                            index: 3,
-                            icon: CupertinoIcons.settings,
-                            activeIcon: CupertinoIcons.settings_solid,
-                            label: 'Cài đặt',
-                          ),
-                        ],
+                        ),
                       ),
                     ),
                   ),
@@ -185,37 +218,69 @@ class _MainShellState extends State<MainShell> {
       ),
     );
   }
+}
 
-  Widget _navItem({
-    required int index,
-    required IconData icon,
-    required IconData activeIcon,
-    required String label,
-  }) {
+class _NavTabItem extends StatefulWidget {
+  final bool active;
+  final IconData icon;
+  final IconData activeIcon;
+  final String label;
+  final VoidCallback onTap;
+
+  const _NavTabItem({
+    required this.active,
+    required this.icon,
+    required this.activeIcon,
+    required this.label,
+    required this.onTap,
+  });
+
+  @override
+  State<_NavTabItem> createState() => _NavTabItemState();
+}
+
+class _NavTabItemState extends State<_NavTabItem> {
+  bool _hovered = false;
+
+  @override
+  Widget build(BuildContext context) {
     final p = context.palette;
-    final active = _currentIndex == index;
+    final highlighted = widget.active || _hovered;
+
     return Expanded(
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () => setState(() => _currentIndex = index),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              active ? activeIcon : icon,
-              size: 22,
-              color: active ? p.accent : p.textSecondary,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: widget.onTap,
+          child: AnimatedScale(
+            scale: _hovered ? 1.06 : 1.0,
+            duration: kMicroDuration,
+            curve: kMicroCurve,
+            child: Column(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                Icon(
+                  widget.active ? widget.activeIcon : widget.icon,
+                  size: 22,
+                  color: highlighted ? p.accent : p.textSecondary,
+                ),
+                const SizedBox(height: 3),
+                Text(
+                  widget.label,
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    letterSpacing: -0.1,
+                    fontWeight:
+                        widget.active ? FontWeight.w700 : FontWeight.w500,
+                    color: highlighted ? p.accent : p.textSecondary,
+                  ),
+                ),
+              ],
             ),
-            const SizedBox(height: 3),
-            Text(
-              label,
-              style: TextStyle(
-                fontSize: 10.5,
-                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                color: active ? p.accent : p.textSecondary,
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );

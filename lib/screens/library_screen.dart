@@ -5,10 +5,13 @@ import 'package:provider/provider.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
+import '../widgets/glass_components.dart';
 import '../widgets/track_widgets.dart';
 
 class LibraryScreen extends StatefulWidget {
-  const LibraryScreen({super.key});
+  final ValueNotifier<int>? segmentNotifier;
+
+  const LibraryScreen({super.key, this.segmentNotifier});
 
   @override
   State<LibraryScreen> createState() => _LibraryScreenState();
@@ -18,88 +21,122 @@ class _LibraryScreenState extends State<LibraryScreen> {
   int _segment = 0;
 
   @override
+  void initState() {
+    super.initState();
+    widget.segmentNotifier?.addListener(_onExternalSegment);
+  }
+
+  @override
+  void dispose() {
+    widget.segmentNotifier?.removeListener(_onExternalSegment);
+    super.dispose();
+  }
+
+  void _onExternalSegment() {
+    final next = widget.segmentNotifier?.value ?? 0;
+    if (next != _segment && mounted) {
+      setState(() => _segment = next);
+    }
+  }
+
+  @override
   Widget build(BuildContext context) {
     final p = context.palette;
     final state = context.watch<AppState>();
 
-    return SafeArea(
-      bottom: false,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.fromLTRB(18, 12, 18, 10),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  'Thư viện',
-                  style: TextStyle(
-                    fontSize: 24,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: -0.5,
-                    color: p.textPrimary,
-                  ),
-                ),
-                GestureDetector(
-                  onTap: () => showCreatePlaylistDialog(context),
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 7,
-                    ),
-                    decoration: BoxDecoration(
-                      color: p.accent,
-                      borderRadius: BorderRadius.circular(999),
-                    ),
+    return AmbientStudioBackdrop(
+      child: SafeArea(
+        bottom: false,
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final isWide = constraints.maxWidth >= 760;
+            final hPad = isWide ? 28.0 : 18.0;
+
+            return ResponsiveCenter(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Padding(
+                    padding: EdgeInsets.fromLTRB(hPad, 14, hPad, 12),
                     child: Row(
-                      mainAxisSize: MainAxisSize.min,
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Icon(
-                          CupertinoIcons.add,
-                          size: 14,
-                          color: p.accentContrast,
-                        ),
-                        const SizedBox(width: 4),
                         Text(
-                          'Tạo playlist',
+                          'Thư viện',
                           style: TextStyle(
-                            fontSize: 12,
+                            fontSize: 26,
                             fontWeight: FontWeight.w800,
-                            color: p.accentContrast,
+                            letterSpacing: -0.6,
+                            color: p.textPrimary,
+                          ),
+                        ),
+                        MouseRegion(
+                          cursor: SystemMouseCursors.click,
+                          child: GestureDetector(
+                            onTap: () => showCreatePlaylistDialog(context),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 14,
+                                vertical: 8,
+                              ),
+                              decoration: BoxDecoration(
+                                color: p.accent,
+                                borderRadius: BorderRadius.circular(999),
+                                boxShadow: p.accentGlowShadows,
+                              ),
+                              child: Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Icon(
+                                    CupertinoIcons.add,
+                                    size: 14,
+                                    color: p.accentContrast,
+                                  ),
+                                  const SizedBox(width: 4),
+                                  Text(
+                                    'Tạo playlist',
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w800,
+                                      color: p.accentContrast,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
                           ),
                         ),
                       ],
                     ),
                   ),
-                ),
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 18),
-            child: Container(
-              padding: const EdgeInsets.all(4),
-              decoration: BoxDecoration(
-                color: p.panel,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: p.border),
-              ),
-              child: Row(
-                children: [
-                  _segBtn(context, 0, 'Thư viện của bạn'),
-                  _segBtn(context, 1, 'Thống kê nghe nhạc'),
+                  Padding(
+                    padding: EdgeInsets.symmetric(horizontal: hPad),
+                    child: GlassContainer(
+                      borderRadius: 14,
+                      padding: const EdgeInsets.all(4),
+                      child: Row(
+                        children: [
+                          _segBtn(context, 0, 'Thư viện của bạn'),
+                          _segBtn(context, 1, 'Thống kê nghe nhạc'),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 14),
+                  Expanded(
+                    child: _segment == 0
+                        ? _buildLibraryTab(context, state, hPad, isWide)
+                        : _StatsSubView(
+                            records: state.playRecords,
+                            hPad: hPad,
+                            isWide: isWide,
+                          ),
+                  ),
                 ],
               ),
-            ),
-          ),
-          const SizedBox(height: 12),
-          Expanded(
-            child: _segment == 0
-                ? _buildLibraryTab(context, state)
-                : _StatsSubView(records: state.playRecords),
-          ),
-        ],
+            );
+          },
+        ),
       ),
     );
   }
@@ -108,25 +145,32 @@ class _LibraryScreenState extends State<LibraryScreen> {
     final p = context.palette;
     final active = _segment == index;
     return Expanded(
-      child: GestureDetector(
-        onTap: () => setState(() => _segment = index),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          padding: const EdgeInsets.symmetric(vertical: 9),
-          decoration: BoxDecoration(
-            color: active ? p.accent.withValues(alpha: 0.18) : Colors.transparent,
-            borderRadius: BorderRadius.circular(9),
-            border: Border.all(
-              color: active ? p.accent.withValues(alpha: 0.4) : Colors.transparent,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          onTap: () => setState(() => _segment = index),
+          child: AnimatedContainer(
+            duration: kMicroDuration,
+            curve: kMicroCurve,
+            padding: const EdgeInsets.symmetric(vertical: 9),
+            decoration: BoxDecoration(
+              color:
+                  active ? p.accent.withValues(alpha: 0.2) : Colors.transparent,
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(
+                color: active
+                    ? p.accent.withValues(alpha: 0.45)
+                    : Colors.transparent,
+              ),
             ),
-          ),
-          child: Center(
-            child: Text(
-              label,
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                color: active ? p.accent : p.textSecondary,
+            child: Center(
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
+                  color: active ? p.accent : p.textSecondary,
+                ),
               ),
             ),
           ),
@@ -135,44 +179,64 @@ class _LibraryScreenState extends State<LibraryScreen> {
     );
   }
 
-  Widget _buildLibraryTab(BuildContext context, AppState state) {
+  Widget _buildLibraryTab(
+    BuildContext context,
+    AppState state,
+    double hPad,
+    bool isWide,
+  ) {
     final p = context.palette;
     final totalBytes =
         state.downloads.fold<int>(0, (sum, d) => sum + d.fileSize);
     final totalMb = (totalBytes / (1024 * 1024)).toStringAsFixed(1);
 
+    final likedCard = _LibraryCollectionTile(
+      icon: CupertinoIcons.heart_fill,
+      iconColors: const [Color(0xFF4F46E5), Color(0xFF38BDF8)],
+      title: 'Bài hát đã thích',
+      subtitle: '${state.likedSongs.length} bài hát',
+      onTap: () => _openCollectionDetail(
+        context,
+        title: 'Bài hát đã thích',
+        subtitle: '${state.likedSongs.length} bài hát đã lưu',
+        tracks: state.likedSongs,
+      ),
+    );
+
+    final downloadsCard = _LibraryCollectionTile(
+      icon: CupertinoIcons.arrow_down_circle_fill,
+      iconColors: const [Color(0xFF0284C7), Color(0xFF38BDF8)],
+      title: 'Downloads (Ngoại tuyến)',
+      subtitle: '${state.downloads.length} bài hát • $totalMb MB',
+      onTap: () => _openDownloadsDetail(context),
+    );
+
     return ListView(
-      padding: const EdgeInsets.fromLTRB(18, 4, 18, 140),
+      padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 150),
       children: [
-        _LibraryCollectionTile(
-          icon: CupertinoIcons.heart_fill,
-          iconColors: const [Color(0xFF4F46E5), Color(0xFF38BDF8)],
-          title: 'Bài hát đã thích',
-          subtitle: '${state.likedSongs.length} bài hát',
-          onTap: () => _openCollectionDetail(
-            context,
-            title: 'Bài hát đã thích',
-            subtitle: '${state.likedSongs.length} bài hát đã lưu',
-            tracks: state.likedSongs,
-          ),
-        ),
-        const SizedBox(height: 10),
-        _LibraryCollectionTile(
-          icon: CupertinoIcons.arrow_down_circle_fill,
-          iconColors: const [Color(0xFF0284C7), Color(0xFF0EA5E9)],
-          title: 'Downloads (Ngoại tuyến)',
-          subtitle: '${state.downloads.length} bài hát • $totalMb MB',
-          onTap: () => _openDownloadsDetail(context),
-        ),
-        const SizedBox(height: 20),
+        if (isWide)
+          Row(
+            children: [
+              Expanded(child: likedCard),
+              const SizedBox(width: 12),
+              Expanded(child: downloadsCard),
+            ],
+          )
+        else ...[
+          likedCard,
+          const SizedBox(height: 10),
+          downloadsCard,
+        ],
+        const SizedBox(height: 24),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Text(
               'Playlist cá nhân',
               style: TextStyle(
-                fontSize: 16,
+                fontSize: 17,
                 fontWeight: FontWeight.w800,
+                letterSpacing: -0.3,
                 color: p.textPrimary,
               ),
             ),
@@ -184,26 +248,22 @@ class _LibraryScreenState extends State<LibraryScreen> {
         ),
         const SizedBox(height: 10),
         if (state.customPlaylists.isEmpty)
-          Container(
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
-              color: p.panel,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: p.border),
-            ),
+          GlassContainer(
+            borderRadius: 18,
+            padding: const EdgeInsets.all(24),
             child: Column(
               children: [
                 Icon(
                   CupertinoIcons.music_albums,
-                  size: 32,
-                  color: p.textSecondary,
+                  size: 34,
+                  color: p.accent.withValues(alpha: 0.7),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 10),
                 Text(
                   'Chưa có playlist cá nhân nào',
                   style: TextStyle(
-                    fontSize: 14,
-                    fontWeight: FontWeight.w600,
+                    fontSize: 14.5,
+                    fontWeight: FontWeight.w700,
                     color: p.textPrimary,
                   ),
                 ),
@@ -211,7 +271,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 Text(
                   'Tạo playlist để đồng bộ hai chiều với bản Desktop.',
                   textAlign: TextAlign.center,
-                  style: TextStyle(fontSize: 12, color: p.textSecondary),
+                  style: TextStyle(fontSize: 12.5, color: p.textSecondary),
                 ),
               ],
             ),
@@ -222,46 +282,54 @@ class _LibraryScreenState extends State<LibraryScreen> {
                 (pl.tracks.isNotEmpty
                     ? pl.tracks.first.artworkUrl
                     : kFallbackArtwork);
-            return Container(
+            return InteractiveHoverCard(
               margin: const EdgeInsets.only(bottom: 10),
-              decoration: BoxDecoration(
-                color: p.panel,
-                borderRadius: BorderRadius.circular(14),
-                border: Border.all(color: p.border),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              onTap: () => _openCollectionDetail(
+                context,
+                title: pl.name,
+                subtitle: '${pl.tracks.length} bài hát',
+                tracks: pl.tracks,
+                playlistId: pl.id,
               ),
-              child: ListTile(
-                contentPadding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-                leading: ArtworkImage(url: art, size: 50, borderRadius: 10),
-                title: Text(
-                  pl.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: 14.5,
-                    fontWeight: FontWeight.w700,
-                    color: p.textPrimary,
+              builder: (_, isHovered) => Row(
+                children: [
+                  ArtworkImage(url: art, size: 52, borderRadius: 12),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          pl.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700,
+                            color: isHovered ? p.accent : p.textPrimary,
+                          ),
+                        ),
+                        const SizedBox(height: 2),
+                        Text(
+                          '${pl.tracks.length} bài hát • ${pl.owner}',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: p.textSecondary,
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
-                ),
-                subtitle: Text(
-                  '${pl.tracks.length} bài hát • ${pl.owner}',
-                  style: TextStyle(fontSize: 12, color: p.textSecondary),
-                ),
-                trailing: IconButton(
-                  icon: Icon(
-                    CupertinoIcons.trash,
-                    size: 18,
-                    color: p.textSecondary,
+                  IconButton(
+                    icon: Icon(
+                      CupertinoIcons.trash,
+                      size: 18,
+                      color: p.textSecondary,
+                    ),
+                    onPressed: () => state.deletePlaylist(pl.id),
                   ),
-                  onPressed: () => state.deletePlaylist(pl.id),
-                ),
-                onTap: () => _openCollectionDetail(
-                  context,
-                  title: pl.name,
-                  subtitle: '${pl.tracks.length} bài hát',
-                  tracks: pl.tracks,
-                  playlistId: pl.id,
-                ),
+                ],
               ),
             );
           }),
@@ -315,59 +383,61 @@ class _LibraryCollectionTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return InkWell(
+    return InteractiveHoverCard(
+      borderRadius: 18,
+      enableGlass: true,
+      padding: const EdgeInsets.all(14),
       onTap: onTap,
-      borderRadius: BorderRadius.circular(16),
-      child: Container(
-        padding: const EdgeInsets.all(12),
-        decoration: BoxDecoration(
-          color: p.panel,
-          borderRadius: BorderRadius.circular(16),
-          border: Border.all(color: p.border),
-        ),
-        child: Row(
-          children: [
-            Container(
-              width: 52,
-              height: 52,
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(12),
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: iconColors,
+      builder: (_, isHovered) => Row(
+        children: [
+          Container(
+            width: 54,
+            height: 54,
+            decoration: BoxDecoration(
+              borderRadius: BorderRadius.circular(14),
+              gradient: LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: iconColors,
+              ),
+              boxShadow: [
+                BoxShadow(
+                  color: iconColors.last.withValues(alpha: 0.35),
+                  blurRadius: 14,
+                  offset: const Offset(0, 5),
                 ),
-              ),
-              child: Icon(icon, color: Colors.white, size: 24),
+              ],
             ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: TextStyle(
-                      fontSize: 15,
-                      fontWeight: FontWeight.w700,
-                      color: p.textPrimary,
-                    ),
+            child: Icon(icon, color: Colors.white, size: 24),
+          ),
+          const SizedBox(width: 14),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  title,
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.2,
+                    color: isHovered ? p.accent : p.textPrimary,
                   ),
-                  const SizedBox(height: 2),
-                  Text(
-                    subtitle,
-                    style: TextStyle(fontSize: 12.5, color: p.textSecondary),
-                  ),
-                ],
-              ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: TextStyle(fontSize: 12.5, color: p.textSecondary),
+                ),
+              ],
             ),
-            Icon(
-              CupertinoIcons.chevron_right,
-              size: 16,
-              color: p.textSecondary,
-            ),
-          ],
-        ),
+          ),
+          Icon(
+            CupertinoIcons.chevron_right,
+            size: 16,
+            color: isHovered ? p.accent : p.textSecondary,
+          ),
+        ],
       ),
     );
   }
@@ -425,35 +495,41 @@ class _TrackCollectionPage extends StatelessWidget {
             ),
         ],
       ),
-      body: tracks.isEmpty
-          ? Center(
-              child: Text(
-                'Chưa có bài hát nào trong danh sách này.',
-                style: TextStyle(color: p.textSecondary, fontSize: 14),
-              ),
-            )
-          : ListView.builder(
-              padding: const EdgeInsets.fromLTRB(14, 8, 14, 120),
-              itemCount: tracks.length,
-              itemBuilder: (_, idx) {
-                final t = tracks[idx];
-                return TrackTile(
-                  track: t,
-                  contextQueue: tracks,
-                  trailing: playlistId != null
-                      ? IconButton(
-                          icon: Icon(
-                            CupertinoIcons.minus_circle,
-                            size: 19,
-                            color: p.textSecondary,
-                          ),
-                          onPressed: () =>
-                              state.removeTrackFromPlaylist(playlistId!, t.id),
-                        )
-                      : null,
-                );
-              },
-            ),
+      body: AmbientStudioBackdrop(
+        child: ResponsiveCenter(
+          child: tracks.isEmpty
+              ? Center(
+                  child: Text(
+                    'Chưa có bài hát nào trong danh sách này.',
+                    style: TextStyle(color: p.textSecondary, fontSize: 14),
+                  ),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
+                  itemCount: tracks.length,
+                  itemBuilder: (_, idx) {
+                    final t = tracks[idx];
+                    return TrackTile(
+                      track: t,
+                      contextQueue: tracks,
+                      trailing: playlistId != null
+                          ? IconButton(
+                              icon: Icon(
+                                CupertinoIcons.minus_circle,
+                                size: 19,
+                                color: p.textSecondary,
+                              ),
+                              onPressed: () => state.removeTrackFromPlaylist(
+                                playlistId!,
+                                t.id,
+                              ),
+                            )
+                          : null,
+                    );
+                  },
+                ),
+        ),
+      ),
     );
   }
 }
@@ -491,50 +567,65 @@ class _DownloadsPage extends StatelessWidget {
             ),
         ],
       ),
-      body: state.downloads.isEmpty
-          ? Center(
-              child: Text(
-                'Chưa có bài hát nào được tải xuống ngoại tuyến.',
-                style: TextStyle(color: p.textSecondary, fontSize: 14),
-              ),
-            )
-          : ListView.builder(
-              padding: const EdgeInsets.fromLTRB(14, 8, 14, 120),
-              itemCount: state.downloads.length,
-              itemBuilder: (_, idx) {
-                final rec = state.downloads[idx];
-                final mb = (rec.fileSize / (1024 * 1024)).toStringAsFixed(1);
-                return TrackTile(
-                  track: rec.track,
-                  contextQueue: tracks,
-                  trailing: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text(
-                        '$mb MB',
-                        style: TextStyle(fontSize: 11, color: p.textSecondary),
-                      ),
-                      IconButton(
-                        icon: const Icon(
-                          CupertinoIcons.trash,
-                          size: 18,
-                          color: Colors.redAccent,
-                        ),
-                        onPressed: () => state.deleteDownload(rec.track.id),
-                      ),
-                    ],
+      body: AmbientStudioBackdrop(
+        child: ResponsiveCenter(
+          child: state.downloads.isEmpty
+              ? Center(
+                  child: Text(
+                    'Chưa có bài hát nào được tải xuống ngoại tuyến.',
+                    style: TextStyle(color: p.textSecondary, fontSize: 14),
                   ),
-                );
-              },
-            ),
+                )
+              : ListView.builder(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
+                  itemCount: state.downloads.length,
+                  itemBuilder: (_, idx) {
+                    final rec = state.downloads[idx];
+                    final mb =
+                        (rec.fileSize / (1024 * 1024)).toStringAsFixed(1);
+                    return TrackTile(
+                      track: rec.track,
+                      contextQueue: tracks,
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Text(
+                            '$mb MB',
+                            style: TextStyle(
+                              fontSize: 11,
+                              color: p.textSecondary,
+                            ),
+                          ),
+                          IconButton(
+                            icon: const Icon(
+                              CupertinoIcons.trash,
+                              size: 18,
+                              color: Colors.redAccent,
+                            ),
+                            onPressed: () =>
+                                state.deleteDownload(rec.track.id),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ),
     );
   }
 }
 
 class _StatsSubView extends StatefulWidget {
   final List<PlayHistoryRecord> records;
+  final double hPad;
+  final bool isWide;
 
-  const _StatsSubView({required this.records});
+  const _StatsSubView({
+    required this.records,
+    required this.hPad,
+    required this.isWide,
+  });
 
   @override
   State<_StatsSubView> createState() => _StatsSubViewState();
@@ -605,50 +696,30 @@ class _StatsSubViewState extends State<_StatsSubView> {
     const weekdayLabels = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
 
     return ListView(
-      padding: const EdgeInsets.fromLTRB(18, 4, 18, 140),
+      padding: EdgeInsets.fromLTRB(widget.hPad, 4, widget.hPad, 150),
       children: [
-        Row(
+        Wrap(
+          spacing: 8,
           children: [
             ('7d', '7 ngày'),
             ('30d', '30 ngày'),
             ('all', 'Tất cả'),
           ].map((item) {
-            final active = _range == item.$1;
-            return Padding(
-              padding: const EdgeInsets.only(right: 8),
-              child: GestureDetector(
-                onTap: () => setState(() => _range = item.$1),
-                child: Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
-                  decoration: BoxDecoration(
-                    color: active ? p.chipActiveBg : p.panel,
-                    borderRadius: BorderRadius.circular(999),
-                    border: Border.all(
-                      color: active ? Colors.transparent : p.border,
-                    ),
-                  ),
-                  child: Text(
-                    item.$2,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                      color: active ? p.chipActiveFg : p.textSecondary,
-                    ),
-                  ),
-                ),
-              ),
+            return InteractiveFilterChip(
+              label: item.$2,
+              selected: _range == item.$1,
+              onTap: () => setState(() => _range = item.$1),
             );
           }).toList(),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 16),
         GridView.count(
-          crossAxisCount: 2,
+          crossAxisCount: widget.isWide ? 4 : 2,
           shrinkWrap: true,
           physics: const NeverScrollableScrollPhysics(),
-          mainAxisSpacing: 10,
-          crossAxisSpacing: 10,
-          childAspectRatio: 1.9,
+          mainAxisSpacing: 12,
+          crossAxisSpacing: 12,
+          childAspectRatio: widget.isWide ? 1.8 : 1.85,
           children: [
             _statCard(context, 'Thời gian nghe', _formatMinutes(totalSeconds),
                 CupertinoIcons.clock_fill),
@@ -661,13 +732,9 @@ class _StatsSubViewState extends State<_StatsSubView> {
           ],
         ),
         const SizedBox(height: 16),
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: p.panel,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: p.border),
-          ),
+        GlassContainer(
+          borderRadius: 20,
+          padding: const EdgeInsets.all(18),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -677,7 +744,7 @@ class _StatsSubViewState extends State<_StatsSubView> {
                   Text(
                     'Đồng hồ thói quen nghe nhạc',
                     style: TextStyle(
-                      fontSize: 14.5,
+                      fontSize: 15,
                       fontWeight: FontWeight.w700,
                       color: p.textPrimary,
                     ),
@@ -692,11 +759,11 @@ class _StatsSubViewState extends State<_StatsSubView> {
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
               Center(
                 child: SizedBox(
-                  width: 170,
-                  height: 170,
+                  width: 176,
+                  height: 176,
                   child: CustomPaint(
                     painter: _HabitClockPainter(
                       hourCounts: hourCounts,
@@ -712,7 +779,7 @@ class _StatsSubViewState extends State<_StatsSubView> {
                           Text(
                             '${busiestHour}h',
                             style: TextStyle(
-                              fontSize: 16,
+                              fontSize: 17,
                               fontWeight: FontWeight.w800,
                               color: p.textPrimary,
                             ),
@@ -720,7 +787,7 @@ class _StatsSubViewState extends State<_StatsSubView> {
                           Text(
                             'cao điểm',
                             style: TextStyle(
-                              fontSize: 10,
+                              fontSize: 10.5,
                               color: p.textSecondary,
                             ),
                           ),
@@ -734,30 +801,26 @@ class _StatsSubViewState extends State<_StatsSubView> {
           ),
         ),
         const SizedBox(height: 14),
-        Container(
-          padding: const EdgeInsets.all(16),
-          decoration: BoxDecoration(
-            color: p.panel,
-            borderRadius: BorderRadius.circular(16),
-            border: Border.all(color: p.border),
-          ),
+        GlassContainer(
+          borderRadius: 20,
+          padding: const EdgeInsets.all(18),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
                 'Khoảng thời gian trong tuần',
                 style: TextStyle(
-                  fontSize: 14.5,
+                  fontSize: 15,
                   fontWeight: FontWeight.w700,
                   color: p.textPrimary,
                 ),
               ),
-              const SizedBox(height: 12),
+              const SizedBox(height: 14),
               ...List.generate(7, (idx) {
                 final count = weekdayCounts[idx];
                 final pct = count / maxWeekday;
                 return Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
+                  padding: const EdgeInsets.only(bottom: 9),
                   child: Row(
                     children: [
                       SizedBox(
@@ -813,20 +876,16 @@ class _StatsSubViewState extends State<_StatsSubView> {
         ),
         if (topTracks.isNotEmpty) ...[
           const SizedBox(height: 14),
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: p.panel,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: p.border),
-            ),
+          GlassContainer(
+            borderRadius: 20,
+            padding: const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   'Bài hát nghe nhiều nhất',
                   style: TextStyle(
-                    fontSize: 14.5,
+                    fontSize: 15,
                     fontWeight: FontWeight.w700,
                     color: p.textPrimary,
                   ),
@@ -837,8 +896,8 @@ class _StatsSubViewState extends State<_StatsSubView> {
                     contentPadding: EdgeInsets.zero,
                     leading: ArtworkImage(
                       url: item.rec.artworkUrl,
-                      size: 42,
-                      borderRadius: 8,
+                      size: 44,
+                      borderRadius: 10,
                     ),
                     title: Text(
                       item.rec.title,
@@ -872,20 +931,16 @@ class _StatsSubViewState extends State<_StatsSubView> {
         ],
         if (topArtists.isNotEmpty) ...[
           const SizedBox(height: 14),
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: p.panel,
-              borderRadius: BorderRadius.circular(16),
-              border: Border.all(color: p.border),
-            ),
+          GlassContainer(
+            borderRadius: 20,
+            padding: const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
                   'Nghệ sĩ nghe nhiều nhất',
                   style: TextStyle(
-                    fontSize: 14.5,
+                    fontSize: 15,
                     fontWeight: FontWeight.w700,
                     color: p.textPrimary,
                   ),
@@ -894,7 +949,7 @@ class _StatsSubViewState extends State<_StatsSubView> {
                 ...topArtists.take(5).map((a) {
                   return ListTile(
                     contentPadding: EdgeInsets.zero,
-                    leading: ArtworkImage(url: a.art, size: 40, isCircle: true),
+                    leading: ArtworkImage(url: a.art, size: 42, isCircle: true),
                     title: Text(
                       a.name,
                       style: TextStyle(
@@ -928,13 +983,9 @@ class _StatsSubViewState extends State<_StatsSubView> {
     IconData icon,
   ) {
     final p = context.palette;
-    return Container(
-      padding: const EdgeInsets.all(12),
-      decoration: BoxDecoration(
-        color: p.panel,
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: p.border),
-      ),
+    return GlassContainer(
+      borderRadius: 16,
+      padding: const EdgeInsets.all(14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
@@ -943,17 +994,22 @@ class _StatsSubViewState extends State<_StatsSubView> {
             children: [
               Icon(icon, size: 15, color: p.accent),
               const SizedBox(width: 6),
-              Text(
-                label,
-                style: TextStyle(fontSize: 11.5, color: p.textSecondary),
+              Expanded(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 11.5, color: p.textSecondary),
+                ),
               ),
             ],
           ),
           Text(
             value,
             style: TextStyle(
-              fontSize: 19,
+              fontSize: 20,
               fontWeight: FontWeight.w800,
+              letterSpacing: -0.3,
               color: p.textPrimary,
             ),
           ),

@@ -1,3 +1,4 @@
+import 'dart:ui';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -5,6 +6,7 @@ import 'package:provider/provider.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
+import 'glass_components.dart';
 
 String formatDurationSeconds(int seconds) {
   if (seconds <= 0) return '0:00';
@@ -75,7 +77,7 @@ class MiniEqualizer extends StatefulWidget {
   const MiniEqualizer({
     super.key,
     this.color = const Color(0xFF38BDF8),
-    this.height = 14,
+    this.height = 13,
   });
 
   @override
@@ -91,7 +93,7 @@ class _MiniEqualizerState extends State<MiniEqualizer>
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 700),
+      duration: const Duration(milliseconds: 680),
     )..repeat(reverse: true);
   }
 
@@ -107,9 +109,9 @@ class _MiniEqualizerState extends State<MiniEqualizer>
       animation: _controller,
       builder: (_, __) {
         final v = _controller.value;
-        final h1 = widget.height * (0.25 + 0.75 * v);
-        final h2 = widget.height * (0.95 - 0.65 * v);
-        final h3 = widget.height * (0.4 + 0.6 * (1 - (v - 0.5).abs() * 2));
+        final h1 = widget.height * (0.24 + 0.76 * v);
+        final h2 = widget.height * (0.96 - 0.68 * v);
+        final h3 = widget.height * (0.36 + 0.64 * (1 - (v - 0.5).abs() * 2));
         return SizedBox(
           height: widget.height,
           child: Row(
@@ -130,21 +132,28 @@ class _MiniEqualizerState extends State<MiniEqualizer>
 
   Widget _bar(double h) {
     return Container(
-      width: 3,
+      width: 2.8,
       height: h.clamp(3.0, widget.height),
       decoration: BoxDecoration(
         color: widget.color,
         borderRadius: BorderRadius.circular(2),
+        boxShadow: [
+          BoxShadow(
+            color: widget.color.withValues(alpha: 0.5),
+            blurRadius: 4,
+          ),
+        ],
       ),
     );
   }
 }
 
-class TrackTile extends StatelessWidget {
+class TrackTile extends StatefulWidget {
   final Track track;
   final List<Track>? contextQueue;
   final int? rankIndex;
   final Widget? trailing;
+  final bool appleMusicStyle;
 
   const TrackTile({
     super.key,
@@ -152,6 +161,283 @@ class TrackTile extends StatelessWidget {
     this.contextQueue,
     this.rankIndex,
     this.trailing,
+    this.appleMusicStyle = false,
+  });
+
+  @override
+  State<TrackTile> createState() => _TrackTileState();
+}
+
+class _TrackTileState extends State<TrackTile> {
+  bool _hovered = false;
+  bool _pressed = false;
+
+  bool get _active => _hovered || _pressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final state = context.watch<AppState>();
+    final isCurrent = state.currentTrack?.id == widget.track.id;
+    final isPlaying = isCurrent && state.isPlaying;
+    final isLiked = state.likedTrackIds.contains(widget.track.id);
+    final isDownloaded = state.downloadedTrackIds.contains(widget.track.id);
+
+    return MouseRegion(
+      cursor: SystemMouseCursors.click,
+      onEnter: (_) => setState(() => _hovered = true),
+      onExit: (_) => setState(() => _hovered = false),
+      child: GestureDetector(
+        onTap: () {
+          if (isCurrent) {
+            state.togglePlayPause();
+          } else {
+            state.playTrack(widget.track, contextQueue: widget.contextQueue);
+          }
+        },
+        onTapDown: (_) => setState(() => _pressed = true),
+        onTapUp: (_) => setState(() => _pressed = false),
+        onTapCancel: () => setState(() => _pressed = false),
+        child: AnimatedScale(
+          scale: _pressed ? 0.99 : (_hovered ? 1.012 : 1.0),
+          duration: kMicroDuration,
+          curve: kMicroCurve,
+          child: AnimatedContainer(
+            duration: kMicroDuration,
+            curve: kMicroCurve,
+            margin: const EdgeInsets.symmetric(vertical: 2.5),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            decoration: BoxDecoration(
+              gradient: isCurrent || _active
+                  ? LinearGradient(
+                      begin: Alignment.centerLeft,
+                      end: Alignment.centerRight,
+                      colors: isCurrent
+                          ? [
+                              p.accent.withValues(alpha: p.isLight ? 0.14 : 0.18),
+                              p.accent.withValues(alpha: 0.04),
+                            ]
+                          : [
+                              p.isLight
+                                  ? Colors.black.withValues(alpha: 0.04)
+                                  : Colors.white.withValues(alpha: 0.07),
+                              p.isLight
+                                  ? Colors.black.withValues(alpha: 0.02)
+                                  : Colors.white.withValues(alpha: 0.03),
+                            ],
+                    )
+                  : null,
+              borderRadius: BorderRadius.circular(14),
+              border: Border.all(
+                color: _active
+                    ? p.borderGlow
+                    : (isCurrent
+                        ? p.accent.withValues(alpha: 0.32)
+                        : Colors.transparent),
+              ),
+              boxShadow: _active
+                  ? [
+                      BoxShadow(
+                        color: p.accent.withValues(alpha: 0.14),
+                        blurRadius: 16,
+                        offset: const Offset(0, 4),
+                      ),
+                    ]
+                  : null,
+            ),
+            child: Row(
+              children: [
+                if (widget.rankIndex != null) ...[
+                  SizedBox(
+                    width: 28,
+                    child: Center(
+                      child: Text(
+                        (widget.rankIndex! + 1).toString().padLeft(2, '0'),
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -0.2,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                          color: isCurrent || _active
+                              ? p.accent
+                              : p.textSecondary.withValues(alpha: 0.75),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                ],
+                Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Container(
+                      decoration: BoxDecoration(
+                        borderRadius: BorderRadius.circular(10),
+                        boxShadow: [
+                          BoxShadow(
+                            color: Colors.black
+                                .withValues(alpha: p.isLight ? 0.12 : 0.42),
+                            blurRadius: 10,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: ArtworkImage(
+                        url: widget.track.artworkUrl,
+                        size: 48,
+                        borderRadius: widget.appleMusicStyle ? 8 : 10,
+                      ),
+                    ),
+                    AnimatedOpacity(
+                      opacity: _active || isPlaying ? 1.0 : 0.0,
+                      duration: kMicroDuration,
+                      curve: kMicroCurve,
+                      child: Container(
+                        width: 48,
+                        height: 48,
+                        decoration: BoxDecoration(
+                          color: Colors.black.withValues(alpha: 0.52),
+                          borderRadius: BorderRadius.circular(10),
+                        ),
+                        child: Center(
+                          child: AnimatedScale(
+                            scale: _active ? 1.0 : 0.86,
+                            duration: kMicroDuration,
+                            curve: kMicroCurve,
+                            child: Container(
+                              width: 30,
+                              height: 30,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: p.accent,
+                                boxShadow: p.accentGlowShadows,
+                              ),
+                              child: Icon(
+                                isPlaying
+                                    ? Icons.pause_rounded
+                                    : Icons.play_arrow_rounded,
+                                size: 18,
+                                color: p.accentContrast,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          if (isPlaying) ...[
+                            MiniEqualizer(color: p.accent, height: 12),
+                            const SizedBox(width: 7),
+                          ],
+                          Flexible(
+                            child: Text(
+                              widget.track.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 14,
+                                letterSpacing: -0.2,
+                                fontWeight:
+                                    isCurrent ? FontWeight.w700 : FontWeight.w600,
+                                color: isCurrent ? p.accent : p.textPrimary,
+                              ),
+                            ),
+                          ),
+                          if (isDownloaded) ...[
+                            const SizedBox(width: 6),
+                            Icon(
+                              CupertinoIcons.arrow_down_circle_fill,
+                              size: 13,
+                              color: p.accent,
+                            ),
+                          ],
+                        ],
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        widget.track.artist,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: p.textSecondary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                if (widget.trailing != null)
+                  widget.trailing!
+                else if (widget.appleMusicStyle)
+                  IconButton(
+                    onPressed: () =>
+                        showTrackOptionsSheet(context, widget.track),
+                    iconSize: 20,
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(
+                      CupertinoIcons.ellipsis,
+                      color: p.textSecondary,
+                    ),
+                  )
+                else ...[
+                  if (widget.track.duration > 0 && widget.rankIndex != null)
+                    Padding(
+                      padding: const EdgeInsets.only(right: 6),
+                      child: Text(
+                        formatDurationSeconds(widget.track.duration),
+                        style: TextStyle(
+                          fontSize: 11.5,
+                          color: p.textSecondary,
+                          fontFeatures: const [FontFeature.tabularFigures()],
+                        ),
+                      ),
+                    ),
+                  IconButton(
+                    onPressed: () => state.toggleLike(widget.track),
+                    iconSize: 19,
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(
+                      isLiked ? CupertinoIcons.heart_fill : CupertinoIcons.heart,
+                      color: isLiked ? p.accent : p.textSecondary,
+                    ),
+                  ),
+                  IconButton(
+                    onPressed: () => showTrackOptionsSheet(context, widget.track),
+                    iconSize: 19,
+                    visualDensity: VisualDensity.compact,
+                    icon: Icon(
+                      CupertinoIcons.ellipsis,
+                      color: p.textSecondary,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class AlbumMediaCard extends StatelessWidget {
+  final Track track;
+  final List<Track> contextQueue;
+  final double? width;
+
+  const AlbumMediaCard({
+    super.key,
+    required this.track,
+    required this.contextQueue,
+    this.width,
   });
 
   @override
@@ -160,144 +446,121 @@ class TrackTile extends StatelessWidget {
     final state = context.watch<AppState>();
     final isCurrent = state.currentTrack?.id == track.id;
     final isPlaying = isCurrent && state.isPlaying;
-    final isLiked = state.likedTrackIds.contains(track.id);
-    final isDownloaded = state.downloadedTrackIds.contains(track.id);
 
-    return InkWell(
-      onTap: () {
-        if (isCurrent) {
-          state.togglePlayPause();
-        } else {
-          state.playTrack(track, contextQueue: contextQueue);
-        }
-      },
-      borderRadius: BorderRadius.circular(12),
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-        decoration: BoxDecoration(
-          color: isCurrent
-              ? p.accent.withValues(alpha: 0.12)
-              : Colors.transparent,
-          borderRadius: BorderRadius.circular(12),
-          border: isCurrent
-              ? Border.all(color: p.accent.withValues(alpha: 0.25))
-              : null,
-        ),
-        child: Row(
-          children: [
-            if (rankIndex != null) ...[
-              SizedBox(
-                width: 28,
-                child: Center(
-                  child: isPlaying
-                      ? MiniEqualizer(color: p.accent)
-                      : Text(
-                          (rankIndex! + 1).toString().padLeft(2, '0'),
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w700,
-                            fontFeatures: const [FontFeature.tabularFigures()],
-                            color: isCurrent ? p.accent : p.textSecondary,
+    return SizedBox(
+      width: width,
+      child: InteractiveHoverCard(
+        borderRadius: 18,
+        padding: const EdgeInsets.all(11),
+        isSelected: isCurrent,
+        onTap: () {
+          if (isCurrent) {
+            state.togglePlayPause();
+          } else {
+            state.playTrack(track, contextQueue: contextQueue);
+          }
+        },
+        builder: (ctx, isHovered) {
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: LayoutBuilder(
+                  builder: (_, box) {
+                    final side = box.maxWidth;
+                    return Stack(
+                      children: [
+                        Container(
+                          width: side,
+                          height: side,
+                          decoration: BoxDecoration(
+                            borderRadius: BorderRadius.circular(12),
+                            boxShadow: [
+                              BoxShadow(
+                                color: Colors.black.withValues(
+                                  alpha: p.isLight ? 0.14 : 0.45,
+                                ),
+                                blurRadius: 14,
+                                offset: const Offset(0, 6),
+                              ),
+                            ],
+                          ),
+                          child: ArtworkImage(
+                            url: track.artworkUrl,
+                            size: side,
+                            borderRadius: 12,
                           ),
                         ),
-                ),
-              ),
-              const SizedBox(width: 8),
-            ],
-            Stack(
-              alignment: Alignment.center,
-              children: [
-                ArtworkImage(url: track.artworkUrl, size: 48, borderRadius: 8),
-                if (rankIndex == null && isPlaying)
-                  Container(
-                    width: 48,
-                    height: 48,
-                    decoration: BoxDecoration(
-                      color: Colors.black.withValues(alpha: 0.55),
-                      borderRadius: BorderRadius.circular(8),
-                    ),
-                    child: Center(child: MiniEqualizer(color: p.accent)),
-                  ),
-              ],
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          track.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w600,
-                            color: isCurrent ? p.accent : p.textPrimary,
+                        Positioned(
+                          right: 8,
+                          bottom: 8,
+                          child: AnimatedSlide(
+                            offset: isHovered || isPlaying
+                                ? Offset.zero
+                                : const Offset(0, 0.25),
+                            duration: kMicroDuration,
+                            curve: kMicroCurve,
+                            child: AnimatedOpacity(
+                              opacity: isHovered || isPlaying ? 1.0 : 0.0,
+                              duration: kMicroDuration,
+                              curve: kMicroCurve,
+                              child: GlowPlayCircle(
+                                isPlaying: isPlaying,
+                                size: 38,
+                                onTap: () {
+                                  if (isCurrent) {
+                                    state.togglePlayPause();
+                                  } else {
+                                    state.playTrack(
+                                      track,
+                                      contextQueue: contextQueue,
+                                    );
+                                  }
+                                },
+                              ),
+                            ),
                           ),
-                        ),
-                      ),
-                      if (isDownloaded) ...[
-                        const SizedBox(width: 6),
-                        Icon(
-                          CupertinoIcons.arrow_down_circle_fill,
-                          size: 13,
-                          color: p.accent,
                         ),
                       ],
-                    ],
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    track.artist,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: p.textSecondary,
+                    );
+                  },
+                ),
+              ),
+              const SizedBox(height: 10),
+              Row(
+                children: [
+                  if (isPlaying) ...[
+                    MiniEqualizer(color: p.accent, height: 11),
+                    const SizedBox(width: 5),
+                  ],
+                  Expanded(
+                    child: Text(
+                      track.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        letterSpacing: -0.2,
+                        fontWeight: FontWeight.w700,
+                        color: isCurrent ? p.accent : p.textPrimary,
+                      ),
                     ),
                   ),
                 ],
               ),
-            ),
-            if (trailing != null)
-              trailing!
-            else ...[
-              if (track.duration > 0 && rankIndex != null)
-                Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: Text(
-                    formatDurationSeconds(track.duration),
-                    style: TextStyle(
-                      fontSize: 11,
-                      color: p.textSecondary,
-                      fontFeatures: const [FontFeature.tabularFigures()],
-                    ),
-                  ),
-                ),
-              IconButton(
-                onPressed: () => state.toggleLike(track),
-                iconSize: 19,
-                visualDensity: VisualDensity.compact,
-                icon: Icon(
-                  isLiked ? CupertinoIcons.heart_fill : CupertinoIcons.heart,
-                  color: isLiked ? p.accent : p.textSecondary,
-                ),
-              ),
-              IconButton(
-                onPressed: () => showTrackOptionsSheet(context, track),
-                iconSize: 19,
-                visualDensity: VisualDensity.compact,
-                icon: Icon(
-                  CupertinoIcons.ellipsis,
+              const SizedBox(height: 2),
+              Text(
+                track.artist,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 11.5,
                   color: p.textSecondary,
                 ),
               ),
             ],
-          ],
-        ),
+          );
+        },
       ),
     );
   }
@@ -311,124 +574,148 @@ Future<void> showTrackOptionsSheet(BuildContext context, Track track) async {
 
   await showModalBottomSheet<void>(
     context: context,
-    backgroundColor: p.panel,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-    ),
+    backgroundColor: Colors.transparent,
     builder: (ctx) {
-      return SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 36,
-                height: 4,
-                decoration: BoxDecoration(
-                  color: p.textSecondary.withValues(alpha: 0.35),
-                  borderRadius: BorderRadius.circular(2),
-                ),
-              ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  ArtworkImage(url: track.artworkUrl, size: 50, borderRadius: 10),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
+      return ClipRRect(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+          child: Container(
+            decoration: BoxDecoration(
+              color: p.glassSurface,
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(24)),
+              border: Border.all(color: p.border),
+            ),
+            child: SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
+                      width: 36,
+                      height: 4,
+                      decoration: BoxDecoration(
+                        color: p.textSecondary.withValues(alpha: 0.35),
+                        borderRadius: BorderRadius.circular(2),
+                      ),
+                    ),
+                    const SizedBox(height: 16),
+                    Row(
                       children: [
-                        Text(
-                          track.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                            color: p.textPrimary,
-                          ),
+                        ArtworkImage(
+                          url: track.artworkUrl,
+                          size: 52,
+                          borderRadius: 12,
                         ),
-                        const SizedBox(height: 2),
-                        Text(
-                          track.artist,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontSize: 13, color: p.textSecondary),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                track.title,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 15.5,
+                                  fontWeight: FontWeight.w700,
+                                  color: p.textPrimary,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                track.artist,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 13,
+                                  color: p.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
                         ),
                       ],
                     ),
-                  ),
-                ],
+                    const SizedBox(height: 14),
+                    Divider(color: p.border, height: 1),
+                    ListTile(
+                      leading: Icon(
+                        isLiked
+                            ? CupertinoIcons.heart_fill
+                            : CupertinoIcons.heart,
+                        color: isLiked ? p.accent : p.textPrimary,
+                      ),
+                      title: Text(
+                        isLiked
+                            ? 'Xóa khỏi Bài hát đã thích'
+                            : 'Thêm vào Bài hát đã thích',
+                        style: TextStyle(color: p.textPrimary, fontSize: 14),
+                      ),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        state.toggleLike(track);
+                      },
+                    ),
+                    ListTile(
+                      leading: Icon(
+                        CupertinoIcons.text_badge_plus,
+                        color: p.textPrimary,
+                      ),
+                      title: Text(
+                        'Thêm vào Playlist',
+                        style: TextStyle(color: p.textPrimary, fontSize: 14),
+                      ),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        showAddToPlaylistSheet(context, track);
+                      },
+                    ),
+                    ListTile(
+                      leading: Icon(
+                        CupertinoIcons.list_bullet,
+                        color: p.textPrimary,
+                      ),
+                      title: Text(
+                        'Thêm vào danh sách chờ',
+                        style: TextStyle(color: p.textPrimary, fontSize: 14),
+                      ),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        state.addToQueue(track);
+                      },
+                    ),
+                    ListTile(
+                      leading: Icon(
+                        isDownloaded
+                            ? CupertinoIcons.trash
+                            : CupertinoIcons.arrow_down_circle,
+                        color: isDownloaded ? Colors.redAccent : p.accent,
+                      ),
+                      title: Text(
+                        isDownloaded
+                            ? 'Xóa bản tải xuống'
+                            : 'Tải xuống nghe ngoại tuyến',
+                        style: TextStyle(
+                          color: isDownloaded ? Colors.redAccent : p.textPrimary,
+                          fontSize: 14,
+                        ),
+                      ),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        if (isDownloaded) {
+                          state.deleteDownload(track.id);
+                        } else {
+                          state.downloadTrack(track);
+                        }
+                      },
+                    ),
+                  ],
+                ),
               ),
-              const SizedBox(height: 14),
-              Divider(color: p.border, height: 1),
-              ListTile(
-                leading: Icon(
-                  isLiked ? CupertinoIcons.heart_fill : CupertinoIcons.heart,
-                  color: isLiked ? p.accent : p.textPrimary,
-                ),
-                title: Text(
-                  isLiked ? 'Xóa khỏi Bài hát đã thích' : 'Thêm vào Bài hát đã thích',
-                  style: TextStyle(color: p.textPrimary, fontSize: 14),
-                ),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  state.toggleLike(track);
-                },
-              ),
-              ListTile(
-                leading: Icon(
-                  CupertinoIcons.text_badge_plus,
-                  color: p.textPrimary,
-                ),
-                title: Text(
-                  'Thêm vào Playlist',
-                  style: TextStyle(color: p.textPrimary, fontSize: 14),
-                ),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  showAddToPlaylistSheet(context, track);
-                },
-              ),
-              ListTile(
-                leading: Icon(
-                  CupertinoIcons.list_bullet,
-                  color: p.textPrimary,
-                ),
-                title: Text(
-                  'Thêm vào danh sách chờ',
-                  style: TextStyle(color: p.textPrimary, fontSize: 14),
-                ),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  state.addToQueue(track);
-                },
-              ),
-              ListTile(
-                leading: Icon(
-                  isDownloaded
-                      ? CupertinoIcons.trash
-                      : CupertinoIcons.arrow_down_circle,
-                  color: isDownloaded ? Colors.redAccent : p.accent,
-                ),
-                title: Text(
-                  isDownloaded ? 'Xóa bản tải xuống' : 'Tải xuống nghe ngoại tuyến',
-                  style: TextStyle(
-                    color: isDownloaded ? Colors.redAccent : p.textPrimary,
-                    fontSize: 14,
-                  ),
-                ),
-                onTap: () {
-                  Navigator.pop(ctx);
-                  if (isDownloaded) {
-                    state.deleteDownload(track.id);
-                  } else {
-                    state.downloadTrack(track);
-                  }
-                },
-              ),
-            ],
+            ),
           ),
         ),
       );
@@ -442,92 +729,119 @@ Future<void> showAddToPlaylistSheet(BuildContext context, Track track) async {
 
   await showModalBottomSheet<void>(
     context: context,
-    backgroundColor: p.panel,
-    shape: const RoundedRectangleBorder(
-      borderRadius: BorderRadius.vertical(top: Radius.circular(22)),
-    ),
+    backgroundColor: Colors.transparent,
     builder: (ctx) {
       final playlists = state.customPlaylists;
-      return SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Text(
-                    'Thêm vào Playlist',
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                      color: p.textPrimary,
-                    ),
-                  ),
-                  TextButton.icon(
-                    onPressed: () {
-                      Navigator.pop(ctx);
-                      showCreatePlaylistDialog(context, initialTrack: track);
-                    },
-                    icon: Icon(CupertinoIcons.add, size: 16, color: p.accent),
-                    label: Text(
-                      'Tạo mới',
-                      style: TextStyle(color: p.accent, fontWeight: FontWeight.w600),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 8),
-              if (playlists.isEmpty)
-                Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 20),
-                  child: Center(
-                    child: Text(
-                      'Chưa có playlist cá nhân nào.',
-                      style: TextStyle(color: p.textSecondary, fontSize: 13),
-                    ),
-                  ),
-                )
-              else
-                ConstrainedBox(
-                  constraints: const BoxConstraints(maxHeight: 280),
-                  child: ListView.builder(
-                    shrinkWrap: true,
-                    itemCount: playlists.length,
-                    itemBuilder: (_, idx) {
-                      final pl = playlists[idx];
-                      return ListTile(
-                        leading: ArtworkImage(
-                          url: pl.artworkUrl ??
-                              (pl.tracks.isNotEmpty
-                                  ? pl.tracks.first.artworkUrl
-                                  : kFallbackArtwork),
-                          size: 42,
-                          borderRadius: 8,
-                        ),
-                        title: Text(
-                          pl.name,
+      return ClipRRect(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        child: BackdropFilter(
+          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+          child: Container(
+            decoration: BoxDecoration(
+              color: p.glassSurface,
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(24)),
+              border: Border.all(color: p.border),
+            ),
+            child: SafeArea(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          'Thêm vào Playlist',
                           style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
                             color: p.textPrimary,
-                            fontWeight: FontWeight.w600,
-                            fontSize: 14,
                           ),
                         ),
-                        subtitle: Text(
-                          '${pl.tracks.length} bài hát',
-                          style: TextStyle(color: p.textSecondary, fontSize: 12),
+                        TextButton.icon(
+                          onPressed: () {
+                            Navigator.pop(ctx);
+                            showCreatePlaylistDialog(
+                              context,
+                              initialTrack: track,
+                            );
+                          },
+                          icon: Icon(
+                            CupertinoIcons.add,
+                            size: 16,
+                            color: p.accent,
+                          ),
+                          label: Text(
+                            'Tạo mới',
+                            style: TextStyle(
+                              color: p.accent,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
                         ),
-                        onTap: () {
-                          state.addTrackToPlaylist(pl.id, track);
-                          Navigator.pop(ctx);
-                        },
-                      );
-                    },
-                  ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                    if (playlists.isEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 20),
+                        child: Center(
+                          child: Text(
+                            'Chưa có playlist cá nhân nào.',
+                            style: TextStyle(
+                              color: p.textSecondary,
+                              fontSize: 13,
+                            ),
+                          ),
+                        ),
+                      )
+                    else
+                      ConstrainedBox(
+                        constraints: const BoxConstraints(maxHeight: 280),
+                        child: ListView.builder(
+                          shrinkWrap: true,
+                          itemCount: playlists.length,
+                          itemBuilder: (_, idx) {
+                            final pl = playlists[idx];
+                            return ListTile(
+                              leading: ArtworkImage(
+                                url: pl.artworkUrl ??
+                                    (pl.tracks.isNotEmpty
+                                        ? pl.tracks.first.artworkUrl
+                                        : kFallbackArtwork),
+                                size: 42,
+                                borderRadius: 8,
+                              ),
+                              title: Text(
+                                pl.name,
+                                style: TextStyle(
+                                  color: p.textPrimary,
+                                  fontWeight: FontWeight.w600,
+                                  fontSize: 14,
+                                ),
+                              ),
+                              subtitle: Text(
+                                '${pl.tracks.length} bài hát',
+                                style: TextStyle(
+                                  color: p.textSecondary,
+                                  fontSize: 12,
+                                ),
+                              ),
+                              onTap: () {
+                                state.addTrackToPlaylist(pl.id, track);
+                                Navigator.pop(ctx);
+                              },
+                            );
+                          },
+                        ),
+                      ),
+                  ],
                 ),
-            ],
+              ),
+            ),
           ),
         ),
       );
@@ -546,60 +860,66 @@ Future<void> showCreatePlaylistDialog(
   await showDialog<void>(
     context: context,
     builder: (ctx) {
-      return AlertDialog(
-        backgroundColor: p.panel,
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(18),
-          side: BorderSide(color: p.border),
+      return BackdropFilter(
+        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+        child: AlertDialog(
+          backgroundColor: p.panel.withValues(alpha: 0.94),
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+            side: BorderSide(color: p.border),
+          ),
+          title: Text(
+            'Tạo Playlist mới',
+            style: TextStyle(
+              color: p.textPrimary,
+              fontSize: 17,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          content: TextField(
+            controller: controller,
+            autofocus: true,
+            style: TextStyle(color: p.textPrimary),
+            decoration: InputDecoration(
+              hintText: 'Tên playlist của bạn...',
+              hintStyle: TextStyle(color: p.textSecondary),
+              filled: true,
+              fillColor: p.card,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: p.border),
+              ),
+              enabledBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: p.border),
+              ),
+              focusedBorder: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12),
+                borderSide: BorderSide(color: p.accent),
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(ctx),
+              child: Text('Hủy', style: TextStyle(color: p.textSecondary)),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(
+                backgroundColor: p.accent,
+                foregroundColor: p.accentContrast,
+              ),
+              onPressed: () {
+                state.createPlaylist(controller.text, initialTrack: initialTrack);
+                Navigator.pop(ctx);
+              },
+              child: const Text(
+                'Tạo',
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+          ],
         ),
-        title: Text(
-          'Tạo Playlist mới',
-          style: TextStyle(
-            color: p.textPrimary,
-            fontSize: 17,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        content: TextField(
-          controller: controller,
-          autofocus: true,
-          style: TextStyle(color: p.textPrimary),
-          decoration: InputDecoration(
-            hintText: 'Tên playlist của bạn...',
-            hintStyle: TextStyle(color: p.textSecondary),
-            filled: true,
-            fillColor: p.card,
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide(color: p.border),
-            ),
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide(color: p.border),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12),
-              borderSide: BorderSide(color: p.accent),
-            ),
-          ),
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(ctx),
-            child: Text('Hủy', style: TextStyle(color: p.textSecondary)),
-          ),
-          FilledButton(
-            style: FilledButton.styleFrom(
-              backgroundColor: p.accent,
-              foregroundColor: p.accentContrast,
-            ),
-            onPressed: () {
-              state.createPlaylist(controller.text, initialTrack: initialTrack);
-              Navigator.pop(ctx);
-            },
-            child: const Text('Tạo', style: TextStyle(fontWeight: FontWeight.w700)),
-          ),
-        ],
       );
     },
   );

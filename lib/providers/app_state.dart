@@ -1,7 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
+import 'dart:ui' show Color, Size;
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart';
+import 'package:palette_generator/palette_generator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/music_models.dart';
@@ -67,6 +70,9 @@ class AppState extends ChangeNotifier {
   LyricsResult _currentLyrics = const LyricsResult();
   bool _isLoadingLyrics = false;
 
+  Color _dominantArtworkColor = const Color(0xFF0E2B40);
+  final Map<String, Color> _artworkColorCache = {};
+
   String? _statusNotice;
   Timer? _noticeTimer;
   bool _applyingRemote = false;
@@ -114,6 +120,7 @@ class AppState extends ChangeNotifier {
 
   LyricsResult get currentLyrics => _currentLyrics;
   bool get isLoadingLyrics => _isLoadingLyrics;
+  Color get dominantArtworkColor => _dominantArtworkColor;
   String? get statusNotice => _statusNotice;
 
   void _bindAudioStreams() {
@@ -702,6 +709,7 @@ class AppState extends ChangeNotifier {
 
     _recordHistory(track);
     unawaited(_loadLyricsForTrack(track));
+    unawaited(_extractArtworkColor(track));
 
     try {
       final downloaded =
@@ -771,6 +779,35 @@ class AppState extends ChangeNotifier {
     } finally {
       if (_currentTrack?.id == track.id) {
         _isLoadingLyrics = false;
+        notifyListeners();
+      }
+    }
+  }
+
+  Future<void> _extractArtworkColor(Track track) async {
+    if (_artworkColorCache.containsKey(track.id)) {
+      _dominantArtworkColor = _artworkColorCache[track.id]!;
+      notifyListeners();
+      return;
+    }
+    try {
+      final generator = await PaletteGenerator.fromImageProvider(
+        CachedNetworkImageProvider(track.artworkUrl),
+        size: const Size(96, 96),
+        maximumColorCount: 8,
+      ).timeout(const Duration(seconds: 4));
+      final color = generator.darkVibrantColor?.color ??
+          generator.vibrantColor?.color ??
+          generator.dominantColor?.color ??
+          const Color(0xFF0E2B40);
+      _artworkColorCache[track.id] = color;
+      if (_currentTrack?.id == track.id) {
+        _dominantArtworkColor = color;
+        notifyListeners();
+      }
+    } catch (_) {
+      if (_currentTrack?.id == track.id) {
+        _dominantArtworkColor = const Color(0xFF0E2B40);
         notifyListeners();
       }
     }
