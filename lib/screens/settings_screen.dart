@@ -1,4 +1,3 @@
-import 'dart:ui';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -33,12 +32,7 @@ class SettingsScreen extends ConsumerWidget {
                 children: [
                   Text(
                     'Cài đặt',
-                    style: TextStyle(
-                      fontSize: 26,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: -0.6,
-                      color: p.textPrimary,
-                    ),
+                    style: AppleTypography.largeTitle(p.textPrimary),
                   ),
                   const SizedBox(height: 20),
                   _sectionTitle(context, 'TÀI KHOẢN & ĐỒNG BỘ ĐÁM MÂY'),
@@ -690,19 +684,22 @@ class _AuthModalSheetState extends ConsumerState<_AuthModalSheet> {
 
     return ResponsiveCenter(
       maxWidth: 520,
-      child: ClipRRect(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-          child: Container(
-            padding: EdgeInsets.fromLTRB(22, 18, 22, 26 + bottomInset),
-            decoration: BoxDecoration(
-              color: p.glassSurface,
-              borderRadius:
-                  const BorderRadius.vertical(top: Radius.circular(26)),
-              border: Border.all(color: p.border),
-            ),
-            child: SingleChildScrollView(
+      child: Container(
+        padding: EdgeInsets.fromLTRB(22, 18, 22, 26 + bottomInset),
+        decoration: BoxDecoration(
+          color: p.isLight
+              ? const Color(0xFAFFFFFF)
+              : const Color(0xF7141416),
+          borderRadius:
+              const BorderRadius.vertical(top: Radius.circular(26)),
+          border: Border.all(
+            color: p.isLight
+                ? Colors.black.withValues(alpha: 0.08)
+                : Colors.white12,
+            width: 0.5,
+          ),
+        ),
+        child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -859,9 +856,7 @@ class _AuthModalSheetState extends ConsumerState<_AuthModalSheet> {
               ),
             ),
           ),
-        ),
-      ),
-    );
+        );
   }
 
   Widget _tabBtn(BuildContext context, bool signUpTab, String label) {

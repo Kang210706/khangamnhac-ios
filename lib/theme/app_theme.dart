@@ -1,5 +1,52 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
+
+class AppleTypography {
+  static const String displayFont = '.SF Pro Display';
+  static const String textFont = '.SF Pro Text';
+
+  static TextStyle largeTitle(Color color) => TextStyle(
+        fontFamily: displayFont,
+        fontSize: 32,
+        fontWeight: FontWeight.w700,
+        letterSpacing: -0.5,
+        height: 1.12,
+        color: color,
+      );
+
+  static TextStyle sectionTitle(Color color) => TextStyle(
+        fontFamily: displayFont,
+        fontSize: 21,
+        fontWeight: FontWeight.w700,
+        letterSpacing: -0.4,
+        color: color,
+      );
+
+  static TextStyle nowPlayingTitle(Color color) => TextStyle(
+        fontFamily: displayFont,
+        fontSize: 22,
+        fontWeight: FontWeight.w700,
+        letterSpacing: -0.4,
+        color: color,
+      );
+
+  static TextStyle nowPlayingArtist() => TextStyle(
+        fontFamily: textFont,
+        fontSize: 17,
+        fontWeight: FontWeight.w500,
+        letterSpacing: -0.2,
+        color: Colors.white.withValues(alpha: 0.65),
+      );
+
+  static TextStyle tabularTime(Color color) => TextStyle(
+        fontFamily: textFont,
+        fontSize: 12,
+        fontWeight: FontWeight.w500,
+        letterSpacing: -0.1,
+        color: color,
+        fontFeatures: const [FontFeature.tabularFigures()],
+      );
+}
 
 class KhangPalette extends ThemeExtension<KhangPalette> {
   final bool isLight;
@@ -38,86 +85,71 @@ class KhangPalette extends ThemeExtension<KhangPalette> {
 
   static final KhangPalette dark = KhangPalette(
     isLight: false,
-    canvas: const Color(0xFF09090B),
-    panel: const Color(0xFF121215),
-    card: const Color(0xFF18181B),
-    cardHover: const Color(0xFF222228),
-    glassSurface: const Color(0xFF16161A).withValues(alpha: 0.78),
-    border: Colors.white.withValues(alpha: 0.10),
-    borderGlow: const Color(0xFF38BDF8).withValues(alpha: 0.55),
-    textPrimary: const Color(0xFFF4F4F5),
+    canvas: const Color(0xFF0A0A0C),
+    panel: const Color(0xFF141416),
+    card: const Color(0xFF1A1A1E),
+    cardHover: const Color(0xFF232329),
+    glassSurface: const Color(0xFF141416).withValues(alpha: 0.80),
+    border: Colors.white.withValues(alpha: 0.09),
+    borderGlow: const Color(0xFF38BDF8).withValues(alpha: 0.45),
+    textPrimary: const Color(0xFFF5F5F7),
     textSecondary: const Color(0xFFA1A1AA),
     accent: const Color(0xFF38BDF8),
-    accentContrast: const Color(0xFF09090B),
-    chipActiveBg: const Color(0xFFF4F4F5),
-    chipActiveFg: const Color(0xFF09090B),
-    chipInactiveBg: Colors.white.withValues(alpha: 0.07),
+    accentContrast: const Color(0xFF0A0A0C),
+    chipActiveBg: const Color(0xFFF5F5F7),
+    chipActiveFg: const Color(0xFF0A0A0C),
+    chipInactiveBg: Colors.white.withValues(alpha: 0.08),
   );
 
   static final KhangPalette light = KhangPalette(
     isLight: true,
-    canvas: const Color(0xFFEAECEF),
+    canvas: const Color(0xFFF2F2F7),
     panel: const Color(0xFFFFFFFF),
-    card: const Color(0xFFF3F4F6),
-    cardHover: const Color(0xFFE5E7EB),
-    glassSurface: const Color(0xFFFFFFFF).withValues(alpha: 0.82),
+    card: const Color(0xFFF6F6F9),
+    cardHover: const Color(0xFFEAEAF0),
+    glassSurface: const Color(0xFFFFFFFF).withValues(alpha: 0.84),
     border: Colors.black.withValues(alpha: 0.08),
-    borderGlow: const Color(0xFF38BDF8).withValues(alpha: 0.70),
+    borderGlow: const Color(0xFF38BDF8).withValues(alpha: 0.65),
     textPrimary: const Color(0xFF111827),
     textSecondary: const Color(0xFF6B7280),
     accent: const Color(0xFF38BDF8),
-    accentContrast: const Color(0xFF09090B),
+    accentContrast: const Color(0xFF0A0A0C),
     chipActiveBg: const Color(0xFF111827),
     chipActiveFg: const Color(0xFFFFFFFF),
-    chipInactiveBg: Colors.black.withValues(alpha: 0.05),
+    chipInactiveBg: Colors.black.withValues(alpha: 0.06),
   );
 
   List<BoxShadow> get softCardShadows => isLight
       ? [
           BoxShadow(
             color: Colors.black.withValues(alpha: 0.05),
-            blurRadius: 16,
-            offset: const Offset(0, 6),
-          ),
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.03),
-            blurRadius: 4,
-            offset: const Offset(0, 1),
+            blurRadius: 14,
+            offset: const Offset(0, 5),
           ),
         ]
       : [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.52),
-            blurRadius: 24,
-            offset: const Offset(0, 10),
-          ),
-          BoxShadow(
-            color: Colors.black.withValues(alpha: 0.28),
-            blurRadius: 6,
-            offset: const Offset(0, 2),
+            color: Colors.black.withValues(alpha: 0.36),
+            blurRadius: 18,
+            offset: const Offset(0, 8),
           ),
         ];
 
   List<BoxShadow> get hoverCardShadows => [
         ...softCardShadows,
         BoxShadow(
-          color: accent.withValues(alpha: isLight ? 0.18 : 0.22),
-          blurRadius: 22,
+          color: accent.withValues(alpha: isLight ? 0.14 : 0.18),
+          blurRadius: 18,
           spreadRadius: -2,
-          offset: const Offset(0, 8),
+          offset: const Offset(0, 6),
         ),
       ];
 
   List<BoxShadow> get accentGlowShadows => [
         BoxShadow(
-          color: accent.withValues(alpha: 0.45),
-          blurRadius: 18,
+          color: accent.withValues(alpha: 0.36),
+          blurRadius: 16,
           spreadRadius: -1,
-          offset: const Offset(0, 4),
-        ),
-        BoxShadow(
-          color: Colors.black.withValues(alpha: 0.35),
-          blurRadius: 10,
           offset: const Offset(0, 4),
         ),
       ];
@@ -126,28 +158,16 @@ class KhangPalette extends ThemeExtension<KhangPalette> {
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
         colors: isLight
-            ? [
-                const Color(0xFFFFFFFF),
-                const Color(0xFFF6F8FA),
-              ]
-            : [
-                const Color(0xFF17171C),
-                const Color(0xFF111114),
-              ],
+            ? [const Color(0xFFFFFFFF), const Color(0xFFF8F9FB)]
+            : [const Color(0xFF16161A), const Color(0xFF121215)],
       );
 
   LinearGradient get hoverCardGradient => LinearGradient(
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
         colors: isLight
-            ? [
-                const Color(0xFFFFFFFF),
-                const Color(0xFFEFF8FF),
-              ]
-            : [
-                const Color(0xFF1F222A),
-                const Color(0xFF141820),
-              ],
+            ? [const Color(0xFFFFFFFF), const Color(0xFFF0F9FF)]
+            : [const Color(0xFF1D1F26), const Color(0xFF14171F)],
       );
 
   @override
@@ -219,20 +239,23 @@ class AppTheme {
   static ThemeData buildTheme(bool isLight) {
     final p = isLight ? KhangPalette.light : KhangPalette.dark;
     final brightness = isLight ? Brightness.light : Brightness.dark;
-    final baseTheme = ThemeData(
+
+    return ThemeData(
       useMaterial3: true,
       brightness: brightness,
+      fontFamily: AppleTypography.textFont,
       scaffoldBackgroundColor: p.canvas,
-    );
-
-    final textTheme = GoogleFonts.plusJakartaSansTextTheme(baseTheme.textTheme)
-        .apply(
-          bodyColor: p.textPrimary,
-          displayColor: p.textPrimary,
-        );
-
-    return baseTheme.copyWith(
-      textTheme: textTheme,
+      cupertinoOverrideTheme: CupertinoThemeData(
+        brightness: brightness,
+        primaryColor: p.accent,
+        scaffoldBackgroundColor: p.canvas,
+        textTheme: CupertinoTextThemeData(
+          textStyle: TextStyle(
+            fontFamily: AppleTypography.textFont,
+            color: p.textPrimary,
+          ),
+        ),
+      ),
       colorScheme: ColorScheme(
         brightness: brightness,
         primary: p.accent,

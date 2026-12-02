@@ -22,6 +22,68 @@ final appStateProvider = ChangeNotifierProvider<AppState>((ref) {
   throw UnimplementedError('appStateProvider must be overridden in ProviderScope');
 });
 
+final currentTrackProvider = Provider<Track?>((ref) {
+  return ref.watch(appStateProvider.select((s) => s.currentTrack));
+});
+
+final isPlayingProvider = Provider<bool>((ref) {
+  return ref.watch(appStateProvider.select((s) => s.isPlaying));
+});
+
+final positionProvider = StreamProvider<Duration>((ref) {
+  final state = ref.watch(appStateProvider);
+  final controller = StreamController<Duration>();
+  DateTime lastEmit = DateTime.fromMillisecondsSinceEpoch(0);
+  Duration lastPos = state.position;
+
+  controller.add(lastPos);
+
+  final sub = state.audioHandler.positionStream.listen((pos) {
+    final now = DateTime.now();
+    final jumped = (pos - lastPos).abs() > const Duration(seconds: 1);
+    if (jumped || now.difference(lastEmit).inMilliseconds >= 250) {
+      if (pos != lastPos || jumped) {
+        lastEmit = now;
+        lastPos = pos;
+        if (!controller.isClosed) {
+          controller.add(pos);
+        }
+      }
+    }
+  });
+
+  ref.onDispose(() {
+    sub.cancel();
+    controller.close();
+  });
+
+  return controller.stream.distinct();
+});
+
+final durationProvider = StreamProvider<Duration>((ref) {
+  final state = ref.watch(appStateProvider);
+  final controller = StreamController<Duration>();
+  Duration lastDur = state.duration;
+
+  controller.add(lastDur);
+
+  final sub = state.audioHandler.durationStream.listen((dur) {
+    if (dur > Duration.zero && dur != lastDur) {
+      lastDur = dur;
+      if (!controller.isClosed) {
+        controller.add(dur);
+      }
+    }
+  });
+
+  ref.onDispose(() {
+    sub.cancel();
+    controller.close();
+  });
+
+  return controller.stream.distinct();
+});
+
 class AppState extends ChangeNotifier {
   final KhangAudioHandler audioHandler;
 
@@ -184,15 +246,13 @@ class AppState extends ChangeNotifier {
     _playerSubs.add(
       audioHandler.positionStream.listen((pos) {
         _position = pos;
-        notifyListeners();
       }),
     );
 
     _playerSubs.add(
       audioHandler.durationStream.listen((dur) {
-        if (dur > Duration.zero) {
+        if (dur > Duration.zero && dur != _duration) {
           _duration = dur;
-          notifyListeners();
         }
       }),
     );
@@ -793,7 +853,7 @@ class AppState extends ChangeNotifier {
     Track track, {
     List<Track>? contextQueue,
     bool forceRefreshStream = false,
-    bool useFallbackClients = false,
+    bool preferMuxed = false,
   }) async {
     if (!forceRefreshStream) {
       _retriedTrackIds.remove(track.id);
@@ -832,7 +892,7 @@ class AppState extends ChangeNotifier {
         final audioUrl = await YoutubeStreamService.instance.resolveAudioUrl(
           track,
           forceRefresh: forceRefreshStream,
-          useFallbackClientsOnly: useFallbackClients,
+          preferMuxed: preferMuxed,
         );
         if (audioUrl == null || audioUrl.isEmpty) {
           showNotice('Không tìm thấy luồng phát cho "${track.title}".');
@@ -864,7 +924,7 @@ class AppState extends ChangeNotifier {
         track,
         contextQueue: _queue,
         forceRefreshStream: true,
-        useFallbackClients: true,
+        preferMuxed: true,
       );
       return;
     }
@@ -873,10 +933,16 @@ class AppState extends ChangeNotifier {
     showNotice('Không thể phát "${track.title}". Vui lòng thử bài khác.');
   }
 
+  void onAppLifecyclePaused() {
+    _prefetchTimer?.cancel();
+    _prefetchTimer = null;
+  }
+
   void _schedulePredictivePrefetch() {
     _prefetchTimer?.cancel();
+    if (!_isPlaying) return;
     _prefetchTimer = Timer(const Duration(milliseconds: 2500), () {
-      if (_currentTrack == null || _queue.isEmpty) return;
+      if (!_isPlaying || _currentTrack == null || _queue.isEmpty) return;
       final idx = _queue.indexWhere((t) => t.id == _currentTrack!.id);
       if (idx < 0) return;
       if (idx + 1 < _queue.length) {

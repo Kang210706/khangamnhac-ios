@@ -1,4 +1,3 @@
-import 'dart:ui';
 import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
 
@@ -38,31 +37,27 @@ class AmbientStudioBackdrop extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return Stack(
-      children: [
-        Positioned.fill(
-          child: DecoratedBox(
-            decoration: BoxDecoration(
-              color: p.canvas,
-              gradient: RadialGradient(
-                center: const Alignment(0, -1.05),
-                radius: 1.15,
-                colors: p.isLight
-                    ? [
-                        p.accent.withValues(alpha: 0.14),
-                        p.canvas.withValues(alpha: 0.0),
-                      ]
-                    : [
-                        p.accent.withValues(alpha: 0.16),
-                        const Color(0xFF111827).withValues(alpha: 0.32),
-                        p.canvas,
-                      ],
-              ),
-            ),
-          ),
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: p.canvas,
+        gradient: LinearGradient(
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+          stops: const [0.0, 0.35, 1.0],
+          colors: p.isLight
+              ? [
+                  p.accent.withValues(alpha: 0.08),
+                  p.canvas,
+                  p.canvas,
+                ]
+              : [
+                  const Color(0xFF10151C),
+                  p.canvas,
+                  p.canvas,
+                ],
         ),
-        child,
-      ],
+      ),
+      child: child,
     );
   }
 }
@@ -82,15 +77,15 @@ class GlassContainer extends StatelessWidget {
   const GlassContainer({
     super.key,
     required this.child,
-    this.borderRadius = 20,
+    this.borderRadius = 18,
     this.padding,
     this.margin,
     this.color,
     this.gradient,
     this.borderColor,
-    this.borderWidth = 1,
+    this.borderWidth = 0.5,
     this.boxShadow,
-    this.blurSigma = 20,
+    this.blurSigma = 0,
   });
 
   @override
@@ -98,29 +93,21 @@ class GlassContainer extends StatelessWidget {
     final p = context.palette;
     return Container(
       margin: margin,
+      padding: padding,
       decoration: BoxDecoration(
+        color: gradient == null ? (color ?? p.panel) : null,
+        gradient: gradient,
         borderRadius: BorderRadius.circular(borderRadius),
-        boxShadow: boxShadow ?? p.softCardShadows,
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(borderRadius),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: blurSigma, sigmaY: blurSigma),
-          child: Container(
-            padding: padding,
-            decoration: BoxDecoration(
-              color: gradient == null ? (color ?? p.glassSurface) : null,
-              gradient: gradient,
-              borderRadius: BorderRadius.circular(borderRadius),
-              border: Border.all(
-                color: borderColor ?? p.border,
-                width: borderWidth,
-              ),
-            ),
-            child: child,
-          ),
+        border: Border.all(
+          color: borderColor ??
+              (p.isLight
+                  ? Colors.black.withValues(alpha: 0.07)
+                  : Colors.white12),
+          width: borderWidth,
         ),
+        boxShadow: boxShadow,
       ),
+      child: child,
     );
   }
 }
@@ -164,32 +151,19 @@ class _InteractiveHoverCardState extends State<InteractiveHoverCard> {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final scale = _pressed
-        ? 0.99
-        : (_hovered ? widget.hoverScale : 1.0);
+    final scale = _pressed ? 0.99 : (_hovered ? widget.hoverScale : 1.0);
 
     final borderColor = _active
         ? p.borderGlow
         : (widget.isSelected
             ? p.accent.withValues(alpha: 0.42)
-            : p.border);
+            : (p.isLight
+                ? Colors.black.withValues(alpha: 0.06)
+                : Colors.white12));
 
     final gradient = _active
         ? (widget.hoverGradient ?? p.hoverCardGradient)
         : (widget.normalGradient ?? p.cardGradient);
-
-    final content = AnimatedContainer(
-      duration: kMicroDuration,
-      curve: kMicroCurve,
-      padding: widget.padding,
-      decoration: BoxDecoration(
-        gradient: gradient,
-        borderRadius: BorderRadius.circular(widget.borderRadius),
-        border: Border.all(color: borderColor, width: 1),
-        boxShadow: _active ? p.hoverCardShadows : p.softCardShadows,
-      ),
-      child: widget.builder(context, _active),
-    );
 
     return MouseRegion(
       cursor: widget.onTap != null
@@ -208,15 +182,17 @@ class _InteractiveHoverCardState extends State<InteractiveHoverCard> {
             scale: scale,
             duration: kMicroDuration,
             curve: kMicroCurve,
-            child: widget.enableGlass
-                ? ClipRRect(
-                    borderRadius: BorderRadius.circular(widget.borderRadius),
-                    child: BackdropFilter(
-                      filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
-                      child: content,
-                    ),
-                  )
-                : content,
+            child: AnimatedContainer(
+              duration: kMicroDuration,
+              curve: kMicroCurve,
+              padding: widget.padding,
+              decoration: BoxDecoration(
+                gradient: gradient,
+                borderRadius: BorderRadius.circular(widget.borderRadius),
+                border: Border.all(color: borderColor, width: 0.5),
+              ),
+              child: widget.builder(context, _active),
+            ),
           ),
         ),
       ),
@@ -277,18 +253,8 @@ class _InteractiveFilterChipState extends State<InteractiveFilterChip> {
                 color: widget.selected
                     ? Colors.transparent
                     : (active ? p.borderGlow : p.border),
+                width: 0.5,
               ),
-              boxShadow: widget.selected || active
-                  ? [
-                      BoxShadow(
-                        color: p.accent.withValues(
-                          alpha: widget.selected ? 0.16 : 0.22,
-                        ),
-                        blurRadius: 12,
-                        offset: const Offset(0, 3),
-                      ),
-                    ]
-                  : null,
             ),
             child: Text(
               widget.label,
@@ -346,7 +312,6 @@ class _GlowPlayCircleState extends State<GlowPlayCircle> {
             decoration: BoxDecoration(
               shape: BoxShape.circle,
               color: p.accent,
-              boxShadow: p.accentGlowShadows,
             ),
             child: Icon(
               widget.isPlaying ? Icons.pause_rounded : Icons.play_arrow_rounded,

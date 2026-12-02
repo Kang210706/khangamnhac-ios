@@ -7,12 +7,14 @@ class CachedStreamEntry {
   final int expireEpochSeconds;
   final int bitrate;
   final String container;
+  final int cachedAt;
 
   const CachedStreamEntry({
     required this.url,
     required this.expireEpochSeconds,
     required this.bitrate,
     required this.container,
+    this.cachedAt = 0,
   });
 
   bool get isValid {
@@ -25,6 +27,9 @@ class CachedStreamEntry {
         'expireEpochSeconds': expireEpochSeconds,
         'bitrate': bitrate,
         'container': container,
+        'cachedAt': cachedAt > 0
+            ? cachedAt
+            : DateTime.now().millisecondsSinceEpoch,
       };
 
   factory CachedStreamEntry.fromMap(Map<dynamic, dynamic> map) {
@@ -35,6 +40,7 @@ class CachedStreamEntry {
           : 0,
       bitrate: map['bitrate'] is num ? (map['bitrate'] as num).toInt() : 0,
       container: (map['container'] ?? 'mp4').toString(),
+      cachedAt: map['cachedAt'] is num ? (map['cachedAt'] as num).toInt() : 0,
     );
   }
 }
@@ -69,6 +75,39 @@ class HiveCacheService {
     _lyricsBox = boxes[3];
     _searchHistoryBox = boxes[4];
     _initialized = true;
+    await pruneStreamUrlCache();
+  }
+
+  static Future<void> pruneStreamUrlCache({int maxEntries = 100}) async {
+    final box = _streamUrlBox;
+    if (box == null) return;
+    final expiredKeys = <dynamic>[];
+    final validEntries = <({dynamic key, int cachedAt})>[];
+
+    for (final key in box.keys) {
+      final raw = box.get(key);
+      if (raw is! Map) {
+        expiredKeys.add(key);
+        continue;
+      }
+      final entry = CachedStreamEntry.fromMap(raw);
+      if (!entry.isValid) {
+        expiredKeys.add(key);
+      } else {
+        validEntries.add((key: key, cachedAt: entry.cachedAt));
+      }
+    }
+
+    if (expiredKeys.isNotEmpty) {
+      await box.deleteAll(expiredKeys);
+    }
+
+    if (validEntries.length > maxEntries) {
+      validEntries.sort((a, b) => b.cachedAt.compareTo(a.cachedAt));
+      final overflowKeys =
+          validEntries.skip(maxEntries).map((e) => e.key).toList();
+      await box.deleteAll(overflowKeys);
+    }
   }
 
   static CachedStreamEntry? getValidStreamUrl(String videoId) {
@@ -100,8 +139,12 @@ class HiveCacheService {
         expireEpochSeconds: expireEpochSeconds,
         bitrate: bitrate,
         container: container,
+        cachedAt: DateTime.now().millisecondsSinceEpoch,
       ).toMap(),
     );
+    if (box.length > 105) {
+      await pruneStreamUrlCache(maxEntries: 100);
+    }
   }
 
   static Future<void> invalidateStreamUrl(String videoId) async {

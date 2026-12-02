@@ -1,4 +1,3 @@
-import 'dart:ui';
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -20,6 +19,8 @@ import 'widgets/mini_player.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  PaintingBinding.instance.imageCache.maximumSize = 80;
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 40 << 20;
   MediaKit.ensureInitialized();
 
   await Future.wait([
@@ -80,12 +81,28 @@ class MainShell extends ConsumerStatefulWidget {
   ConsumerState<MainShell> createState() => _MainShellState();
 }
 
-class _MainShellState extends ConsumerState<MainShell> {
+class _MainShellState extends ConsumerState<MainShell>
+    with WidgetsBindingObserver {
   int _currentIndex = 0;
   final ValueNotifier<int> _librarySegmentNotifier = ValueNotifier<int>(0);
 
   @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      ref.read(appStateProvider).onAppLifecyclePaused();
+    }
+  }
+
+  @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _librarySegmentNotifier.dispose();
     super.dispose();
   }
@@ -131,12 +148,17 @@ class _MainShellState extends ConsumerState<MainShell> {
               right: 20,
               child: IgnorePointer(
                 child: Center(
-                  child: GlassContainer(
-                    borderRadius: 999,
-                    borderColor: p.borderGlow,
+                  child: Container(
                     padding: const EdgeInsets.symmetric(
                       horizontal: 18,
                       vertical: 10,
+                    ),
+                    decoration: BoxDecoration(
+                      color: p.isLight
+                          ? const Color(0xF5FFFFFF)
+                          : const Color(0xF218181C),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(color: p.borderGlow, width: 0.5),
                     ),
                     child: Text(
                       notice,
@@ -159,71 +181,69 @@ class _MainShellState extends ConsumerState<MainShell> {
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                const MiniPlayer(),
-                ClipRect(
-                  child: BackdropFilter(
-                    filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-                    child: Container(
-                      decoration: BoxDecoration(
-                        color: p.glassSurface,
-                        border: Border(
-                          top: BorderSide(
-                            color: p.isLight
-                                ? Colors.black.withValues(alpha: 0.08)
-                                : Colors.white.withValues(alpha: 0.08),
-                          ),
-                        ),
+                const RepaintBoundary(child: MiniPlayer()),
+                Container(
+                  decoration: BoxDecoration(
+                    color: p.isLight
+                        ? const Color(0xF7FFFFFF)
+                        : const Color(0xF5111114),
+                    border: Border(
+                      top: BorderSide(
+                        color: p.isLight
+                            ? Colors.black.withValues(alpha: 0.08)
+                            : Colors.white12,
+                        width: 0.5,
                       ),
-                      child: SafeArea(
-                        top: false,
-                        child: ResponsiveCenter(
-                          child: SizedBox(
-                            height: 62,
-                            child: Row(
-                              children: [
-                                _NavTabItem(
-                                  active: _currentIndex == 0,
-                                  icon: CupertinoIcons.house,
-                                  activeIcon: CupertinoIcons.house_fill,
-                                  label: 'Trang chủ',
-                                  onTap: () {
-                                    HapticFeedback.selectionClick();
-                                    setState(() => _currentIndex = 0);
-                                  },
-                                ),
-                                _NavTabItem(
-                                  active: _currentIndex == 1,
-                                  icon: CupertinoIcons.search,
-                                  activeIcon: CupertinoIcons.search,
-                                  label: 'Tìm kiếm',
-                                  onTap: () {
-                                    HapticFeedback.selectionClick();
-                                    setState(() => _currentIndex = 1);
-                                  },
-                                ),
-                                _NavTabItem(
-                                  active: _currentIndex == 2,
-                                  icon: CupertinoIcons.music_albums,
-                                  activeIcon: CupertinoIcons.music_albums_fill,
-                                  label: 'Thư viện',
-                                  onTap: () {
-                                    HapticFeedback.selectionClick();
-                                    setState(() => _currentIndex = 2);
-                                  },
-                                ),
-                                _NavTabItem(
-                                  active: _currentIndex == 3,
-                                  icon: CupertinoIcons.settings,
-                                  activeIcon: CupertinoIcons.settings_solid,
-                                  label: 'Cài đặt',
-                                  onTap: () {
-                                    HapticFeedback.selectionClick();
-                                    setState(() => _currentIndex = 3);
-                                  },
-                                ),
-                              ],
+                    ),
+                  ),
+                  child: SafeArea(
+                    top: false,
+                    child: ResponsiveCenter(
+                      child: SizedBox(
+                        height: 60,
+                        child: Row(
+                          children: [
+                            _NavTabItem(
+                              active: _currentIndex == 0,
+                              icon: CupertinoIcons.house,
+                              activeIcon: CupertinoIcons.house_fill,
+                              label: 'Trang chủ',
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                setState(() => _currentIndex = 0);
+                              },
                             ),
-                          ),
+                            _NavTabItem(
+                              active: _currentIndex == 1,
+                              icon: CupertinoIcons.search,
+                              activeIcon: CupertinoIcons.search,
+                              label: 'Tìm kiếm',
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                setState(() => _currentIndex = 1);
+                              },
+                            ),
+                            _NavTabItem(
+                              active: _currentIndex == 2,
+                              icon: CupertinoIcons.music_albums,
+                              activeIcon: CupertinoIcons.music_albums_fill,
+                              label: 'Thư viện',
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                setState(() => _currentIndex = 2);
+                              },
+                            ),
+                            _NavTabItem(
+                              active: _currentIndex == 3,
+                              icon: CupertinoIcons.settings,
+                              activeIcon: CupertinoIcons.settings_solid,
+                              label: 'Cài đặt',
+                              onTap: () {
+                                HapticFeedback.selectionClick();
+                                setState(() => _currentIndex = 3);
+                              },
+                            ),
+                          ],
                         ),
                       ),
                     ),

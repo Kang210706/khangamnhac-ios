@@ -15,8 +15,7 @@ class _KeepAliveYoutubeHttpClient extends YoutubeHttpClient {
 }
 
 class YoutubeStreamService {
-  YoutubeStreamService._internal()
-      : _httpClient = http.Client() {
+  YoutubeStreamService._internal() : _httpClient = http.Client() {
     _yt = YoutubeExplode(_KeepAliveYoutubeHttpClient(_httpClient));
   }
 
@@ -27,6 +26,8 @@ class YoutubeStreamService {
 
   static const Map<String, String> iosPlaybackHeaders = {
     'User-Agent': iosUserAgent,
+    'Referer': 'https://www.youtube.com/',
+    'Origin': 'https://www.youtube.com',
     'Accept': '*/*',
     'Connection': 'keep-alive',
   };
@@ -79,27 +80,89 @@ class YoutubeStreamService {
     return (DateTime.now().millisecondsSinceEpoch ~/ 1000) + 18000;
   }
 
-  AudioOnlyStreamInfo? _selectBestIosAudioStream(StreamManifest manifest) {
-    final audioStreams = manifest.audioOnly;
-    if (audioStreams.isEmpty) return null;
-    final mp4Streams = audioStreams
-        .where((s) => s.container.name.toLowerCase() == 'mp4')
-        .toList();
-    if (mp4Streams.isNotEmpty) {
-      return mp4Streams.withHighestBitrate();
+  StreamInfo? _pickStreamFromManifest(
+    StreamManifest manifest, {
+    bool preferMuxed = false,
+  }) {
+    if (preferMuxed) {
+      if (manifest.muxed.isNotEmpty) {
+        return manifest.muxed.withHighestBitrate();
+      }
     }
-    return audioStreams.withHighestBitrate();
+
+    final audioOnly = manifest.audioOnly;
+    if (audioOnly.isNotEmpty) {
+      final mp4Audio = audioOnly
+          .where((s) => s.container.name.toLowerCase() == 'mp4')
+          .toList();
+      if (mp4Audio.isNotEmpty) {
+        return mp4Audio.withHighestBitrate();
+      }
+      return audioOnly.withHighestBitrate();
+    }
+
+    if (manifest.muxed.isNotEmpty) {
+      return manifest.muxed.withHighestBitrate();
+    }
+
+    return null;
+  }
+
+  Future<StreamInfo?> _fetchStreamInfoWithFallback(
+    String videoId, {
+    bool preferMuxed = false,
+  }) async {
+    final primaryClients = <YoutubeApiClient>[
+      YoutubeApiClient.ios,
+      YoutubeApiClient.androidVr,
+    ];
+    final fallbackClients = <YoutubeApiClient>[
+      YoutubeApiClient.tvSimplyEmbedded,
+      YoutubeApiClient.mweb,
+      YoutubeApiClient.tv,
+    ];
+
+    try {
+      final manifest = await _yt.videos.streamsClient
+          .getManifest(videoId, ytClients: primaryClients)
+          .timeout(const Duration(seconds: 10));
+      final picked = _pickStreamFromManifest(
+        manifest,
+        preferMuxed: preferMuxed,
+      );
+      if (picked != null) return picked;
+    } catch (_) {}
+
+    try {
+      final manifest = await _yt.videos.streamsClient
+          .getManifest(videoId, ytClients: fallbackClients)
+          .timeout(const Duration(seconds: 12));
+      final picked = _pickStreamFromManifest(
+        manifest,
+        preferMuxed: preferMuxed,
+      );
+      if (picked != null) return picked;
+    } catch (_) {}
+
+    try {
+      final manifest = await _yt.videos.streamsClient
+          .getManifest(videoId)
+          .timeout(const Duration(seconds: 12));
+      return _pickStreamFromManifest(manifest, preferMuxed: preferMuxed);
+    } catch (_) {
+      return null;
+    }
   }
 
   Future<String?> resolveAudioUrl(
     Track track, {
     bool forceRefresh = false,
-    bool useFallbackClientsOnly = false,
+    bool preferMuxed = false,
   }) async {
     final videoId = await resolveVideoId(track);
     if (videoId == null) return null;
 
-    if (!forceRefresh) {
+    if (!forceRefresh && !preferMuxed) {
       final cached = HiveCacheService.getValidStreamUrl(videoId);
       if (cached != null) {
         return cached.url;
@@ -108,69 +171,28 @@ class YoutubeStreamService {
       await HiveCacheService.invalidateStreamUrl(videoId);
     }
 
-    final clients = useFallbackClientsOnly
-        ? <YoutubeApiClient>[
-            YoutubeApiClient.androidVr,
-            YoutubeApiClient.tvSimplyEmbedded,
-            YoutubeApiClient.tv,
-          ]
-        : <YoutubeApiClient>[
-            YoutubeApiClient.ios,
-            YoutubeApiClient.androidVr,
-            YoutubeApiClient.tvSimplyEmbedded,
-          ];
+    final best = await _fetchStreamInfoWithFallback(
+      videoId,
+      preferMuxed: preferMuxed,
+    );
+    if (best == null) return null;
 
-    try {
-      final manifest = await _yt.videos.streamsClient
-          .getManifest(
-            videoId,
-            ytClients: clients,
-          )
-          .timeout(const Duration(seconds: 12));
-
-      final best = _selectBestIosAudioStream(manifest);
-      if (best == null) return null;
-
-      final url = best.url.toString();
-      final expire = _extractExpireEpoch(url);
-      await HiveCacheService.saveStreamUrl(
-        videoId: videoId,
-        url: url,
-        expireEpochSeconds: expire,
-        bitrate: best.bitrate.bitsPerSecond,
-        container: best.container.name.toLowerCase(),
-      );
-      return url;
-    } catch (_) {
-      if (!useFallbackClientsOnly) {
-        return resolveAudioUrl(
-          track,
-          forceRefresh: true,
-          useFallbackClientsOnly: true,
-        );
-      }
-      return null;
-    }
+    final url = best.url.toString();
+    final expire = _extractExpireEpoch(url);
+    await HiveCacheService.saveStreamUrl(
+      videoId: videoId,
+      url: url,
+      expireEpochSeconds: expire,
+      bitrate: best.bitrate.bitsPerSecond,
+      container: best.container.name.toLowerCase(),
+    );
+    return url;
   }
 
-  Future<AudioOnlyStreamInfo?> resolveAudioStreamInfo(Track track) async {
+  Future<StreamInfo?> resolveAudioStreamInfo(Track track) async {
     final videoId = await resolveVideoId(track);
     if (videoId == null) return null;
-    try {
-      final manifest = await _yt.videos.streamsClient
-          .getManifest(
-            videoId,
-            ytClients: [
-              YoutubeApiClient.ios,
-              YoutubeApiClient.androidVr,
-              YoutubeApiClient.tvSimplyEmbedded,
-            ],
-          )
-          .timeout(const Duration(seconds: 12));
-      return _selectBestIosAudioStream(manifest);
-    } catch (_) {
-      return null;
-    }
+    return _fetchStreamInfoWithFallback(videoId);
   }
 
   Stream<List<int>> openAudioByteStream(StreamInfo info) {

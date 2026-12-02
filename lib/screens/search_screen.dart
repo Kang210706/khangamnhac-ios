@@ -56,12 +56,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                       children: [
                         Text(
                           'Tìm kiếm',
-                          style: TextStyle(
-                            fontSize: 26,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -0.6,
-                            color: p.textPrimary,
-                          ),
+                          style: AppleTypography.largeTitle(p.textPrimary),
                         ),
                         const SizedBox(height: 12),
                         GlassContainer(

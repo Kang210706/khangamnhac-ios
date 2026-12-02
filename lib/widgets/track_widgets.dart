@@ -1,4 +1,3 @@
-import 'dart:ui';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -21,7 +20,7 @@ class ArtworkImage extends StatelessWidget {
   final double size;
   final double borderRadius;
   final bool isCircle;
-  final int memCacheSize;
+  final int? memCacheSize;
 
   const ArtworkImage({
     super.key,
@@ -29,21 +28,26 @@ class ArtworkImage extends StatelessWidget {
     required this.size,
     this.borderRadius = 10,
     this.isCircle = false,
-    this.memCacheSize = 240,
+    this.memCacheSize,
   });
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
     final resolved = url.trim().isNotEmpty ? url : kFallbackArtwork;
+    final dpr = MediaQuery.devicePixelRatioOf(context);
+    final computedCache = memCacheSize ??
+        (size <= 64
+            ? 120
+            : (size * dpr).round().clamp(120, 600));
     final img = CachedNetworkImage(
       imageUrl: resolved,
       width: size,
       height: size,
       fit: BoxFit.cover,
-      memCacheWidth: memCacheSize,
-      memCacheHeight: memCacheSize,
-      fadeInDuration: const Duration(milliseconds: 150),
+      memCacheWidth: computedCache,
+      memCacheHeight: computedCache,
+      fadeInDuration: const Duration(milliseconds: 120),
       placeholder: (_, __) => Container(
         width: size,
         height: size,
@@ -66,12 +70,13 @@ class ArtworkImage extends StatelessWidget {
       ),
     );
 
-    if (isCircle) {
-      return ClipOval(child: img);
-    }
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(borderRadius),
-      child: img,
+    return RepaintBoundary(
+      child: isCircle
+          ? ClipOval(child: img)
+          : ClipRRect(
+              borderRadius: BorderRadius.circular(borderRadius),
+              child: img,
+            ),
     );
   }
 }
@@ -303,7 +308,7 @@ class _TrackTileState extends ConsumerState<TrackTile> {
                         url: widget.track.artworkUrl,
                         size: 48,
                         borderRadius: widget.appleMusicStyle ? 8 : 10,
-                        memCacheSize: 240,
+                        memCacheSize: 120,
                       ),
                     ),
                     AnimatedOpacity(
@@ -607,18 +612,21 @@ Future<void> showTrackOptionsSheet(
     context: context,
     backgroundColor: Colors.transparent,
     builder: (ctx) {
-      return ClipRRect(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-          child: Container(
-            decoration: BoxDecoration(
-              color: p.glassSurface,
-              borderRadius:
-                  const BorderRadius.vertical(top: Radius.circular(24)),
-              border: Border.all(color: p.border),
-            ),
-            child: SafeArea(
+      return Container(
+        decoration: BoxDecoration(
+          color: p.isLight
+              ? const Color(0xFAFFFFFF)
+              : const Color(0xF516161A),
+          borderRadius:
+              const BorderRadius.vertical(top: Radius.circular(24)),
+          border: Border.all(
+            color: p.isLight
+                ? Colors.black.withValues(alpha: 0.08)
+                : Colors.white12,
+            width: 0.5,
+          ),
+        ),
+        child: SafeArea(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
                 child: Column(
@@ -747,9 +755,7 @@ Future<void> showTrackOptionsSheet(
                 ),
               ),
             ),
-          ),
-        ),
-      );
+          );
     },
   );
 }
@@ -766,18 +772,21 @@ Future<void> showAddToPlaylistSheet(
     backgroundColor: Colors.transparent,
     builder: (ctx) {
       final playlists = state.customPlaylists;
-      return ClipRRect(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-          child: Container(
-            decoration: BoxDecoration(
-              color: p.glassSurface,
-              borderRadius:
-                  const BorderRadius.vertical(top: Radius.circular(24)),
-              border: Border.all(color: p.border),
-            ),
-            child: SafeArea(
+      return Container(
+        decoration: BoxDecoration(
+          color: p.isLight
+              ? const Color(0xFAFFFFFF)
+              : const Color(0xF516161A),
+          borderRadius:
+              const BorderRadius.vertical(top: Radius.circular(24)),
+          border: Border.all(
+            color: p.isLight
+                ? Colors.black.withValues(alpha: 0.08)
+                : Colors.white12,
+            width: 0.5,
+          ),
+        ),
+        child: SafeArea(
               child: Padding(
                 padding: const EdgeInsets.fromLTRB(16, 16, 16, 20),
                 child: Column(
@@ -877,9 +886,7 @@ Future<void> showAddToPlaylistSheet(
                 ),
               ),
             ),
-          ),
-        ),
-      );
+          );
     },
   );
 }
@@ -895,14 +902,12 @@ Future<void> showCreatePlaylistDialog(
   await showDialog<void>(
     context: context,
     builder: (ctx) {
-      return BackdropFilter(
-        filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-        child: AlertDialog(
-          backgroundColor: p.panel.withValues(alpha: 0.94),
-          shape: RoundedRectangleBorder(
-            borderRadius: BorderRadius.circular(20),
-            side: BorderSide(color: p.border),
-          ),
+      return AlertDialog(
+        backgroundColor: p.panel,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+          side: BorderSide(color: p.border, width: 0.5),
+        ),
           title: Text(
             'Tạo Playlist mới',
             style: TextStyle(
@@ -954,8 +959,7 @@ Future<void> showCreatePlaylistDialog(
               ),
             ),
           ],
-        ),
-      );
+        );
     },
   );
   controller.dispose();

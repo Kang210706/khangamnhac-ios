@@ -163,6 +163,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     _cancelStallWatchdog();
 
     final session = await AudioSession.instance;
+    await session.configure(const AudioSessionConfiguration.music());
     await session.setActive(true);
 
     final targetVolume = normalizeVolume ? 85.0 : 100.0;

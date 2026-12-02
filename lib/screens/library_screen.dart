@@ -63,12 +63,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                       children: [
                         Text(
                           'Thư viện',
-                          style: TextStyle(
-                            fontSize: 26,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -0.6,
-                            color: p.textPrimary,
-                          ),
+                          style: AppleTypography.largeTitle(p.textPrimary),
                         ),
                         MouseRegion(
                           cursor: SystemMouseCursors.click,
