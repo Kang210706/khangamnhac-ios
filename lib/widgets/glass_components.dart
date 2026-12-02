@@ -374,7 +374,7 @@ class _TactileScaleButtonState extends State<TactileScaleButton> {
   }
 }
 
-class ShimmerGradientTitle extends StatefulWidget {
+class ShimmerGradientTitle extends StatelessWidget {
   final String text;
   final double fontSize;
 
@@ -385,70 +385,39 @@ class ShimmerGradientTitle extends StatefulWidget {
   });
 
   @override
-  State<ShimmerGradientTitle> createState() => _ShimmerGradientTitleState();
-}
-
-class _ShimmerGradientTitleState extends State<ShimmerGradientTitle>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _controller;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 1200),
-    )..forward();
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  @override
   Widget build(BuildContext context) {
     final isLight = context.palette.isLight;
-    final colors = isLight
-        ? const [
-            Color(0xFF0284C7),
-            Color(0xFF38BDF8),
-            Color(0xFF0F172A),
-          ]
-        : const [
-            Color(0xFF38BDF8),
-            Color(0xFF7DD3FC),
-            Color(0xFFFFFFFF),
-          ];
+    final shader = (isLight
+            ? const LinearGradient(
+                colors: [
+                  Color(0xFF0284C7),
+                  Color(0xFF0EA5E9),
+                  Color(0xFF0F172A),
+                ],
+                stops: [0.0, 0.55, 1.0],
+              )
+            : const LinearGradient(
+                colors: [
+                  Color(0xFF0EA5E9),
+                  Color(0xFF7DD3FC),
+                  Color(0xFFFFFFFF),
+                ],
+                stops: [0.0, 0.55, 1.0],
+              ))
+        .createShader(const Rect.fromLTWH(0, 0, 200, 36));
 
     return RepaintBoundary(
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (_, child) {
-          final shift = (_controller.value * 1.4) - 0.7;
-          return ShaderMask(
-            blendMode: BlendMode.srcIn,
-            shaderCallback: (bounds) => LinearGradient(
-              begin: Alignment(-1.0 + shift, -0.2),
-              end: Alignment(1.0 + shift, 0.2),
-              colors: colors,
-            ).createShader(bounds),
-            child: child,
-          );
-        },
-        child: Text(
-          widget.text,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(
-            fontFamily: AppleTypography.displayFont,
-            fontSize: widget.fontSize,
-            fontWeight: FontWeight.w800,
-            letterSpacing: -0.6,
-            height: 1.1,
-            color: Colors.white,
-          ),
+      child: Text(
+        text,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: TextStyle(
+          fontFamily: AppleTypography.displayFont,
+          fontSize: fontSize,
+          fontWeight: FontWeight.w800,
+          letterSpacing: -0.6,
+          height: 1.1,
+          foreground: Paint()..shader = shader,
         ),
       ),
     );

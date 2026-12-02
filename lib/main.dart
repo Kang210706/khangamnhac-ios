@@ -12,7 +12,9 @@ import 'screens/library_screen.dart';
 import 'screens/search_screen.dart';
 import 'screens/settings_screen.dart';
 import 'services/audio_handler.dart';
+import 'services/head_cache_service.dart';
 import 'services/hive_cache_service.dart';
+import 'services/local_hybrid_audio_proxy.dart';
 import 'services/remote_config_service.dart';
 import 'services/supabase_sync_service.dart';
 import 'theme/app_theme.dart';
@@ -54,6 +56,8 @@ Future<void> main() async {
 
 Future<void> _bootstrapBackgroundServices(AppState appState) async {
   await Future.wait([
+    HeadCacheService.init(),
+    LocalHybridAudioProxy.instance.ensureStarted(),
     appState.initLocalLibrary(),
     dotenv.load(fileName: '.env').catchError((_) {}),
     HiveCacheService.pruneAllCaches(maxEntries: 150),

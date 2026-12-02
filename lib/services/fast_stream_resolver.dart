@@ -9,6 +9,7 @@ class ResolvedFastStream {
   final String container;
   final String source;
   final int probeMs;
+  final int contentLength;
 
   const ResolvedFastStream({
     required this.url,
@@ -16,6 +17,7 @@ class ResolvedFastStream {
     required this.container,
     required this.source,
     this.probeMs = 0,
+    this.contentLength = 0,
   });
 }
 

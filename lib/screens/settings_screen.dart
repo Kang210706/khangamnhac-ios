@@ -6,11 +6,12 @@ import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/khang_logo.dart';
+import '../widgets/sleep_timer_sheet.dart';
 
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
 
-  static const List<int> _crossfadeDurations = [3, 5, 8, 10];
+  static const List<int> _crossfadeDurations = [0, 3, 4, 5, 8, 10];
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -143,23 +144,84 @@ class SettingsScreen extends ConsumerWidget {
                                   color: p.textSecondary,
                                 ),
                               ),
-                              Row(
-                                children: _crossfadeDurations.map((sec) {
-                                  final active = state.crossfadeDuration == sec;
-                                  return Padding(
-                                    padding: const EdgeInsets.only(left: 6),
-                                    child: InteractiveFilterChip(
-                                      label: '${sec}s',
+                              Flexible(
+                                child: Wrap(
+                                  spacing: 6,
+                                  runSpacing: 6,
+                                  alignment: WrapAlignment.end,
+                                  children: _crossfadeDurations.map((sec) {
+                                    final active =
+                                        state.crossfadeDuration == sec;
+                                    return InteractiveFilterChip(
+                                      label: sec == 0 ? 'Tắt' : '${sec}s',
                                       selected: active,
                                       onTap: () =>
                                           state.setCrossfadeDuration(sec),
-                                    ),
-                                  );
-                                }).toList(),
+                                    );
+                                  }).toList(),
+                                ),
                               ),
                             ],
                           ),
                         ],
+                        const SizedBox(height: 14),
+                        Divider(color: p.border, height: 1),
+                        const SizedBox(height: 14),
+                        InkWell(
+                          borderRadius: BorderRadius.circular(12),
+                          onTap: () => showSleepTimerSheet(context),
+                          child: Row(
+                            children: [
+                              Container(
+                                width: 40,
+                                height: 40,
+                                decoration: BoxDecoration(
+                                  color: p.card,
+                                  borderRadius: BorderRadius.circular(12),
+                                  border: Border.all(color: p.border),
+                                ),
+                                child: Icon(
+                                  Icons.bedtime_outlined,
+                                  size: 19,
+                                  color: p.accent,
+                                ),
+                              ),
+                              const SizedBox(width: 12),
+                              Expanded(
+                                child: Column(
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Text(
+                                      'Hẹn giờ đi ngủ',
+                                      style: TextStyle(
+                                        fontSize: 14.5,
+                                        fontWeight: FontWeight.w700,
+                                        color: p.textPrimary,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 2),
+                                    Text(
+                                      state.sleepTimerState.isActive
+                                          ? 'Đang đếm ngược: ${state.sleepTimerState.formattedLabel}'
+                                          : 'Tự động nhỏ dần âm lượng và tạm dừng nhạc',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: state.sleepTimerState.isActive
+                                            ? p.accent
+                                            : p.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              Icon(
+                                CupertinoIcons.chevron_forward,
+                                size: 16,
+                                color: p.textSecondary,
+                              ),
+                            ],
+                          ),
+                        ),
                         const SizedBox(height: 14),
                         Divider(color: p.border, height: 1),
                         const SizedBox(height: 14),

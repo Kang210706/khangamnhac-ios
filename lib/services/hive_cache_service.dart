@@ -1,4 +1,3 @@
-import 'dart:async';
 import 'dart:convert';
 import 'package:hive_ce_flutter/hive_flutter.dart';
 import '../models/music_models.dart';
@@ -9,7 +8,6 @@ class CachedStreamEntry {
   final int expireEpochSeconds;
   final int bitrate;
   final String container;
-  final String source;
   final int contentLength;
   final int cachedAt;
 
@@ -18,7 +16,6 @@ class CachedStreamEntry {
     required this.expireEpochSeconds,
     required this.bitrate,
     required this.container,
-    this.source = 'ANDROID',
     this.contentLength = 0,
     this.cachedAt = 0,
   });
@@ -39,7 +36,6 @@ class CachedStreamEntry {
         'expireEpochSeconds': expireEpochSeconds,
         'bitrate': bitrate,
         'container': container,
-        'source': source,
         'contentLength': contentLength,
         'cachedAt': cachedAt > 0
             ? cachedAt
@@ -54,7 +50,6 @@ class CachedStreamEntry {
           : 0,
       bitrate: map['bitrate'] is num ? (map['bitrate'] as num).toInt() : 0,
       container: (map['container'] ?? 'mp4').toString(),
-      source: (map['source'] ?? 'ANDROID').toString(),
       contentLength:
           map['contentLength'] is num ? (map['contentLength'] as num).toInt() : 0,
       cachedAt: map['cachedAt'] is num ? (map['cachedAt'] as num).toInt() : 0,
@@ -75,7 +70,6 @@ class HiveCacheService {
   static const String _remoteConfigBoxName = 'remote_config_box';
   static const String _albumDetailBoxName = 'album_detail_cache';
   static const String _offlineAlbumsBoxName = 'offline_albums_box';
-  static const String _artistEraBoxName = 'artist_era_cache';
 
   static Box<dynamic>? _streamUrlBox;
   static Box<dynamic>? _homeFeedBox;
@@ -88,7 +82,6 @@ class HiveCacheService {
   static Box<dynamic>? _remoteConfigBox;
   static Box<dynamic>? _albumDetailBox;
   static Box<dynamic>? _offlineAlbumsBox;
-  static Box<dynamic>? _artistEraBox;
   static bool _initialized = false;
 
   static Future<Box<dynamic>> _openBoxSafe(String name) async {
@@ -120,7 +113,6 @@ class HiveCacheService {
       _openBoxSafe(_remoteConfigBoxName),
       _openBoxSafe(_albumDetailBoxName),
       _openBoxSafe(_offlineAlbumsBoxName),
-      _openBoxSafe(_artistEraBoxName),
     ]);
     _streamUrlBox = boxes[0];
     _homeFeedBox = boxes[1];
@@ -133,7 +125,6 @@ class HiveCacheService {
     _remoteConfigBox = boxes[8];
     _albumDetailBox = boxes[9];
     _offlineAlbumsBox = boxes[10];
-    _artistEraBox = boxes[11];
     _initialized = true;
   }
 
@@ -205,7 +196,6 @@ class HiveCacheService {
     required int expireEpochSeconds,
     required int bitrate,
     required String container,
-    String source = 'ANDROID',
     int contentLength = 0,
   }) async {
     final box = _streamUrlBox;
@@ -217,7 +207,6 @@ class HiveCacheService {
         expireEpochSeconds: expireEpochSeconds,
         bitrate: bitrate,
         container: container,
-        source: source,
         contentLength: contentLength,
         cachedAt: DateTime.now().millisecondsSinceEpoch,
       ).toMap(),
@@ -254,37 +243,29 @@ class HiveCacheService {
     await _streamUrlBox?.delete(videoId);
   }
 
-  static const int _homeCacheVersion = 5;
-
-  static bool isHomeFeedCacheFresh({
-    Duration ttl = const Duration(hours: 2),
-  }) {
-    final box = _homeFeedBox;
-    if (box == null) return false;
-    if (box.get('version') != _homeCacheVersion) return false;
-    final updatedAt = box.get('updatedAt');
-    if (updatedAt is! int || updatedAt <= 0) return false;
-    return DateTime.now().millisecondsSinceEpoch - updatedAt <
-        ttl.inMilliseconds;
-  }
-
   static ({
     List<Playlist> shelves,
     List<Track> recommended,
     List<AlbumSummary> albums,
+    bool isFresh,
   }) getHomeFeedCacheSync() {
     final box = _homeFeedBox;
     if (box == null) {
-      return (shelves: const [], recommended: const [], albums: const []);
-    }
-    if (box.get('version') != _homeCacheVersion) {
-      unawaited(box.clear());
-      return (shelves: const [], recommended: const [], albums: const []);
+      return (
+        shelves: const [],
+        recommended: const [],
+        albums: const [],
+        isFresh: false,
+      );
     }
     try {
       final shelvesRaw = box.get('shelves');
       final recRaw = box.get('recommended');
       final albumsRaw = box.get('albums');
+      final updatedAt = (box.get('updatedAt') as num?)?.toInt() ?? 0;
+      final isFresh = updatedAt > 0 &&
+          (DateTime.now().millisecondsSinceEpoch - updatedAt) <
+              const Duration(hours: 2).inMilliseconds;
       final shelves = shelvesRaw is String && shelvesRaw.isNotEmpty
           ? (jsonDecode(shelvesRaw) as List)
               .whereType<Map>()
@@ -306,9 +287,19 @@ class HiveCacheService {
               .where((a) => a.id.isNotEmpty)
               .toList()
           : <AlbumSummary>[];
-      return (shelves: shelves, recommended: recommended, albums: albums);
+      return (
+        shelves: shelves,
+        recommended: recommended,
+        albums: albums,
+        isFresh: isFresh,
+      );
     } catch (_) {
-      return (shelves: const [], recommended: const [], albums: const []);
+      return (
+        shelves: const [],
+        recommended: const [],
+        albums: const [],
+        isFresh: false,
+      );
     }
   }
 
@@ -332,7 +323,6 @@ class HiveCacheService {
         'albums',
         jsonEncode(albums.map((a) => a.toJson()).toList()),
       ),
-      box.put('version', _homeCacheVersion),
       box.put('updatedAt', DateTime.now().millisecondsSinceEpoch),
     ]);
   }
@@ -596,41 +586,6 @@ class HiveCacheService {
     final box = _offlineAlbumsBox;
     if (box == null || albumId.isEmpty) return;
     await box.delete(albumId);
-  }
-
-  static Map<String, dynamic>? getArtistEraCacheSync(String artistKey) {
-    final box = _artistEraBox;
-    if (box == null || artistKey.isEmpty) return null;
-    final raw = box.get(artistKey);
-    if (raw is! String || raw.isEmpty) return null;
-    try {
-      final decoded = jsonDecode(raw);
-      if (decoded is! Map<String, dynamic>) return null;
-      final cachedAt = (decoded['cachedAt'] as num?)?.toInt() ?? 0;
-      const sevenDaysMs = 7 * 24 * 60 * 60 * 1000;
-      if (DateTime.now().millisecondsSinceEpoch - cachedAt > sevenDaysMs) {
-        box.delete(artistKey);
-        return null;
-      }
-      return decoded;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  static Future<void> saveArtistEraCache(
-    String artistKey,
-    Map<String, dynamic> data,
-  ) async {
-    final box = _artistEraBox;
-    if (box == null || artistKey.isEmpty) return;
-    await box.put(
-      artistKey,
-      jsonEncode({
-        ...data,
-        'cachedAt': DateTime.now().millisecondsSinceEpoch,
-      }),
-    );
   }
 
   static Future<void> pruneAllCaches({int maxEntries = 150}) async {

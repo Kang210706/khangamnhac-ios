@@ -1,6 +1,5 @@
 import 'dart:async';
 import 'dart:collection';
-import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:youtube_explode_dart/youtube_explode_dart.dart' hide Playlist;
 import '../models/music_models.dart';
@@ -65,7 +64,7 @@ class YoutubeStreamService {
   final _SingleFlightLock _manifestLock = _SingleFlightLock();
   final Map<String, String> _videoIdCache = {};
   final Map<String, CachedStreamEntry> _memoryUrlCache = {};
-  final Map<String, Future<String?>> _inflightResolves = {};
+  final Map<String, Future<CachedStreamEntry?>> _inflightResolves = {};
   bool _disposed = false;
 
   static final RegExp _ytIdRegex = RegExp(r'^[a-zA-Z0-9_-]{11}$');
@@ -84,37 +83,47 @@ class YoutubeStreamService {
     return null;
   }
 
-  String? getCachedAudioUrlSync(Track track) {
-    final vid = getCachedVideoIdSync(track);
-    if (vid == null) return null;
-
-    final memEntry = _memoryUrlCache[vid];
+  CachedStreamEntry? getCachedEntryByVideoIdSync(String videoId) {
+    if (videoId.isEmpty) return null;
+    final memEntry = _memoryUrlCache[videoId];
     if (memEntry != null) {
-      if (memEntry.isValid) return memEntry.url;
-      _memoryUrlCache.remove(vid);
+      if (memEntry.isValid) return memEntry;
+      _memoryUrlCache.remove(videoId);
     }
 
-    final diskEntry = HiveCacheService.getValidStreamUrl(vid);
+    final diskEntry = HiveCacheService.getValidStreamUrl(videoId);
     if (diskEntry != null) {
-      _memoryUrlCache[vid] = diskEntry;
-      return diskEntry.url;
+      _memoryUrlCache[videoId] = diskEntry;
+      return diskEntry;
     }
     return null;
   }
 
-  void _storeStreamInCaches({
+  String? getCachedAudioUrlSync(Track track) {
+    final vid = getCachedVideoIdSync(track);
+    if (vid == null) return null;
+    return getCachedEntryByVideoIdSync(vid)?.url;
+  }
+
+  CachedStreamEntry _storeStreamInCaches({
     required String videoId,
     required String url,
     required int expireEpochSeconds,
     required int bitrate,
     required String container,
+    int contentLength = 0,
   }) {
-    _memoryUrlCache[videoId] = CachedStreamEntry(
+    final resolvedLen =
+        contentLength > 0 ? contentLength : _extractContentLengthFromUrl(url);
+    final entry = CachedStreamEntry(
       url: url,
       expireEpochSeconds: expireEpochSeconds,
       bitrate: bitrate,
       container: container,
+      contentLength: resolvedLen,
+      cachedAt: DateTime.now().millisecondsSinceEpoch,
     );
+    _memoryUrlCache[videoId] = entry;
     if (_memoryUrlCache.length > 150) {
       _memoryUrlCache.remove(_memoryUrlCache.keys.first);
     }
@@ -125,8 +134,10 @@ class YoutubeStreamService {
         expireEpochSeconds: expireEpochSeconds,
         bitrate: bitrate,
         container: container,
+        contentLength: resolvedLen,
       ),
     );
+    return entry;
   }
 
   Future<String?> resolveVideoId(Track track) async {
@@ -162,10 +173,17 @@ class YoutubeStreamService {
     final raw = uri?.queryParameters['expire'];
     final parsed = raw != null ? int.tryParse(raw) : null;
     if (parsed != null && parsed > 0) return parsed;
-    return (DateTime.now().millisecondsSinceEpoch ~/ 1000) + 18000;
+    return (DateTime.now().millisecondsSinceEpoch ~/ 1000) + 14400;
   }
 
-  StreamInfo? _pickAudioStream(
+  int _extractContentLengthFromUrl(String url) {
+    final uri = Uri.tryParse(url);
+    final raw = uri?.queryParameters['clen'];
+    final parsed = raw != null ? int.tryParse(raw) : null;
+    return (parsed != null && parsed > 0) ? parsed : 0;
+  }
+
+  StreamInfo? _pickMp4AudioStream(
     StreamManifest manifest, {
     bool preferMuxed = false,
   }) {
@@ -191,33 +209,28 @@ class YoutubeStreamService {
     return null;
   }
 
-  Future<ResolvedFastStream?> _extractUnthrottledStream(
+  Future<ResolvedFastStream?> _extractSingleClientAudioMp4(
     String videoId, {
     bool preferMuxed = false,
   }) async {
     return _manifestLock.run(() async {
-      final sw = Stopwatch()..start();
-      ResolvedFastStream? slowFallback;
-
-      final clients = <(String, YoutubeApiClient, bool)>[
-        ('ANDROID', YoutubeApiClient.android, false),
-        ('SAFARI', YoutubeApiClient.safari, false),
-        ('IOS', YoutubeApiClient.ios, false),
-        ('ANDROID_VR', YoutubeApiClient.androidVr, false),
+      final clients = <(String, YoutubeApiClient)>[
+        ('ANDROID', YoutubeApiClient.android),
+        ('IOS', YoutubeApiClient.ios),
       ];
 
-      for (final (name, client, requireWatch) in clients) {
+      for (final (name, client) in clients) {
         if (_disposed) return null;
         try {
           final manifest = await _yt.videos.streamsClient
               .getManifest(
                 videoId,
                 ytClients: [client],
-                requireWatchPage: requireWatch,
+                requireWatchPage: false,
               )
               .timeout(const Duration(seconds: 4));
 
-          final picked = _pickAudioStream(
+          final picked = _pickMp4AudioStream(
             manifest,
             preferMuxed: preferMuxed,
           );
@@ -226,59 +239,37 @@ class YoutubeStreamService {
           final url = picked.url.toString();
           if (url.isEmpty) continue;
 
-          final probeMs = await FastStreamResolver.probeFirst64KbMs(
-            url,
-            headers: iosPlaybackHeaders,
-          );
-
-          final candidate = ResolvedFastStream(
+          return ResolvedFastStream(
             url: url,
             bitrate: picked.bitrate.bitsPerSecond,
             container: picked.container.name.toLowerCase(),
             source: name,
-            probeMs: probeMs ?? 9999,
+            contentLength: picked.size.totalBytes,
           );
-
-          if (probeMs != null && probeMs < 1000) {
-            sw.stop();
-            debugPrint(
-              '[StreamProbe] $videoId via $name -> 64KB in ${probeMs}ms (resolved ${sw.elapsedMilliseconds}ms)',
-            );
-            return candidate;
-          }
-
-          debugPrint(
-            '[StreamProbe] $videoId via $name throttled (${probeMs ?? -1}ms for 64KB), trying next client',
-          );
-          slowFallback ??= candidate;
         } catch (_) {}
       }
 
-      final proxy = await FastStreamResolver.resolveProxyFallback(videoId);
-      if (proxy != null) return proxy;
-
-      return slowFallback;
+      return FastStreamResolver.resolveProxyFallback(videoId);
     });
   }
 
-  Future<String?> resolveAudioUrl(
+  Future<CachedStreamEntry?> resolveStreamEntry(
     Track track, {
     bool forceRefresh = false,
     bool preferMuxed = false,
-    bool allowExplodeFallback = true,
   }) async {
     if (!forceRefresh && !preferMuxed) {
-      final instant = getCachedAudioUrlSync(track);
-      if (instant != null) {
-        debugPrint('[FastStream] RAM/Hive hit (0ms) for ${track.id}');
-        return instant;
+      final vid = getCachedVideoIdSync(track);
+      if (vid != null) {
+        final instant = getCachedEntryByVideoIdSync(vid);
+        if (instant != null) return instant;
       }
 
       final inflight = _inflightResolves[track.id];
       if (inflight != null) return inflight;
     }
 
-    final future = _resolveAudioUrlInternal(
+    final future = _resolveStreamEntryInternal(
       track,
       forceRefresh: forceRefresh,
       preferMuxed: preferMuxed,
@@ -296,7 +287,7 @@ class YoutubeStreamService {
     }
   }
 
-  Future<String?> _resolveAudioUrlInternal(
+  Future<CachedStreamEntry?> _resolveStreamEntryInternal(
     Track track, {
     required bool forceRefresh,
     required bool preferMuxed,
@@ -305,33 +296,42 @@ class YoutubeStreamService {
     if (videoId == null) return null;
 
     if (!forceRefresh && !preferMuxed) {
-      final mem = _memoryUrlCache[videoId];
-      if (mem != null && mem.isValid) return mem.url;
-      final cached = HiveCacheService.getValidStreamUrl(videoId);
-      if (cached != null) {
-        _memoryUrlCache[videoId] = cached;
-        return cached.url;
-      }
+      final cached = getCachedEntryByVideoIdSync(videoId);
+      if (cached != null) return cached;
     } else {
       _memoryUrlCache.remove(videoId);
       await HiveCacheService.invalidateStreamUrl(videoId);
     }
 
-    final resolved = await _extractUnthrottledStream(
+    final resolved = await _extractSingleClientAudioMp4(
       videoId,
       preferMuxed: preferMuxed,
     );
     if (resolved == null || resolved.url.isEmpty) return null;
 
     final expire = _extractExpireEpoch(resolved.url);
-    _storeStreamInCaches(
+    return _storeStreamInCaches(
       videoId: videoId,
       url: resolved.url,
       expireEpochSeconds: expire,
       bitrate: resolved.bitrate,
       container: resolved.container,
+      contentLength: resolved.contentLength,
     );
-    return resolved.url;
+  }
+
+  Future<String?> resolveAudioUrl(
+    Track track, {
+    bool forceRefresh = false,
+    bool preferMuxed = false,
+    bool allowExplodeFallback = true,
+  }) async {
+    final entry = await resolveStreamEntry(
+      track,
+      forceRefresh: forceRefresh,
+      preferMuxed: preferMuxed,
+    );
+    return entry?.url;
   }
 
   Future<StreamInfo?> resolveAudioStreamInfo(Track track) async {
@@ -340,9 +340,7 @@ class YoutubeStreamService {
     return _manifestLock.run(() async {
       for (final client in [
         YoutubeApiClient.android,
-        YoutubeApiClient.safari,
         YoutubeApiClient.ios,
-        YoutubeApiClient.androidVr,
       ]) {
         try {
           final manifest = await _yt.videos.streamsClient
@@ -352,7 +350,7 @@ class YoutubeStreamService {
                 requireWatchPage: false,
               )
               .timeout(const Duration(seconds: 4));
-          final picked = _pickAudioStream(manifest);
+          final picked = _pickMp4AudioStream(manifest);
           if (picked != null) return picked;
         } catch (_) {}
       }

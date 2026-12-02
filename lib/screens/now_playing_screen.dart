@@ -9,6 +9,7 @@ import '../providers/app_state.dart';
 import '../services/lyrics_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/glass_components.dart';
+import '../widgets/sleep_timer_sheet.dart';
 import '../widgets/track_widgets.dart';
 
 Future<void> openNowPlayingSheet(BuildContext context) {
@@ -167,6 +168,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
     final queueLength = ref.watch(
       appStateProvider.select((s) => s.queue.length),
     );
+    final sleepTimer = ref.watch(sleepTimerProvider);
     final mesh = ref.watch(
       appStateProvider.select((s) => s.meshColors),
     );
@@ -503,8 +505,22 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                               },
                             ),
                             _nowPlayingActionPill(
+                              icon: sleepTimer.isActive
+                                  ? Icons.timer_outlined
+                                  : Icons.bedtime_outlined,
+                              label: sleepTimer.isActive
+                                  ? sleepTimer.formattedLabel
+                                  : 'Hẹn giờ',
+                              active: sleepTimer.isActive,
+                              accentColor: p.accent,
+                              onTap: () {
+                                HapticFeedback.lightImpact();
+                                showSleepTimerSheet(context);
+                              },
+                            ),
+                            _nowPlayingActionPill(
                               icon: CupertinoIcons.list_bullet,
-                              label: 'Danh sách chờ ($queueLength)',
+                              label: 'Chờ ($queueLength)',
                               active: false,
                               onTap: () {
                                 HapticFeedback.lightImpact();
@@ -531,8 +547,13 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
     required IconData icon,
     required String label,
     required bool active,
+    Color? accentColor,
     required VoidCallback onTap,
   }) {
+    final activeBg = accentColor != null
+        ? accentColor.withValues(alpha: 0.24)
+        : Colors.white.withValues(alpha: 0.22);
+    final activeFg = accentColor ?? Colors.white;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -540,15 +561,13 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
         child: AnimatedContainer(
           duration: kMicroDuration,
           curve: kMicroCurve,
-          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 9),
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
           decoration: BoxDecoration(
-            color: active
-                ? Colors.white.withValues(alpha: 0.22)
-                : Colors.white.withValues(alpha: 0.08),
+            color: active ? activeBg : Colors.white.withValues(alpha: 0.08),
             borderRadius: BorderRadius.circular(999),
             border: Border.all(
               color: active
-                  ? Colors.white.withValues(alpha: 0.35)
+                  ? activeFg.withValues(alpha: 0.45)
                   : Colors.white.withValues(alpha: 0.10),
               width: 0.5,
             ),
@@ -559,19 +578,16 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
               Icon(
                 icon,
                 size: 15,
-                color: active
-                    ? Colors.white
-                    : Colors.white.withValues(alpha: 0.78),
+                color: active ? activeFg : Colors.white.withValues(alpha: 0.78),
               ),
-              const SizedBox(width: 7),
+              const SizedBox(width: 6),
               Text(
                 label,
                 style: TextStyle(
-                  fontSize: 12.5,
+                  fontSize: 12,
                   fontWeight: FontWeight.w600,
-                  color: active
-                      ? Colors.white
-                      : Colors.white.withValues(alpha: 0.85),
+                  color: active ? activeFg : Colors.white.withValues(alpha: 0.85),
+                  fontFeatures: const [FontFeature.tabularFigures()],
                 ),
               ),
             ],
@@ -586,13 +602,20 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: Colors.transparent,
+      isScrollControlled: true,
       builder: (_) => Consumer(
         builder: (ctx, ref, __) {
           final queue = ref.watch(appStateProvider.select((s) => s.queue));
+          final autoplayRadio = ref.watch(
+            appStateProvider.select((s) => s.autoplayRadioEnabled),
+          );
+          final isLoadingRadio = ref.watch(
+            appStateProvider.select((s) => s.isLoadingRadioQueue),
+          );
           return ResponsiveCenter(
             maxWidth: 640,
             child: Container(
-              height: MediaQuery.of(context).size.height * 0.58,
+              height: MediaQuery.of(context).size.height * 0.68,
               decoration: BoxDecoration(
                 color: p.isLight
                     ? const Color(0xFAFFFFFF)
@@ -619,7 +642,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                       ),
                     ),
                     Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 14, 18, 10),
+                      padding: const EdgeInsets.fromLTRB(18, 12, 14, 8),
                       child: Row(
                         mainAxisAlignment: MainAxisAlignment.spaceBetween,
                         children: [
@@ -631,34 +654,105 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                               color: p.textPrimary,
                             ),
                           ),
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text(
+                                'Tự động gợi ý vô tận',
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w600,
+                                  color: p.textSecondary,
+                                ),
+                              ),
+                              const SizedBox(width: 6),
+                              Transform.scale(
+                                scale: 0.82,
+                                child: CupertinoSwitch(
+                                  value: autoplayRadio,
+                                  activeTrackColor: p.accent,
+                                  onChanged: (v) => ref
+                                      .read(appStateProvider)
+                                      .setAutoplayRadioEnabled(v),
+                                ),
+                              ),
+                            ],
+                          ),
                         ],
                       ),
                     ),
                     Divider(color: p.border, height: 0.5),
                     Expanded(
-                      child: ListView.builder(
-                        physics: const BouncingScrollPhysics(
-                          parent: AlwaysScrollableScrollPhysics(),
-                        ),
-                        padding: const EdgeInsets.all(10),
-                        itemCount: queue.length,
-                        itemBuilder: (_, idx) {
-                          final t = queue[idx];
-                          return TrackTile(
-                            track: t,
-                            contextQueue: queue,
-                            trailing: IconButton(
-                              icon: Icon(
-                                CupertinoIcons.xmark,
-                                size: 16,
-                                color: p.textSecondary,
-                              ),
-                              onPressed: () => ref
-                                  .read(appStateProvider)
-                                  .removeFromQueue(t.id),
-                            ),
-                          );
+                      child: NotificationListener<ScrollNotification>(
+                        onNotification: (n) {
+                          if (autoplayRadio &&
+                              !isLoadingRadio &&
+                              n.metrics.pixels >=
+                                  n.metrics.maxScrollExtent - 220) {
+                            ref.read(appStateProvider).loadMoreRadioTracks();
+                          }
+                          return false;
                         },
+                        child: ListView.builder(
+                          physics: const BouncingScrollPhysics(
+                            parent: AlwaysScrollableScrollPhysics(),
+                          ),
+                          padding: const EdgeInsets.all(10),
+                          itemCount: queue.length + 1,
+                          itemBuilder: (_, idx) {
+                            if (idx == queue.length) {
+                              return Padding(
+                                padding: const EdgeInsets.symmetric(
+                                  vertical: 14,
+                                ),
+                                child: Center(
+                                  child: isLoadingRadio
+                                      ? SizedBox(
+                                          width: 22,
+                                          height: 22,
+                                          child: CircularProgressIndicator(
+                                            strokeWidth: 2,
+                                            color: p.accent,
+                                          ),
+                                        )
+                                      : TextButton.icon(
+                                          onPressed: () => ref
+                                              .read(appStateProvider)
+                                              .loadMoreRadioTracks(),
+                                          icon: Icon(
+                                            CupertinoIcons.sparkles,
+                                            size: 15,
+                                            color: p.accent,
+                                          ),
+                                          label: Text(
+                                            'Gợi ý thêm bài tương tự',
+                                            style: TextStyle(
+                                              fontSize: 13,
+                                              fontWeight: FontWeight.w700,
+                                              color: p.accent,
+                                            ),
+                                          ),
+                                        ),
+                                ),
+                              );
+                            }
+                            final t = queue[idx];
+                            return TrackTile(
+                              track: t,
+                              contextQueue: queue,
+                              trailing: IconButton(
+                                icon: Icon(
+                                  CupertinoIcons.xmark,
+                                  size: 16,
+                                  color: p.textSecondary,
+                                ),
+                                onPressed: () => ref
+                                    .read(appStateProvider)
+                                    .removeFromQueue(t.id),
+                              ),
+                            );
+                          },
+                        ),
                       ),
                     ),
                   ],

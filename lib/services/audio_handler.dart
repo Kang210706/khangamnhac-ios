@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
+import 'package:flutter/animation.dart';
 import 'package:flutter/foundation.dart';
 import 'package:just_audio/just_audio.dart';
 import '../models/music_models.dart';
@@ -35,6 +36,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   final List<StreamSubscription<dynamic>> _subs = [];
   Timer? _stallWatchdog;
   Timer? _crossfadeTimer;
+  Timer? _sleepFadeTimer;
   Track? _activeTrack;
   String? _preloadedSignaledTrackId;
   bool _wasPlayingBeforeInterruption = false;
@@ -45,6 +47,8 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   int _openGeneration = 0;
   DateTime _lastOpenAt = DateTime.fromMillisecondsSinceEpoch(0);
   int _lastResolvedMs = 0;
+  String _activeSourceLabel = 'NETWORK';
+  String _standbySourceLabel = 'STANDBY_PRELOAD';
   bool _loggedFirstFrame = false;
   Duration _position = Duration.zero;
   Duration _buffered = Duration.zero;
@@ -189,8 +193,9 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
             _loggedFirstFrame = true;
             final firstFrameMs =
                 DateTime.now().difference(_lastOpenAt).inMilliseconds;
+            final vid = _activeTrack?.id ?? 'unknown';
             debugPrint(
-              '[StreamTimer] Resolved in ${_lastResolvedMs}ms | First audio frame in ${firstFrameMs}ms',
+              '[CommercialStream] $vid | Source: $_activeSourceLabel | First audio frame in ${firstFrameMs}ms (resolve ${_lastResolvedMs}ms)',
             );
           }
           if (_isBuffering) {
@@ -268,11 +273,15 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
 
   AudioSource _buildAudioSource({
     String? audioUrl,
+    Uri? proxyUri,
     String? localFilePath,
     Map<String, String>? headers,
   }) {
     if (localFilePath != null && File(localFilePath).existsSync()) {
       return AudioSource.file(localFilePath);
+    }
+    if (proxyUri != null) {
+      return AudioSource.uri(proxyUri);
     }
     return AudioSource.uri(
       Uri.parse(audioUrl!),
@@ -283,6 +292,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<bool> preloadStandby({
     required Track track,
     String? audioUrl,
+    Uri? proxyUri,
     String? localFilePath,
     Map<String, String>? headers,
   }) async {
@@ -290,17 +300,19 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     if (isStandbyReadyFor(track.id)) return true;
 
     final hasLocal = localFilePath != null && File(localFilePath).existsSync();
-    final hasRemote = audioUrl != null && audioUrl.isNotEmpty;
+    final hasRemote = proxyUri != null || (audioUrl != null && audioUrl.isNotEmpty);
     if (!hasLocal && !hasRemote) return false;
 
     final standby = _standbyPlayer;
     _standbyTrackId = track.id;
     _standbyReady = false;
+    _standbySourceLabel = 'STANDBY_PRELOAD';
 
     try {
       await standby.setVolume(0.0);
       final source = _buildAudioSource(
         audioUrl: audioUrl,
+        proxyUri: proxyUri,
         localFilePath: localFilePath,
         headers: headers,
       );
@@ -348,6 +360,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<bool> beginTrueCrossfade({
     required Track track,
     String? audioUrl,
+    Uri? proxyUri,
     String? localFilePath,
     Map<String, String>? headers,
     required int crossfadeSeconds,
@@ -366,6 +379,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
       final ready = await preloadStandby(
         track: track,
         audioUrl: audioUrl,
+        proxyUri: proxyUri,
         localFilePath: localFilePath,
         headers: headers,
       );
@@ -407,10 +421,14 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
       _standbyTrackId = null;
       _standbyReady = false;
       _activeTrack = track;
+      _activeSourceLabel = _standbySourceLabel;
       _preloadedSignaledTrackId = null;
       _expectingPlay = true;
       _lastOpenAt = DateTime.now();
       _loggedFirstFrame = true;
+      debugPrint(
+        '[CommercialStream] ${track.id} | Source: $_activeSourceLabel | First audio frame in 0ms',
+      );
       _position = incoming.position;
       _duration = incoming.duration ??
           (track.duration > 0
@@ -440,8 +458,8 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
       onAudibleSwap();
 
       final fadeDurationMs = isManualSwitch
-          ? 1500
-          : (crossfadeSeconds * 1000).clamp(1500, 10000);
+          ? 400
+          : (crossfadeSeconds * 1000).clamp(1000, 12000);
       final outgoingStartVol =
           outgoing.volume > 0 ? outgoing.volume : targetVolume;
 
@@ -461,8 +479,10 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<void> loadAndPlay({
     required Track track,
     String? audioUrl,
+    Uri? proxyUri,
     String? localFilePath,
     Map<String, String>? headers,
+    String sourceLabel = 'NETWORK',
     int resolvedMs = 0,
     bool crossfadeEnabled = false,
     int crossfadeSeconds = 3,
@@ -485,6 +505,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     _cancelStallWatchdog();
 
     final standbyHit = isStandbyReadyFor(track.id);
+    _activeSourceLabel = standbyHit ? _standbySourceLabel : sourceLabel;
     final isLocal = localFilePath != null && File(localFilePath).existsSync();
     _emitBuffering(!isLocal && !standbyHit);
     _emitPlaying(true);
@@ -533,11 +554,14 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     await active.setVolume(targetVolume);
     if (openGen != _openGeneration || _disposed) return;
 
-    if (!isLocal && (audioUrl == null || audioUrl.isEmpty)) return;
+    if (!isLocal && proxyUri == null && (audioUrl == null || audioUrl.isEmpty)) {
+      return;
+    }
 
     try {
       final source = _buildAudioSource(
         audioUrl: audioUrl,
+        proxyUri: proxyUri,
         localFilePath: localFilePath,
         headers: headers,
       );
@@ -579,12 +603,10 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
         }
         step++;
         final t = (step / totalSteps).clamp(0.0, 1.0);
-        final oneMinusT = 1.0 - t;
-        final outCurve = oneMinusT * oneMinusT;
-        final inCurve = 1.0 - outCurve;
+        final eased = Curves.easeInOut.transform(t);
 
-        final outVol = (outgoingStartVol * outCurve).clamp(0.0, 1.0);
-        final inVol = (targetVol * inCurve).clamp(0.0, targetVol);
+        final outVol = (outgoingStartVol * (1.0 - eased)).clamp(0.0, 1.0);
+        final inVol = (targetVol * eased).clamp(0.0, targetVol);
 
         unawaited(outgoing.setVolume(outVol));
         unawaited(incoming.setVolume(inVol));
@@ -600,6 +622,60 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
         }
       },
     );
+  }
+
+  void cancelSleepFade({double restoreVolume = 1.0}) {
+    _sleepFadeTimer?.cancel();
+    _sleepFadeTimer = null;
+    if (!_disposed) {
+      unawaited(_activePlayer.setVolume(restoreVolume));
+    }
+  }
+
+  Future<void> gentleFadeOutAndPause({
+    Duration duration = const Duration(seconds: 5),
+    double restoreVolume = 1.0,
+    void Function()? onCompleted,
+  }) async {
+    _sleepFadeTimer?.cancel();
+    _sleepFadeTimer = null;
+    if (_disposed) return;
+
+    const tickMs = 50;
+    final totalSteps = max(1, (duration.inMilliseconds / tickMs).round());
+    final startVol = _activePlayer.volume > 0 ? _activePlayer.volume : restoreVolume;
+    int step = 0;
+
+    final completer = Completer<void>();
+    _sleepFadeTimer = Timer.periodic(
+      const Duration(milliseconds: tickMs),
+      (timer) {
+        if (_disposed) {
+          timer.cancel();
+          if (!completer.isCompleted) completer.complete();
+          return;
+        }
+        step++;
+        final t = (step / totalSteps).clamp(0.0, 1.0);
+        final eased = Curves.easeOut.transform(t);
+        final vol = (startVol * (1.0 - eased)).clamp(0.0, 1.0);
+        unawaited(_activePlayer.setVolume(vol));
+
+        if (step >= totalSteps) {
+          timer.cancel();
+          _sleepFadeTimer = null;
+          unawaited(
+            pause().then((_) async {
+              await _activePlayer.setVolume(restoreVolume);
+              onCompleted?.call();
+              if (!completer.isCompleted) completer.complete();
+            }),
+          );
+        }
+      },
+    );
+
+    return completer.future;
   }
 
   Future<void> setNormalizedVolume(bool normalize) async {
@@ -696,6 +772,8 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     _cancelStallWatchdog();
     _crossfadeTimer?.cancel();
     _crossfadeTimer = null;
+    _sleepFadeTimer?.cancel();
+    _sleepFadeTimer = null;
     _fadingOutPlayer = null;
     for (final sub in _subs) {
       await sub.cancel();

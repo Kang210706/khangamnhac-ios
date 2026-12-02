@@ -1,90 +1,194 @@
 import 'dart:async';
+import 'dart:math';
 import 'package:dio/dio.dart';
 import '../models/music_models.dart';
-import '../utils/strict_official_track_filter.dart';
-import 'artist_era_graph.dart';
 import 'music_api_service.dart';
 import 'youtube_stream_service.dart';
 
-enum _TrackLang { vi, cjk, en }
+class ArtistEraGraph {
+  static const Map<String, List<String>> _clusters = {
+    'vpop_genz': [
+      'HIEUTHUHAI',
+      'SOOBIN',
+      'Sơn Tùng M-TP',
+      'RPT MCK',
+      'tlinh',
+      'Wren Evans',
+      'GREY D',
+      'Quang Hùng MasterD',
+      'Dương Domic',
+      'Dangrangto',
+      'Rhyder',
+      'Obito',
+      'Low G',
+      'AMEE',
+      'MONO',
+      'Phương Mỹ Chi',
+    ],
+    'vpop_rap': [
+      'RPT MCK',
+      'HIEUTHUHAI',
+      'tlinh',
+      'Low G',
+      'Obito',
+      'Dangrangto',
+      'Rhyder',
+      'Đen',
+      'JustaTee',
+      'Binz',
+      'Karik',
+      'B Ray',
+      'Wxrdie',
+      '24k.Right',
+    ],
+    'vpop_indie_ballad': [
+      'Vũ.',
+      'Hoàng Dũng',
+      'GREY D',
+      'Phan Mạnh Quỳnh',
+      'Hà Anh Tuấn',
+      'Vũ Cát Tường',
+      'Trung Quân',
+      'Hòa Minzy',
+      'Erik',
+      'Đức Phúc',
+      'Mỹ Tâm',
+      'Noo Phước Thịnh',
+      'Bích Phương',
+      'Thịnh Suy',
+      'Ngọt',
+      'Cá Hồi Hoang',
+    ],
+  };
 
-class AutoRadioService {
-  static final Dio _dio = Dio(
-    BaseOptions(
-      connectTimeout: const Duration(seconds: 5),
-      receiveTimeout: const Duration(seconds: 5),
-      responseType: ResponseType.json,
-    ),
-  );
+  static const List<String> hotVPopArtists = [
+    'Sơn Tùng M-TP',
+    'HIEUTHUHAI',
+    'SOOBIN',
+    'RPT MCK',
+    'tlinh',
+    'Wren Evans',
+    'GREY D',
+    'Quang Hùng MasterD',
+    'Dương Domic',
+    'Dangrangto',
+    'Rhyder',
+    'Obito',
+    'Low G',
+    'Vũ.',
+    'Hoàng Dũng',
+    'AMEE',
+    'MONO',
+    'Phương Mỹ Chi',
+  ];
 
-  static final RegExp _viRegex = RegExp(
+  static List<String> getPeersForArtist(String artistName) {
+    final lower = artistName.trim().toLowerCase();
+    final peers = <String>[];
+    for (final list in _clusters.values) {
+      final matched = list.any((a) =>
+          lower.contains(a.toLowerCase()) || a.toLowerCase().contains(lower));
+      if (matched) {
+        for (final a in list) {
+          if (a.toLowerCase() != lower && !peers.contains(a)) {
+            peers.add(a);
+          }
+        }
+      }
+    }
+    if (peers.isEmpty) {
+      peers.addAll(hotVPopArtists);
+    }
+    peers.shuffle(Random());
+    return peers;
+  }
+}
+
+class StrictOfficialTrackFilter {
+  static final RegExp _vietnameseRegex = RegExp(
     r'[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]',
     caseSensitive: false,
   );
   static final RegExp _cjkRegex =
       RegExp(r'[\uAC00-\uD7AF\u3040-\u30FF\u4E00-\u9FFF]');
 
-  static const List<String> _bannedMarkers = [
+  static const List<String> _bannedKeywords = [
+    'remix',
+    'speed up',
+    'sped up',
+    'nightcore',
+    'slowed',
     'karaoke',
-    'beat chuẩn',
+    'cover',
     'reaction',
+    'live',
+    'mashup',
+    'shorts',
+    '#shorts',
     'teaser',
     'trailer',
-    '#shorts',
-    'cover',
-    'lofi chill 1 hour',
-    'nhạc không lời',
+    'beat chuẩn',
     'instrumental',
-    'podcast',
-    'livestream',
-    'full show',
-    'liveshow',
+    'phỏng vấn',
+    'interview',
+    'review',
+    'nhạc chế',
+    'parody',
   ];
 
-  static _TrackLang _detectLang(Track t) {
-    final text = '${t.title} ${t.artist}';
-    if (_cjkRegex.hasMatch(text)) return _TrackLang.cjk;
-    if (_viRegex.hasMatch(text)) return _TrackLang.vi;
-    return _TrackLang.en;
+  static bool isVietnameseTrack(Track track) {
+    final text = '${track.title} ${track.artist}';
+    if (_vietnameseRegex.hasMatch(text)) return true;
+    final lower = track.artist.toLowerCase();
+    return ArtistEraGraph.hotVPopArtists
+        .any((a) => lower.contains(a.toLowerCase()));
   }
 
-  static String _primaryArtist(String artist) =>
-      ArtistEraGraph.normalizeArtistKey(artist);
+  static bool isAcceptable({
+    required Track candidate,
+    required bool requireVietnamese,
+    required Set<String> excludedIds,
+    required Set<String> seenKeys,
+  }) {
+    if (candidate.id.isEmpty || excludedIds.contains(candidate.id)) {
+      return false;
+    }
+    if (candidate.title.trim().isEmpty) return false;
+    if (candidate.duration > 0 &&
+        (candidate.duration < 70 || candidate.duration > 600)) {
+      return false;
+    }
 
-  static int _parseDuration(String text) {
-    final parts =
-        text.trim().split(':').map((e) => int.tryParse(e) ?? 0).toList();
-    if (parts.length == 2) return parts[0] * 60 + parts[1];
-    if (parts.length == 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
-    return 0;
+    final lowerTitle = candidate.title.toLowerCase();
+    if (_bannedKeywords.any((kw) => lowerTitle.contains(kw))) {
+      return false;
+    }
+
+    final combined = '${candidate.title} ${candidate.artist}';
+    if (requireVietnamese) {
+      if (_cjkRegex.hasMatch(combined)) return false;
+      if (!isVietnameseTrack(candidate)) return false;
+    }
+
+    final dedupeKey =
+        '${candidate.title.toLowerCase().trim()}|${candidate.artist.split(',').first.toLowerCase().trim()}';
+    if (seenKeys.contains(dedupeKey)) return false;
+    seenKeys.add(dedupeKey);
+    return true;
   }
+}
 
-  static Future<List<Track>> fetchRadioTracks(
-    Track seedTrack, {
-    Set<String> excludeIds = const {},
-    Set<String> excludeBaseTitles = const {},
-    int targetSize = 20,
-  }) async {
-    final results = await Future.wait([
-      YoutubeStreamService.instance.resolveVideoId(seedTrack),
-      ArtistEraGraph.resolveArtistProfile(seedTrack.artist),
-    ]);
-    final videoId = results[0] as String?;
-    final seedProfile = results[1] as ArtistEraProfile;
-    if (videoId == null || videoId.isEmpty) return const [];
+class AutoRadioService {
+  static final Dio _dio = Dio(
+    BaseOptions(
+      connectTimeout: const Duration(seconds: 4),
+      receiveTimeout: const Duration(seconds: 4),
+      responseType: ResponseType.json,
+    ),
+  );
 
-    final seedBaseTitle = MusicApiService.normalizeSongBaseKey(seedTrack.title);
-    final seedPrimaryArtist = _primaryArtist(seedTrack.artist);
-    _TrackLang targetLang = _detectLang(seedTrack);
-
-    final seenIds = <String>{seedTrack.id, videoId, ...excludeIds};
-    final seenTitles = <String>{
-      if (seedBaseTitle.isNotEmpty) seedBaseTitle,
-      ...excludeBaseTitles,
-    };
-
-    final rawCandidates = <Track>[];
-
+  static Future<List<Track>> _fetchYtmNextRadio(String videoId) async {
+    if (videoId.length != 11) return const [];
     try {
       final res = await _dio.post<dynamic>(
         'https://music.youtube.com/youtubei/v1/next?prettyPrint=false',
@@ -113,207 +217,216 @@ class AutoRadioService {
       );
 
       final root = res.data;
-      if (root is Map) {
-        String readRuns(dynamic obj) {
-          if (obj is! Map) return '';
-          final runs = obj['runs'];
-          if (runs is List) {
-            return runs.map((r) => (r['text'] ?? '').toString()).join().trim();
-          }
-          return (obj['simpleText'] ?? '').toString().trim();
-        }
+      if (root is! Map) return const [];
+      final tracks = <Track>[];
 
-        void walk(dynamic node) {
-          if (node is List) {
-            for (final item in node) {
-              walk(item);
+      String readRuns(dynamic obj) {
+        if (obj is! Map) return '';
+        final runs = obj['runs'];
+        if (runs is List) {
+          return runs.map((r) => (r['text'] ?? '').toString()).join().trim();
+        }
+        return (obj['simpleText'] ?? '').toString().trim();
+      }
+
+      int parseDur(String text) {
+        final parts =
+            text.trim().split(':').map((p) => int.tryParse(p) ?? 0).toList();
+        if (parts.length == 2) return parts[0] * 60 + parts[1];
+        if (parts.length == 3) {
+          return parts[0] * 3600 + parts[1] * 60 + parts[2];
+        }
+        return 0;
+      }
+
+      String upgradeArt(String url) {
+        if (url.contains('lh3.googleusercontent.com') ||
+            url.contains('yt3.ggpht.com')) {
+          return url.replaceAllMapped(
+            RegExp(r'=w\d+-h\d+[^&\s]*'),
+            (_) => '=w544-h544-l90-rj',
+          );
+        }
+        return url;
+      }
+
+      void walk(dynamic node) {
+        if (node is List) {
+          for (final item in node) {
+            walk(item);
+          }
+          return;
+        }
+        if (node is! Map) return;
+
+        final renderer = node['playlistPanelVideoRenderer'];
+        if (renderer is Map) {
+          final vid = (renderer['videoId'] ?? '').toString();
+          if (vid.length == 11) {
+            final title = readRuns(renderer['title']);
+            final byline = readRuns(renderer['shortBylineText']).isNotEmpty
+                ? readRuns(renderer['shortBylineText'])
+                : readRuns(renderer['longBylineText']);
+            final artist = byline.split('•').first.trim();
+            final durText = readRuns(renderer['lengthText']);
+            final thumbs = renderer['thumbnail']?['thumbnails'];
+            String thumbUrl = 'https://i.ytimg.com/vi/$vid/hqdefault.jpg';
+            if (thumbs is List && thumbs.isNotEmpty && thumbs.last is Map) {
+              final raw = (thumbs.last['url'] ?? '').toString();
+              if (raw.startsWith('http')) thumbUrl = upgradeArt(raw);
             }
-            return;
-          }
-          if (node is! Map) return;
-
-          final pvr = node['playlistPanelVideoRenderer'];
-          if (pvr is Map) {
-            final vid = (pvr['videoId'] ?? '').toString();
-            if (vid.length == 11 && !seenIds.contains(vid)) {
-              final rawTitle = readRuns(pvr['title']);
-              final cleanTitle = MusicApiService.cleanTrackTitle(rawTitle);
-              final lower = cleanTitle.toLowerCase();
-              final durText = readRuns(pvr['lengthText']);
-              final dur = _parseDuration(durText);
-              final artistRaw = readRuns(pvr['longBylineText']);
-              final artistParts = artistRaw
-                  .split('•')
-                  .map((p) => p.trim())
-                  .where((p) => p.isNotEmpty)
-                  .toList();
-              final artist =
-                  artistParts.isNotEmpty ? artistParts.first : 'YouTube Music';
-              final album =
-                  artistParts.length > 1 ? artistParts[1] : 'YouTube Music';
-
-              if (cleanTitle.isNotEmpty &&
-                  !_bannedMarkers.any((m) => lower.contains(m)) &&
-                  (dur == 0 || (dur >= 30 && dur <= 600))) {
-                final thumbs = pvr['thumbnail']?['thumbnails'];
-                String thumbUrl =
-                    'https://i.ytimg.com/vi/$vid/hqdefault.jpg';
-                if (thumbs is List && thumbs.isNotEmpty && thumbs.last is Map) {
-                  final rawThumb = (thumbs.last['url'] ?? '').toString();
-                  if (rawThumb.startsWith('http')) {
-                    thumbUrl = MusicApiService.upgradeMusicArtworkUrl(rawThumb);
-                  }
-                }
-                rawCandidates.add(
-                  Track(
-                    id: vid,
-                    title: cleanTitle,
-                    artist: artist,
-                    album: album,
-                    artworkUrl: thumbUrl,
-                    duration: dur,
-                  ),
-                );
-              }
+            if (title.isNotEmpty) {
+              tracks.add(
+                Track(
+                  id: vid,
+                  title: MusicApiService.cleanTrackTitle(title),
+                  artist: artist.isNotEmpty ? artist : 'YouTube Music',
+                  album: 'YouTube Music',
+                  artworkUrl: thumbUrl,
+                  duration: parseDur(durText),
+                ),
+              );
             }
-            return;
           }
-
-          for (final v in node.values) {
-            if (v is Map || v is List) walk(v);
-          }
+          return;
         }
 
-        walk(root['contents']);
+        for (final v in node.values) {
+          if (v is Map || v is List) walk(v);
+        }
       }
-    } catch (_) {}
 
-    if (targetLang == _TrackLang.en && rawCandidates.isNotEmpty) {
-      int viVotes = 0;
-      for (final c in rawCandidates.take(5)) {
-        if (_detectLang(c) == _TrackLang.vi) viVotes++;
-      }
-      if (viVotes >= 2) targetLang = _TrackLang.vi;
+      walk(root['contents']);
+      return tracks;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static Future<List<Track>> fetchMoreTracks({
+    required Track seedTrack,
+    required Set<String> excludedIds,
+    List<Track> trendingFallbackPool = const [],
+    int count = 20,
+  }) async {
+    final videoId = await YoutubeStreamService.instance.resolveVideoId(seedTrack);
+    final requireVn = StrictOfficialTrackFilter.isVietnameseTrack(seedTrack);
+    final primaryArtist =
+        seedTrack.artist.split(RegExp(r'[,&]|feat\.|ft\.', caseSensitive: false)).first.trim();
+    final peerArtists = ArtistEraGraph.getPeersForArtist(primaryArtist);
+
+    final futures = <Future<List<Track>>>[
+      if (videoId != null) _fetchYtmNextRadio(videoId) else Future.value(const []),
+      MusicApiService.searchMusic(primaryArtist)
+          .then((r) => r.tracks)
+          .catchError((_) => const <Track>[]),
+      if (peerArtists.isNotEmpty)
+        MusicApiService.searchMusic(peerArtists.first)
+            .then((r) => r.tracks)
+            .catchError((_) => const <Track>[])
+      else
+        Future.value(const []),
+      if (peerArtists.length > 1)
+        MusicApiService.searchMusic(peerArtists[1])
+            .then((r) => r.tracks)
+            .catchError((_) => const <Track>[])
+      else
+        Future.value(const []),
+    ];
+
+    final results = await Future.wait(futures);
+    final radioPool = results[0];
+    final sameArtistRaw = results[1];
+    final peerRaw = [...results[2], ...results[3]];
+
+    final seenKeys = <String>{
+      '${seedTrack.title.toLowerCase().trim()}|${primaryArtist.toLowerCase()}',
+    };
+    final effectiveExcluded = {...excludedIds, seedTrack.id};
+
+    final sameArtistBucket = <Track>[];
+    final peerEraBucket = <Track>[];
+    final trendingBucket = <Track>[];
+
+    bool isSameArtist(Track t) {
+      final a = t.artist.toLowerCase();
+      return primaryArtist.isNotEmpty &&
+          a.contains(primaryArtist.toLowerCase());
     }
 
-    final sameArtistPool = <({Track track, int score})>[];
-    final eraPeerPool = <({Track track, int score})>[];
-    final discoveryPool = <({Track track, int score})>[];
-
-    bool matchesLanguage(Track c) {
-      final lang = _detectLang(c);
-      if (targetLang == _TrackLang.vi) return lang == _TrackLang.vi;
-      if (targetLang == _TrackLang.cjk) {
-        return lang == _TrackLang.cjk || lang == _TrackLang.en;
+    for (final t in [...sameArtistRaw, ...radioPool]) {
+      if (!isSameArtist(t)) continue;
+      if (StrictOfficialTrackFilter.isAcceptable(
+        candidate: t,
+        requireVietnamese: requireVn,
+        excludedIds: effectiveExcluded,
+        seenKeys: seenKeys,
+      )) {
+        sameArtistBucket.add(t);
       }
-      return lang == _TrackLang.en;
     }
 
-    void classifyAndScore(Track c) {
-      if (!StrictOfficialTrackFilter.isOfficialStudioTrack(c)) return;
-      final base = MusicApiService.normalizeSongBaseKey(c.title);
-      if (seenIds.contains(c.id) || (base.isNotEmpty && seenTitles.contains(base))) {
-        return;
+    for (final t in [...radioPool, ...peerRaw]) {
+      if (isSameArtist(t)) continue;
+      if (StrictOfficialTrackFilter.isAcceptable(
+        candidate: t,
+        requireVietnamese: requireVn,
+        excludedIds: effectiveExcluded,
+        seenKeys: seenKeys,
+      )) {
+        peerEraBucket.add(t);
       }
-      if (!matchesLanguage(c)) return;
+    }
 
-      final eraScore = ArtistEraGraph.scoreEraMatch(
-        seedTrack: seedTrack,
-        candidate: c,
-        seedProfile: seedProfile,
+    for (final t in trendingFallbackPool) {
+      if (StrictOfficialTrackFilter.isAcceptable(
+        candidate: t,
+        requireVietnamese: requireVn,
+        excludedIds: effectiveExcluded,
+        seenKeys: seenKeys,
+      )) {
+        trendingBucket.add(t);
+      }
+    }
+
+    final targetSame = (count * 0.35).round();
+    final targetPeer = (count * 0.45).round();
+    final targetTrending = max(1, count - targetSame - targetPeer);
+
+    final selected = <Track>[
+      ...sameArtistBucket.take(targetSame),
+      ...peerEraBucket.take(targetPeer),
+      ...trendingBucket.take(targetTrending),
+    ];
+
+    final overflow = <Track>[
+      ...peerEraBucket.skip(targetPeer),
+      ...sameArtistBucket.skip(targetSame),
+      ...trendingBucket.skip(targetTrending),
+    ];
+    for (final t in overflow) {
+      if (selected.length >= count) break;
+      selected.add(t);
+    }
+
+    return _interleaveNoBackToBackArtist(selected).take(count).toList();
+  }
+
+  static List<Track> _interleaveNoBackToBackArtist(List<Track> input) {
+    if (input.length <= 2) return input;
+    final remaining = List<Track>.from(input);
+    final ordered = <Track>[];
+    String lastArtist = '';
+
+    while (remaining.isNotEmpty) {
+      int pickIdx = remaining.indexWhere(
+        (t) => t.artist.split(',').first.trim().toLowerCase() != lastArtist,
       );
-      if (eraScore <= -1000) return;
-
-      seenIds.add(c.id);
-      if (base.isNotEmpty) seenTitles.add(base);
-
-      final candArtist = _primaryArtist(c.artist);
-      if (seedPrimaryArtist.isNotEmpty && candArtist == seedPrimaryArtist) {
-        sameArtistPool.add((track: c, score: eraScore));
-      } else if (eraScore >= 500) {
-        eraPeerPool.add((track: c, score: eraScore));
-      } else {
-        discoveryPool.add((track: c, score: eraScore));
-      }
+      if (pickIdx < 0) pickIdx = 0;
+      final picked = remaining.removeAt(pickIdx);
+      lastArtist = picked.artist.split(',').first.trim().toLowerCase();
+      ordered.add(picked);
     }
-
-    for (final c in rawCandidates) {
-      classifyAndScore(c);
-    }
-
-    if (eraPeerPool.length < 10) {
-      final peerNames = seedProfile.peers
-          .where((p) => p != seedPrimaryArtist && p.isNotEmpty)
-          .take(3)
-          .toList();
-      final queries = peerNames.isNotEmpty
-          ? peerNames
-          : [
-              targetLang == _TrackLang.vi
-                  ? '${seedTrack.artist} V-Pop'
-                  : '${seedTrack.artist} official audio',
-            ];
-      final extraBatches = await Future.wait(
-        queries.map((q) => MusicApiService.searchYouTubeMusicTracks(q)),
-      );
-      for (final batch in extraBatches) {
-        for (final c in batch) {
-          final lower = c.title.toLowerCase();
-          if (_bannedMarkers.any((m) => lower.contains(m))) continue;
-          if (c.duration > 600) continue;
-          classifyAndScore(c);
-        }
-      }
-    }
-
-    sameArtistPool.sort((a, b) => b.score.compareTo(a.score));
-    eraPeerPool.sort((a, b) => b.score.compareTo(a.score));
-    discoveryPool.sort((a, b) => b.score.compareTo(a.score));
-
-    final maxSame = (targetSize * 0.25).round();
-    final maxPeer = (targetSize * 0.65).round();
-    final maxDisc = targetSize - maxSame - maxPeer;
-
-    final sameQ = sameArtistPool.take(maxSame).map((e) => e.track).toList();
-    final peerQ = eraPeerPool.take(maxPeer).map((e) => e.track).toList();
-    final discQ = discoveryPool.take(maxDisc).map((e) => e.track).toList();
-
-    final mixed = <Track>[];
-    String lastArtist = seedPrimaryArtist;
-
-    Track? popNextDifferent(List<Track> primary, List<Track> secondary) {
-      for (int i = 0; i < primary.length; i++) {
-        if (_primaryArtist(primary[i].artist) != lastArtist) {
-          return primary.removeAt(i);
-        }
-      }
-      for (int i = 0; i < secondary.length; i++) {
-        if (_primaryArtist(secondary[i].artist) != lastArtist) {
-          return secondary.removeAt(i);
-        }
-      }
-      return primary.isNotEmpty
-          ? primary.removeAt(0)
-          : (secondary.isNotEmpty ? secondary.removeAt(0) : null);
-    }
-
-    int step = 0;
-    while (mixed.length < targetSize &&
-        (sameQ.isNotEmpty || peerQ.isNotEmpty || discQ.isNotEmpty)) {
-      Track? picked;
-      if (step % 4 == 0 && sameQ.isNotEmpty) {
-        picked = popNextDifferent(sameQ, peerQ);
-      } else if (step % 7 == 6 && discQ.isNotEmpty) {
-        picked = popNextDifferent(discQ, peerQ);
-      } else {
-        picked = popNextDifferent(peerQ, discQ) ?? popNextDifferent(sameQ, []);
-      }
-      if (picked == null) break;
-      lastArtist = _primaryArtist(picked.artist);
-      mixed.add(picked);
-      step++;
-    }
-
-    return mixed;
+    return ordered;
   }
 }

@@ -46,7 +46,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final recommendedTracks = ref.watch(
       appStateProvider.select((s) => s.recommendedTracks),
     );
-    const homeAlbums = <dynamic>[];
+    final homeAlbums = ref.watch(
+      appStateProvider.select((s) => s.homeAlbums),
+    );
     final history = ref.watch(
       appStateProvider.select((s) => s.history),
     );
@@ -218,7 +220,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
                         sliver: SliverToBoxAdapter(
                           child: _ShelfSection(
-                            title: 'Cùng Thế Hệ & Gu Của Bạn',
+                            title: 'Gợi ý theo gu của bạn',
                             tracks: recommendedTracks.take(10).toList(),
                             isWide: isWide,
                           ),
@@ -287,19 +289,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         ),
                       ),
                     ],
-                    if (globalTracks.isNotEmpty)
-                      SliverPadding(
-                        padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
-                        sliver: SliverToBoxAdapter(
-                          child: _ShelfSection(
-                            title: _selectedFilter == 'Podcast / Chill'
-                                ? 'Tuyển chọn Chill & Quốc tế'
-                                : 'V-Pop Ballad & Indie Việt Nổi Bật',
-                            tracks: globalTracks.take(10).toList(),
-                            isWide: isWide,
-                          ),
-                        ),
-                      ),
                     if (homeAlbums.isNotEmpty)
                       SliverPadding(
                         padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
@@ -309,8 +298,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             children: [
                               Text(
                                 'Album & EP Mới Phát Hành',
-                                style: AppleTypography.sectionTitle(
-                                  p.textPrimary,
+                                style: TextStyle(
+                                  fontFamily: AppleTypography.displayFont,
+                                  fontSize: 19,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: -0.4,
+                                  color: p.textPrimary,
                                 ),
                               ),
                               const SizedBox(height: 12),
@@ -364,8 +357,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                               maxLines: 1,
                                               overflow: TextOverflow.ellipsis,
                                               style: TextStyle(
-                                                fontFamily:
-                                                    AppleTypography.textFont,
                                                 fontSize: 12,
                                                 color: p.textSecondary,
                                               ),
@@ -378,6 +369,19 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                 ),
                               ),
                             ],
+                          ),
+                        ),
+                      ),
+                    if (globalTracks.isNotEmpty)
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
+                        sliver: SliverToBoxAdapter(
+                          child: _ShelfSection(
+                            title: _selectedFilter == 'Podcast / Chill'
+                                ? 'Tuyển chọn Chill & Quốc tế'
+                                : 'Nhạc Quốc Tế Thịnh Hành',
+                            tracks: globalTracks.take(10).toList(),
+                            isWide: isWide,
                           ),
                         ),
                       ),
@@ -687,7 +691,7 @@ class _ForYouSpotlightBanner extends ConsumerWidget {
                 url: featuredTrack.artworkUrl,
                 size: artSize,
                 borderRadius: 12,
-                memCacheSize: 1200,
+                memCacheSize: 240,
               ),
             ),
             SizedBox(width: isWide ? 20 : 14),
