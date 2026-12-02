@@ -46,3 +46,10 @@ app.*.map.json
 
 # Widget Preview related
 .widget_preview/
+
+build/
+.dart_tool/
+ios/Pods/
+ios/.symlinks/
+windows/
+web/
