@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:youtube_explode_dart/youtube_explode_dart.dart' hide Playlist;
 import '../models/music_models.dart';
@@ -36,6 +37,7 @@ class YoutubeStreamService {
   final http.Client _httpClient;
   late final YoutubeExplode _yt;
   final Map<String, String> _videoIdCache = {};
+  final Map<String, CachedStreamEntry> _memoryUrlCache = {};
   final Map<String, Future<String?>> _inflightResolves = {};
   bool _disposed = false;
 
@@ -58,7 +60,46 @@ class YoutubeStreamService {
   String? getCachedAudioUrlSync(Track track) {
     final vid = getCachedVideoIdSync(track);
     if (vid == null) return null;
-    return HiveCacheService.getValidStreamUrl(vid)?.url;
+
+    final memEntry = _memoryUrlCache[vid];
+    if (memEntry != null) {
+      if (memEntry.isValid) return memEntry.url;
+      _memoryUrlCache.remove(vid);
+    }
+
+    final diskEntry = HiveCacheService.getValidStreamUrl(vid);
+    if (diskEntry != null) {
+      _memoryUrlCache[vid] = diskEntry;
+      return diskEntry.url;
+    }
+    return null;
+  }
+
+  void _storeStreamInCaches({
+    required String videoId,
+    required String url,
+    required int expireEpochSeconds,
+    required int bitrate,
+    required String container,
+  }) {
+    _memoryUrlCache[videoId] = CachedStreamEntry(
+      url: url,
+      expireEpochSeconds: expireEpochSeconds,
+      bitrate: bitrate,
+      container: container,
+    );
+    if (_memoryUrlCache.length > 150) {
+      _memoryUrlCache.remove(_memoryUrlCache.keys.first);
+    }
+    unawaited(
+      HiveCacheService.saveStreamUrl(
+        videoId: videoId,
+        url: url,
+        expireEpochSeconds: expireEpochSeconds,
+        bitrate: bitrate,
+        container: container,
+      ),
+    );
   }
 
   Future<String?> resolveVideoId(Track track) async {
@@ -69,7 +110,7 @@ class YoutubeStreamService {
       final query = '${track.title} ${track.artist} official audio';
       final results = await _yt.search
           .search(query)
-          .timeout(const Duration(seconds: 7));
+          .timeout(const Duration(seconds: 6));
       if (results.isEmpty) return null;
       Video? best;
       for (final v in results.take(5)) {
@@ -123,7 +164,7 @@ class YoutubeStreamService {
     return null;
   }
 
-  Future<StreamInfo?> _fetchStreamInfoSingleShot(
+  Future<ResolvedFastStream?> _raceExplodeClient(
     String videoId, {
     bool preferMuxed = false,
   }) async {
@@ -137,14 +178,27 @@ class YoutubeStreamService {
             ],
             requireWatchPage: false,
           )
-          .timeout(const Duration(seconds: 8));
+          .timeout(const Duration(seconds: 4));
       final picked = _pickStreamFromManifest(
         manifest,
         preferMuxed: preferMuxed,
       );
-      if (picked != null) return picked;
-    } catch (_) {}
+      if (picked == null) return null;
+      return ResolvedFastStream(
+        url: picked.url.toString(),
+        bitrate: picked.bitrate.bitsPerSecond,
+        container: picked.container.name.toLowerCase(),
+        source: 'EXPLODE',
+      );
+    } catch (_) {
+      return null;
+    }
+  }
 
+  Future<StreamInfo?> _fetchStreamInfoFallback(
+    String videoId, {
+    bool preferMuxed = false,
+  }) async {
     try {
       final manifest = await _yt.videos.streamsClient
           .getManifest(
@@ -156,7 +210,7 @@ class YoutubeStreamService {
             ],
             requireWatchPage: true,
           )
-          .timeout(const Duration(seconds: 10));
+          .timeout(const Duration(seconds: 6));
       final picked = _pickStreamFromManifest(
         manifest,
         preferMuxed: preferMuxed,
@@ -167,7 +221,7 @@ class YoutubeStreamService {
     try {
       final manifest = await _yt.videos.streamsClient
           .getManifest(videoId)
-          .timeout(const Duration(seconds: 10));
+          .timeout(const Duration(seconds: 6));
       return _pickStreamFromManifest(manifest, preferMuxed: preferMuxed);
     } catch (_) {
       return null;
@@ -181,7 +235,10 @@ class YoutubeStreamService {
   }) async {
     if (!forceRefresh && !preferMuxed) {
       final instant = getCachedAudioUrlSync(track);
-      if (instant != null) return instant;
+      if (instant != null) {
+        debugPrint('[FastStream] RAM/Hive hit (0ms) for ${track.id}');
+        return instant;
+      }
 
       final inflight = _inflightResolves[track.id];
       if (inflight != null) return inflight;
@@ -214,31 +271,39 @@ class YoutubeStreamService {
     if (videoId == null) return null;
 
     if (!forceRefresh && !preferMuxed) {
+      final mem = _memoryUrlCache[videoId];
+      if (mem != null && mem.isValid) return mem.url;
       final cached = HiveCacheService.getValidStreamUrl(videoId);
-      if (cached != null) return cached.url;
+      if (cached != null) {
+        _memoryUrlCache[videoId] = cached;
+        return cached.url;
+      }
     } else {
+      _memoryUrlCache.remove(videoId);
       await HiveCacheService.invalidateStreamUrl(videoId);
     }
 
-    final fast = await FastStreamResolver.resolveFast(
+    final fast = await FastStreamResolver.resolveStreamFast(
       videoId,
       preferMuxed: preferMuxed,
+      explodeRacer: () => _raceExplodeClient(
+        videoId,
+        preferMuxed: preferMuxed,
+      ),
     );
     if (fast != null && fast.url.isNotEmpty) {
       final expire = _extractExpireEpoch(fast.url);
-      unawaited(
-        HiveCacheService.saveStreamUrl(
-          videoId: videoId,
-          url: fast.url,
-          expireEpochSeconds: expire,
-          bitrate: fast.bitrate,
-          container: fast.container,
-        ),
+      _storeStreamInCaches(
+        videoId: videoId,
+        url: fast.url,
+        expireEpochSeconds: expire,
+        bitrate: fast.bitrate,
+        container: fast.container,
       );
       return fast.url;
     }
 
-    final best = await _fetchStreamInfoSingleShot(
+    final best = await _fetchStreamInfoFallback(
       videoId,
       preferMuxed: preferMuxed,
     );
@@ -246,14 +311,12 @@ class YoutubeStreamService {
 
     final url = best.url.toString();
     final expire = _extractExpireEpoch(url);
-    unawaited(
-      HiveCacheService.saveStreamUrl(
-        videoId: videoId,
-        url: url,
-        expireEpochSeconds: expire,
-        bitrate: best.bitrate.bitsPerSecond,
-        container: best.container.name.toLowerCase(),
-      ),
+    _storeStreamInCaches(
+      videoId: videoId,
+      url: url,
+      expireEpochSeconds: expire,
+      bitrate: best.bitrate.bitsPerSecond,
+      container: best.container.name.toLowerCase(),
     );
     return url;
   }
@@ -261,7 +324,21 @@ class YoutubeStreamService {
   Future<StreamInfo?> resolveAudioStreamInfo(Track track) async {
     final videoId = await resolveVideoId(track);
     if (videoId == null) return null;
-    return _fetchStreamInfoSingleShot(videoId);
+    try {
+      final manifest = await _yt.videos.streamsClient
+          .getManifest(
+            videoId,
+            ytClients: [
+              YoutubeApiClient.ios,
+              YoutubeApiClient.androidVr,
+            ],
+            requireWatchPage: false,
+          )
+          .timeout(const Duration(seconds: 5));
+      final picked = _pickStreamFromManifest(manifest);
+      if (picked != null) return picked;
+    } catch (_) {}
+    return _fetchStreamInfoFallback(videoId);
   }
 
   Stream<List<int>> openAudioByteStream(StreamInfo info) {
@@ -276,16 +353,22 @@ class YoutubeStreamService {
     } catch (_) {}
   }
 
-  Future<void> preloadBatchStreams(List<Track> tracks) async {
-    if (_disposed || tracks.isEmpty) return;
-    await Future.wait(
-      tracks.take(3).map((t) => prefetchTrackStream(t)),
-    );
+  Future<void> prewarmQueue(List<Track> upcomingTracks) async {
+    if (_disposed || upcomingTracks.isEmpty) return;
+    final targets = upcomingTracks
+        .where((t) => getCachedAudioUrlSync(t) == null)
+        .take(3)
+        .toList();
+    if (targets.isEmpty) return;
+    await Future.wait(targets.map((t) => prefetchTrackStream(t)));
   }
+
+  Future<void> preloadBatchStreams(List<Track> tracks) => prewarmQueue(tracks);
 
   Future<void> invalidateTrackCache(Track track) async {
     final videoId = getCachedVideoIdSync(track);
     if (videoId != null) {
+      _memoryUrlCache.remove(videoId);
       await HiveCacheService.invalidateStreamUrl(videoId);
     }
   }
@@ -330,6 +413,7 @@ class YoutubeStreamService {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    _memoryUrlCache.clear();
     _yt.close();
     _httpClient.close();
   }

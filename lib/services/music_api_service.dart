@@ -9,11 +9,13 @@ import 'youtube_stream_service.dart';
 class SearchResponse {
   final List<Track> tracks;
   final List<ArtistSearchResult> artists;
+  final List<AlbumSummary> albums;
   final List<Playlist> playlists;
 
   const SearchResponse({
     required this.tracks,
     required this.artists,
+    this.albums = const [],
     this.playlists = const [],
   });
 }
@@ -492,6 +494,240 @@ class MusicApiService {
     return score;
   }
 
+  static Future<List<AlbumSummary>> _searchAlbumsInnerTube(String query) async {
+    try {
+      final res = await _dio.post<dynamic>(
+        'https://www.youtube.com/youtubei/v1/search?prettyPrint=false',
+        options: Options(
+          headers: const {
+            'Content-Type': 'application/json',
+            'User-Agent':
+                'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
+          },
+          receiveTimeout: const Duration(seconds: 4),
+        ),
+        data: {
+          'context': {
+            'client': {
+              'clientName': 'WEB',
+              'clientVersion': '2.20240726.00.00',
+              'hl': 'vi',
+              'gl': 'VN',
+            },
+          },
+          'query': '$query album',
+          'params': 'EgIQAw%3D%3D',
+        },
+      );
+
+      final root = res.data;
+      if (root is! Map) return const [];
+      final rawAlbums = <({AlbumSummary album, int score})>[];
+      final seenIds = <String>{};
+      final qLower = query.toLowerCase();
+
+      String readText(dynamic obj) {
+        if (obj is String) return obj;
+        if (obj is Map) {
+          if (obj['simpleText'] is String) return obj['simpleText'] as String;
+          if (obj['content'] is String) return obj['content'] as String;
+          final runs = obj['runs'];
+          if (runs is List) {
+            return runs.map((r) => (r['text'] ?? '').toString()).join();
+          }
+        }
+        return '';
+      }
+
+      String extractBestThumb(dynamic node) {
+        String best = '';
+        void findThumbs(dynamic cur) {
+          if (cur is List) {
+            for (final item in cur) {
+              if (item is Map && item['url'] is String) {
+                final u = item['url'] as String;
+                if (u.startsWith('http')) best = u;
+              } else {
+                findThumbs(item);
+              }
+            }
+          } else if (cur is Map) {
+            if (cur['thumbnails'] is List) {
+              findThumbs(cur['thumbnails']);
+            } else if (cur['sources'] is List) {
+              findThumbs(cur['sources']);
+            } else {
+              for (final v in cur.values) {
+                if (v is Map || v is List) findThumbs(v);
+              }
+            }
+          }
+        }
+
+        findThumbs(node);
+        return best.isNotEmpty ? best : kFallbackArtwork;
+      }
+
+      void addCandidate({
+        required String id,
+        required String title,
+        required String artist,
+        required String artworkUrl,
+        required int trackCount,
+      }) {
+        if (id.isEmpty || title.isEmpty || seenIds.contains(id)) return;
+        seenIds.add(id);
+        final tLower = title.toLowerCase();
+        final aLower = artist.toLowerCase();
+        int score = 0;
+        if (id.startsWith('OLAK5uy_')) score += 60;
+        if (tLower.contains('album') || tLower.contains('full album')) {
+          score += 35;
+        }
+        if (tLower.contains(qLower)) score += 30;
+        if (aLower.contains(qLower)) score += 20;
+        if (aLower.contains('- topic') || aLower.contains('official')) {
+          score += 25;
+        }
+        if (trackCount >= 4 && trackCount <= 35) score += 15;
+
+        final yearMatch = RegExp(r'\b(19|20)\d{2}\b').firstMatch(title);
+        final cleanArtist = artist.replaceAll(' - Topic', '').trim();
+
+        rawAlbums.add((
+          album: AlbumSummary(
+            id: id,
+            title: title.trim(),
+            artist: cleanArtist.isNotEmpty ? cleanArtist : 'YouTube Music',
+            artworkUrl: artworkUrl,
+            year: yearMatch?.group(0),
+            trackCount: trackCount,
+          ),
+          score: score,
+        ));
+      }
+
+      void walk(dynamic node) {
+        if (node is List) {
+          for (final item in node) {
+            walk(item);
+          }
+          return;
+        }
+        if (node is! Map) return;
+
+        final pr = node['playlistRenderer'];
+        if (pr is Map) {
+          final id = (pr['playlistId'] ?? '').toString();
+          final title = readText(pr['title']);
+          final artist = readText(pr['shortBylineText']).isNotEmpty
+              ? readText(pr['shortBylineText'])
+              : readText(pr['longBylineText']);
+          final countStr =
+              (pr['videoCount'] ?? readText(pr['videoCountText'])).toString();
+          final count = int.tryParse(
+                RegExp(r'\d+').firstMatch(countStr)?.group(0) ?? '',
+              ) ??
+              0;
+          final thumb = extractBestThumb(pr['thumbnails'] ?? pr['thumbnail']);
+          addCandidate(
+            id: id,
+            title: title,
+            artist: artist,
+            artworkUrl: thumb,
+            trackCount: count,
+          );
+          return;
+        }
+
+        final lockup = node['lockupViewModel'];
+        if (lockup is Map &&
+            (lockup['contentType'] ?? '').toString().contains('PLAYLIST')) {
+          final id = (lockup['contentId'] ?? '').toString();
+          final meta = lockup['metadata']?['lockupMetadataViewModel'];
+          final title = readText(meta?['title']);
+          String artist = '';
+          final rows = meta?['metadata']?['contentMetadataViewModel']
+              ?['metadataRows'];
+          if (rows is List && rows.isNotEmpty) {
+            final parts = rows.first['metadataParts'];
+            if (parts is List && parts.isNotEmpty) {
+              artist = readText(parts.first['text']);
+            }
+          }
+          final thumb = extractBestThumb(lockup['contentImage']);
+          addCandidate(
+            id: id,
+            title: title,
+            artist: artist,
+            artworkUrl: thumb,
+            trackCount: 0,
+          );
+          return;
+        }
+
+        for (final v in node.values) {
+          if (v is Map || v is List) walk(v);
+        }
+      }
+
+      walk(root['contents']);
+      rawAlbums.sort((a, b) => b.score.compareTo(a.score));
+      return rawAlbums.take(12).map((e) => e.album).toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static Future<AlbumSummary> fetchAlbumDetail(AlbumSummary album) async {
+    final cached = HiveCacheService.getAlbumDetailSync(album.id);
+    if (cached != null && cached.tracks.isNotEmpty) {
+      return cached;
+    }
+
+    try {
+      final yt = YoutubeStreamService.instance.client;
+      final videos = await yt.playlists
+          .getVideos(album.id)
+          .take(60)
+          .toList()
+          .timeout(const Duration(seconds: 10));
+
+      final tracks = <Track>[];
+      final seenIds = <String>{};
+      for (final v in videos) {
+        final vid = v.id.value;
+        if (vid.isEmpty || seenIds.contains(vid)) continue;
+        seenIds.add(vid);
+        final cleanArtist = v.author.replaceAll(' - Topic', '').trim();
+        final thumb = v.thumbnails.highResUrl.isNotEmpty
+            ? v.thumbnails.highResUrl
+            : album.artworkUrl;
+        tracks.add(
+          Track(
+            id: vid,
+            title: v.title.trim(),
+            artist: cleanArtist.isNotEmpty ? cleanArtist : album.artist,
+            album: album.title,
+            artworkUrl: thumb,
+            duration: v.duration?.inSeconds ?? 0,
+          ),
+        );
+      }
+
+      final fullAlbum = album.copyWith(
+        trackCount: tracks.isNotEmpty ? tracks.length : album.trackCount,
+        tracks: tracks,
+      );
+      if (tracks.isNotEmpty) {
+        await HiveCacheService.saveAlbumDetail(fullAlbum);
+      }
+      return fullAlbum;
+    } catch (_) {
+      return album;
+    }
+  }
+
   static Future<SearchResponse> searchMusic(
     String query, {
     Set<String> preferredArtists = const {},
@@ -499,7 +735,12 @@ class MusicApiService {
   }) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) {
-      return const SearchResponse(tracks: [], artists: [], playlists: []);
+      return const SearchResponse(
+        tracks: [],
+        artists: [],
+        albums: [],
+        playlists: [],
+      );
     }
 
     final cacheKey = trimmed.toLowerCase();
@@ -519,24 +760,35 @@ class MusicApiService {
             ),
           )
           .toList();
+      final cachedAlbums = (cached['albums'] as List? ?? const [])
+          .whereType<Map>()
+          .map((e) => AlbumSummary.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
       final cachedPlaylists = (cached['playlists'] as List? ?? const [])
           .whereType<Map>()
           .map((e) => Playlist.fromJson(Map<String, dynamic>.from(e)))
           .toList();
-      if (cachedTracks.isNotEmpty) {
+      if (cachedTracks.isNotEmpty && cached.containsKey('albums')) {
         return SearchResponse(
           tracks: cachedTracks,
           artists: cachedArtists,
+          albums: cachedAlbums,
           playlists: cachedPlaylists,
         );
       }
     }
 
-    var scored = await _searchInnerTubeFast(
-      trimmed,
-      preferredArtists: preferredArtists,
-      prefersVietnamese: prefersVietnamese,
-    );
+    final parallelResults = await Future.wait([
+      _searchInnerTubeFast(
+        trimmed,
+        preferredArtists: preferredArtists,
+        prefersVietnamese: prefersVietnamese,
+      ),
+      _searchAlbumsInnerTube(trimmed),
+    ]);
+
+    var scored = parallelResults[0] as List<_ScoredCandidate>;
+    final albums = parallelResults[1] as List<AlbumSummary>;
 
     if (scored.isEmpty) {
       final fallbackYt = await _searchYouTubeExplodeFallback(trimmed);
@@ -592,15 +844,17 @@ class MusicApiService {
     final response = SearchResponse(
       tracks: deduped,
       artists: artistsMap.values.take(6).toList(),
+      albums: albums,
       playlists: const [],
     );
 
-    if (deduped.isNotEmpty) {
+    if (deduped.isNotEmpty || albums.isNotEmpty) {
       await HiveCacheService.saveSearchCache(cacheKey, {
         'tracks': deduped.map((t) => t.toJson()).toList(),
         'artists': response.artists
             .map((a) => {'id': a.id, 'name': a.name, 'avatar': a.avatar})
             .toList(),
+        'albums': albums.map((a) => a.toJson()).toList(),
         'playlists': const [],
       });
     }

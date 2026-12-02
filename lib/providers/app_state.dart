@@ -9,6 +9,7 @@ import 'package:palette_generator/palette_generator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/music_models.dart';
+import '../services/album_download_service.dart';
 import '../services/audio_handler.dart';
 import '../services/hive_cache_service.dart';
 import '../services/lyrics_service.dart';
@@ -29,6 +30,10 @@ final currentTrackProvider = Provider<Track?>((ref) {
 
 final isPlayingProvider = Provider<bool>((ref) {
   return ref.watch(appStateProvider.select((s) => s.isPlaying));
+});
+
+final isBufferingProvider = Provider<bool>((ref) {
+  return ref.watch(appStateProvider.select((s) => s.isBuffering));
 });
 
 final positionProvider = StreamProvider<Duration>((ref) {
@@ -129,17 +134,20 @@ class AppState extends ChangeNotifier {
   List<Track> _history = [];
   List<PlayHistoryRecord> _playRecords = [];
   List<FollowedArtist> _followedArtists = [];
-  List<String> _searchHistory = [];
+  List<Track> _searchedPlayedTracks = [];
 
   String _searchQuery = '';
   List<String> _autocompleteSuggestions = [];
   List<Track> _searchTracks = [];
   List<ArtistSearchResult> _searchArtists = [];
+  List<AlbumSummary> _searchAlbums = [];
   List<Playlist> _searchPlaylists = [];
   bool _isSearching = false;
   Timer? _searchDebounce;
 
   List<DownloadRecord> _downloads = [];
+  List<OfflineAlbumRecord> _offlineAlbums = [];
+  final Map<String, ({int completed, int total})> _albumDownloadProgress = {};
   final Map<String, int> _downloadProgress = {};
   final StreamController<({String trackId, int? percent})>
       _downloadProgressController =
@@ -148,7 +156,10 @@ class AppState extends ChangeNotifier {
   Track? _currentTrack;
   List<Track> _queue = [];
   bool _isPlaying = false;
+  bool _isBuffering = false;
   bool _isLoadingStream = false;
+  int _playRequestId = 0;
+  int _trackTransitionDirection = 1;
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
   bool _isShuffle = false;
@@ -170,6 +181,7 @@ class AppState extends ChangeNotifier {
   List<SponsorSegment> _activeSponsorSegments = const [];
   final Set<int> _skippedSegmentHashes = {};
   bool _autoCrossfadeTriggered = false;
+  bool _prebufferTriggeredForCurrentTrack = false;
   bool _applyingRemote = false;
 
   AppState({required this.audioHandler}) {
@@ -195,16 +207,20 @@ class AppState extends ChangeNotifier {
   List<Track> get history => _history;
   List<PlayHistoryRecord> get playRecords => _playRecords;
   List<FollowedArtist> get followedArtists => _followedArtists;
-  List<String> get searchHistory => _searchHistory;
+  List<Track> get searchedPlayedTracks => _searchedPlayedTracks;
 
   String get searchQuery => _searchQuery;
   List<String> get autocompleteSuggestions => _autocompleteSuggestions;
   List<Track> get searchTracks => _searchTracks;
   List<ArtistSearchResult> get searchArtists => _searchArtists;
+  List<AlbumSummary> get searchAlbums => _searchAlbums;
   List<Playlist> get searchPlaylists => _searchPlaylists;
   bool get isSearching => _isSearching;
 
   List<DownloadRecord> get downloads => _downloads;
+  List<OfflineAlbumRecord> get offlineAlbums => _offlineAlbums;
+  ({int completed, int total})? albumDownloadProgress(String albumId) =>
+      _albumDownloadProgress[albumId];
   Set<String> get downloadedTrackIds =>
       _downloads.map((d) => d.track.id).toSet();
   Map<String, int> get downloadProgress => _downloadProgress;
@@ -221,7 +237,9 @@ class AppState extends ChangeNotifier {
   Track? get currentTrack => _currentTrack;
   List<Track> get queue => _queue;
   bool get isPlaying => _isPlaying;
+  bool get isBuffering => _isBuffering;
   bool get isLoadingStream => _isLoadingStream;
+  int get trackTransitionDirection => _trackTransitionDirection;
   Duration get position => _position;
   Duration get duration => _duration;
   bool get isShuffle => _isShuffle;
@@ -253,7 +271,7 @@ class AppState extends ChangeNotifier {
     if (cached.recommended.isNotEmpty) {
       _recommendedTracks = cached.recommended;
     }
-    _searchHistory = HiveCacheService.getSearchHistory();
+    _searchedPlayedTracks = HiveCacheService.getSearchedPlayedTracksSync();
   }
 
   void _bindAudioStreams() {
@@ -273,8 +291,29 @@ class AppState extends ChangeNotifier {
     );
 
     _playerSubs.add(
+      audioHandler.bufferingStream.listen((buffering) {
+        if (_isBuffering != buffering) {
+          _isBuffering = buffering;
+          notifyListeners();
+        }
+      }),
+    );
+
+    _playerSubs.add(
       audioHandler.positionStream.listen((pos) {
         _position = pos;
+        if (pos > Duration.zero) {
+          bool changed = false;
+          if (_isBuffering) {
+            _isBuffering = false;
+            changed = true;
+          }
+          if (!_isPlaying && audioHandler.isPlaying) {
+            _isPlaying = true;
+            changed = true;
+          }
+          if (changed) notifyListeners();
+        }
         _checkSponsorAndAutoCrossfade(pos);
       }),
     );
@@ -291,6 +330,7 @@ class AppState extends ChangeNotifier {
   Future<void> initLocalLibrary() async {
     await _loadLocalState();
     _downloads = await OfflineDownloadService.loadDownloads();
+    _offlineAlbums = HiveCacheService.getOfflineAlbumsSync();
     notifyListeners();
     _warmTopHomeTracks();
   }
@@ -850,6 +890,7 @@ class AppState extends ChangeNotifier {
       _autocompleteSuggestions = [];
       _searchTracks = [];
       _searchArtists = [];
+      _searchAlbums = [];
       _searchPlaylists = [];
       _isSearching = false;
       notifyListeners();
@@ -868,7 +909,7 @@ class AppState extends ChangeNotifier {
     if (trimmed.isEmpty) return;
     final list = await MusicApiService.fetchAutocompleteSuggestions(
       trimmed,
-      localHistory: _searchHistory,
+      localHistory: const [],
       likedSongs: _likedSongs,
       recentHistory: _history,
     );
@@ -883,14 +924,6 @@ class AppState extends ChangeNotifier {
     if (trimmed.isEmpty) return;
     _searchQuery = trimmed;
     _isSearching = true;
-    if (saveToHistory) {
-      _searchHistory = [
-        trimmed,
-        ..._searchHistory
-            .where((q) => q.toLowerCase() != trimmed.toLowerCase()),
-      ].take(15).toList();
-      unawaited(HiveCacheService.saveSearchHistory(_searchHistory));
-    }
     notifyListeners();
 
     try {
@@ -901,6 +934,7 @@ class AppState extends ChangeNotifier {
       if (_searchQuery.trim() == trimmed) {
         _searchTracks = res.tracks;
         _searchArtists = res.artists;
+        _searchAlbums = res.albums;
         _searchPlaylists = res.playlists;
         if (res.tracks.isNotEmpty) {
           unawaited(
@@ -915,19 +949,33 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  void removeSearchHistoryItem(String query) {
-    _searchHistory = _searchHistory.where((q) => q != query).toList();
+  void removeSearchedPlayedTrack(String trackId) {
+    _searchedPlayedTracks =
+        _searchedPlayedTracks.where((t) => t.id != trackId).toList();
     notifyListeners();
-    unawaited(HiveCacheService.saveSearchHistory(_searchHistory));
+    unawaited(
+      HiveCacheService.saveSearchedPlayedTracks(_searchedPlayedTracks),
+    );
   }
 
-  void clearSearchHistory() {
-    _searchHistory = [];
+  void clearSearchedPlayedTracks() {
+    _searchedPlayedTracks = [];
     notifyListeners();
-    unawaited(HiveCacheService.saveSearchHistory(_searchHistory));
+    unawaited(HiveCacheService.saveSearchedPlayedTracks(const []));
+  }
+
+  void _recordSearchedPlayedTrack(Track track) {
+    _searchedPlayedTracks = [
+      track,
+      ..._searchedPlayedTracks.where((t) => t.id != track.id),
+    ].take(20).toList();
+    unawaited(
+      HiveCacheService.saveSearchedPlayedTracks(_searchedPlayedTracks),
+    );
   }
 
   Future<void> playFromSearch(Track track) async {
+    _recordSearchedPlayedTrack(track);
     await playTrack(track, contextQueue: [track]);
     unawaited(_appendRelatedToQueue(track));
   }
@@ -945,31 +993,83 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  List<Track> _collectUpcomingTracks({int count = 3}) {
+    if (_queue.isEmpty || _currentTrack == null) return const [];
+    final idx = _queue.indexWhere((t) => t.id == _currentTrack!.id);
+    if (idx < 0) return const [];
+    final result = <Track>[];
+    for (int offset = 1; offset <= count; offset++) {
+      final targetIdx = idx + offset;
+      if (targetIdx < _queue.length) {
+        result.add(_queue[targetIdx]);
+      } else if (_repeatMode == RepeatMode.all && _queue.length > 1) {
+        final wrapped = _queue[targetIdx % _queue.length];
+        if (wrapped.id != _currentTrack!.id &&
+            !result.any((t) => t.id == wrapped.id)) {
+          result.add(wrapped);
+        }
+      }
+    }
+    return result;
+  }
+
   Future<void> playTrack(
     Track track, {
     List<Track>? contextQueue,
     bool forceRefreshStream = false,
     bool preferMuxed = false,
     bool isManualSwitch = true,
+    int? transitionDirection,
   }) async {
+    final int currentRequestId = ++_playRequestId;
     if (!forceRefreshStream) {
       _retriedTrackIds.remove(track.id);
     }
-    if (contextQueue != null && contextQueue.isNotEmpty) {
+
+    final int prevIdx = _currentTrack != null
+        ? _queue.indexWhere((t) => t.id == _currentTrack!.id)
+        : -1;
+    final queueChanged = contextQueue != null && contextQueue.isNotEmpty;
+    if (queueChanged) {
       _queue = List<Track>.from(contextQueue);
     } else if (!_queue.any((t) => t.id == track.id)) {
       _queue = [track, ..._queue];
     }
 
+    if (transitionDirection != null) {
+      _trackTransitionDirection = transitionDirection;
+    } else if (prevIdx >= 0) {
+      final int nextIdx = _queue.indexWhere((t) => t.id == track.id);
+      _trackTransitionDirection = (nextIdx >= 0 && nextIdx < prevIdx) ? -1 : 1;
+    } else {
+      _trackTransitionDirection = 1;
+    }
+
+    final localPath = !forceRefreshStream
+        ? OfflineDownloadService.getLocalPathIfExists(track.id)
+        : null;
+    final instantCachedUrl =
+        (!forceRefreshStream && !preferMuxed && localPath == null)
+            ? YoutubeStreamService.instance.getCachedAudioUrlSync(track)
+            : null;
+
     _currentTrack = track;
-    _isLoadingStream = true;
+    _isLoadingStream = localPath == null && instantCachedUrl == null;
+    _isBuffering = localPath == null;
     _position = Duration.zero;
     _duration =
         track.duration > 0 ? Duration(seconds: track.duration) : Duration.zero;
     _activeSponsorSegments = const [];
     _skippedSegmentHashes.clear();
     _autoCrossfadeTriggered = false;
+    _prebufferTriggeredForCurrentTrack = false;
     notifyListeners();
+
+    await audioHandler.stopForSwitch(
+      preserveForCrossfade: false,
+      restoreVolume: _normalizeVolume ? 85.0 : 100.0,
+    );
+    if (currentRequestId != _playRequestId) return;
 
     if (!forceRefreshStream) {
       _recordHistory(track);
@@ -977,11 +1077,18 @@ class AppState extends ChangeNotifier {
       unawaited(_extractMeshColors(track));
     }
 
+    if (queueChanged) {
+      final immediateUpcoming = _collectUpcomingTracks(count: 3);
+      if (immediateUpcoming.isNotEmpty) {
+        unawaited(
+          YoutubeStreamService.instance.prewarmQueue(immediateUpcoming),
+        );
+      }
+    }
+
     try {
-      final localPath = !forceRefreshStream
-          ? OfflineDownloadService.getLocalPathIfExists(track.id)
-          : null;
       if (localPath != null) {
+        if (currentRequestId != _playRequestId) return;
         await audioHandler.loadAndPlay(
           track: track,
           localFilePath: localPath,
@@ -990,12 +1097,15 @@ class AppState extends ChangeNotifier {
           normalizeVolume: _normalizeVolume,
           isManualSwitch: isManualSwitch,
         );
+        if (currentRequestId != _playRequestId) return;
       } else {
-        final audioUrl = await YoutubeStreamService.instance.resolveAudioUrl(
-          track,
-          forceRefresh: forceRefreshStream,
-          preferMuxed: preferMuxed,
-        );
+        final audioUrl = instantCachedUrl ??
+            await YoutubeStreamService.instance.resolveAudioUrl(
+              track,
+              forceRefresh: forceRefreshStream,
+              preferMuxed: preferMuxed,
+            );
+        if (currentRequestId != _playRequestId) return;
         if (audioUrl == null || audioUrl.isEmpty) {
           showNotice('Không tìm thấy luồng phát cho "${track.title}".');
           return;
@@ -1008,24 +1118,37 @@ class AppState extends ChangeNotifier {
           normalizeVolume: _normalizeVolume,
           isManualSwitch: isManualSwitch,
         );
+        if (currentRequestId != _playRequestId) return;
       }
+
       if (_skipSponsorIntroEnabled) {
-        unawaited(_loadSponsorSegmentsForTrack(track));
+        unawaited(_loadSponsorSegmentsForTrack(track, currentRequestId));
       }
       _schedulePredictivePrefetch();
     } catch (_) {
-      await _handlePlaybackFailure(track, 'open_exception');
+      if (currentRequestId == _playRequestId) {
+        await _handlePlaybackFailure(track, 'open_exception');
+      }
     } finally {
-      _isLoadingStream = false;
-      notifyListeners();
+      if (currentRequestId == _playRequestId) {
+        _isLoadingStream = false;
+        notifyListeners();
+      }
     }
   }
 
-  Future<void> _loadSponsorSegmentsForTrack(Track track) async {
+  Future<void> _loadSponsorSegmentsForTrack(
+    Track track,
+    int requestId,
+  ) async {
     final videoId = YoutubeStreamService.instance.getCachedVideoIdSync(track);
     if (videoId == null || videoId.isEmpty) return;
     final segments = await SponsorBlockService.fetchSegments(videoId);
-    if (_currentTrack?.id != track.id || segments.isEmpty) return;
+    if (requestId != _playRequestId ||
+        _currentTrack?.id != track.id ||
+        segments.isEmpty) {
+      return;
+    }
     _activeSponsorSegments = segments;
 
     for (final seg in segments) {
@@ -1033,9 +1156,12 @@ class AppState extends ChangeNotifier {
           seg.start <= 2.0 &&
           seg.end > 3.0) {
         final hash = Object.hash(track.id, seg.start, seg.end);
-        if (!_skippedSegmentHashes.contains(hash) && _position.inSeconds < seg.end) {
+        if (!_skippedSegmentHashes.contains(hash) &&
+            _position.inSeconds < seg.end) {
           _skippedSegmentHashes.add(hash);
+          if (requestId != _playRequestId) return;
           await seekTo(Duration(milliseconds: (seg.end * 1000).round()));
+          if (requestId != _playRequestId) return;
           showNotice('Đã bỏ qua đoạn dạo/ngoài lề');
         }
         break;
@@ -1074,27 +1200,125 @@ class AppState extends ChangeNotifier {
     }
 
     if (_crossfadeEnabled &&
-        !_autoCrossfadeTriggered &&
         _duration.inSeconds > 15 &&
         nextTrack != null) {
       final remainingSec = (_duration - pos).inMilliseconds / 1000.0;
-      if (remainingSec <= _crossfadeDuration && remainingSec > 0.4) {
+      final prebufferThreshold = max(_crossfadeDuration + 5.0, 15.0);
+      if (!_prebufferTriggeredForCurrentTrack &&
+          remainingSec <= prebufferThreshold &&
+          remainingSec > _crossfadeDuration) {
+        _prebufferTriggeredForCurrentTrack = true;
+        unawaited(_prebufferNextTrackForCrossfade(nextTrack!));
+      }
+
+      if (!_autoCrossfadeTriggered &&
+          remainingSec <= _crossfadeDuration &&
+          remainingSec > 0.4) {
         _autoCrossfadeTriggered = true;
-        unawaited(skipNext(isManual: false));
+        unawaited(_executeTrueCrossfade(nextTrack!, isManual: false));
       }
     }
   }
 
+  Future<void> _prebufferNextTrackForCrossfade(Track next) async {
+    if (!_crossfadeEnabled || audioHandler.isStandbyReadyFor(next.id)) return;
+    final localPath = OfflineDownloadService.getLocalPathIfExists(next.id);
+    if (localPath != null) {
+      await audioHandler.preloadStandby(
+        track: next,
+        localFilePath: localPath,
+      );
+      return;
+    }
+    final url = YoutubeStreamService.instance.getCachedAudioUrlSync(next) ??
+        await YoutubeStreamService.instance.resolveAudioUrl(next);
+    if (url != null && url.isNotEmpty) {
+      await audioHandler.preloadStandby(track: next, audioUrl: url);
+    }
+  }
+
+  Future<void> _executeTrueCrossfade(
+    Track next, {
+    required bool isManual,
+  }) async {
+    final int currentRequestId = ++_playRequestId;
+    final localPath = OfflineDownloadService.getLocalPathIfExists(next.id);
+    String? audioUrl;
+    if (localPath == null) {
+      audioUrl = YoutubeStreamService.instance.getCachedAudioUrlSync(next) ??
+          await YoutubeStreamService.instance.resolveAudioUrl(next);
+      if (currentRequestId != _playRequestId) return;
+      if (audioUrl == null || audioUrl.isEmpty) {
+        await playTrack(
+          next,
+          contextQueue: _queue,
+          isManualSwitch: isManual,
+          transitionDirection: 1,
+        );
+        return;
+      }
+    }
+
+    final succeeded = await audioHandler.beginTrueCrossfade(
+      track: next,
+      audioUrl: audioUrl,
+      localFilePath: localPath,
+      crossfadeSeconds: _crossfadeDuration,
+      normalizeVolume: _normalizeVolume,
+      isManualSwitch: isManual,
+      onAudibleSwap: () {
+        if (currentRequestId != _playRequestId) return;
+        _retriedTrackIds.remove(next.id);
+        _trackTransitionDirection = 1;
+        _currentTrack = next;
+        _position = Duration.zero;
+        _duration = next.duration > 0
+            ? Duration(seconds: next.duration)
+            : Duration.zero;
+        _activeSponsorSegments = const [];
+        _skippedSegmentHashes.clear();
+        _autoCrossfadeTriggered = false;
+        _prebufferTriggeredForCurrentTrack = false;
+        _isLoadingStream = false;
+        _isBuffering = false;
+        _isPlaying = true;
+        notifyListeners();
+
+        _recordHistory(next);
+        unawaited(_loadLyricsForTrack(next));
+        unawaited(_extractMeshColors(next));
+        if (_skipSponsorIntroEnabled) {
+          unawaited(_loadSponsorSegmentsForTrack(next, currentRequestId));
+        }
+        _schedulePredictivePrefetch();
+      },
+    );
+
+    if (!succeeded && currentRequestId == _playRequestId) {
+      await playTrack(
+        next,
+        contextQueue: _queue,
+        isManualSwitch: isManual,
+        transitionDirection: 1,
+      );
+    }
+  }
+
   Future<void> _handlePlaybackFailure(Track track, String reason) async {
+    final int currentRequestId = _playRequestId;
     if (_currentTrack?.id != track.id) return;
     if (!_retriedTrackIds.contains(track.id)) {
       _retriedTrackIds.add(track.id);
       await YoutubeStreamService.instance.invalidateTrackCache(track);
+      if (currentRequestId != _playRequestId || _currentTrack?.id != track.id) {
+        return;
+      }
       await playTrack(
         track,
         contextQueue: _queue,
         forceRefreshStream: true,
         preferMuxed: true,
+        transitionDirection: _trackTransitionDirection,
       );
       return;
     }
@@ -1110,35 +1334,36 @@ class AppState extends ChangeNotifier {
 
   void _schedulePredictivePrefetch() {
     _prefetchTimer?.cancel();
-    _prefetchTimer = Timer(const Duration(milliseconds: 1500), () async {
-      if (!_isPlaying || _currentTrack == null || _queue.isEmpty) return;
-      final idx = _queue.indexWhere((t) => t.id == _currentTrack!.id);
-      if (idx < 0) return;
-      if (idx + 1 < _queue.length) {
-        final next = _queue[idx + 1];
-        final localPath = OfflineDownloadService.getLocalPathIfExists(next.id);
+    _prefetchTimer = Timer(const Duration(seconds: 1), () async {
+      if (_currentTrack == null || _queue.isEmpty) return;
+      final upcoming = _collectUpcomingTracks(count: 3);
+      if (upcoming.isEmpty) return;
+
+      final remoteUpcoming = upcoming
+          .where((t) => OfflineDownloadService.getLocalPathIfExists(t.id) == null)
+          .toList();
+      if (remoteUpcoming.isNotEmpty) {
+        await YoutubeStreamService.instance.prewarmQueue(remoteUpcoming);
+      }
+
+      final next = upcoming.first;
+      final localPath = OfflineDownloadService.getLocalPathIfExists(next.id);
+      if (_crossfadeEnabled) {
         if (localPath != null) {
-          if (_crossfadeEnabled) {
-            unawaited(
-              audioHandler.preloadStandby(
-                track: next,
-                localFilePath: localPath,
-              ),
-            );
-          }
+          unawaited(
+            audioHandler.preloadStandby(
+              track: next,
+              localFilePath: localPath,
+            ),
+          );
         } else {
-          final url = await YoutubeStreamService.instance.resolveAudioUrl(next);
-          if (url != null && _crossfadeEnabled) {
+          final url = YoutubeStreamService.instance.getCachedAudioUrlSync(next);
+          if (url != null) {
             unawaited(
               audioHandler.preloadStandby(track: next, audioUrl: url),
             );
           }
         }
-      }
-      if (idx + 2 < _queue.length) {
-        unawaited(
-          YoutubeStreamService.instance.prefetchTrackStream(_queue[idx + 2]),
-        );
       }
     });
   }
@@ -1286,32 +1511,33 @@ class AppState extends ChangeNotifier {
     if (isManual) HapticFeedback.lightImpact();
     if (_queue.isEmpty || _currentTrack == null) return;
     final idx = _queue.indexWhere((t) => t.id == _currentTrack!.id);
+    Track? target;
     if (_isShuffle && _queue.length > 1) {
       final rng = Random();
       int nextIdx = idx;
       while (nextIdx == idx) {
         nextIdx = rng.nextInt(_queue.length);
       }
-      await playTrack(
-        _queue[nextIdx],
-        contextQueue: _queue,
-        isManualSwitch: isManual,
-      );
+      target = _queue[nextIdx];
+    } else if (idx + 1 < _queue.length) {
+      target = _queue[idx + 1];
+    } else if (_repeatMode == RepeatMode.all) {
+      target = _queue.first;
+    }
+
+    if (target == null) return;
+    if (_crossfadeEnabled &&
+        _isPlaying &&
+        audioHandler.isStandbyReadyFor(target.id)) {
+      await _executeTrueCrossfade(target, isManual: isManual);
       return;
     }
-    if (idx + 1 < _queue.length) {
-      await playTrack(
-        _queue[idx + 1],
-        contextQueue: _queue,
-        isManualSwitch: isManual,
-      );
-    } else if (_repeatMode == RepeatMode.all) {
-      await playTrack(
-        _queue.first,
-        contextQueue: _queue,
-        isManualSwitch: isManual,
-      );
-    }
+    await playTrack(
+      target,
+      contextQueue: _queue,
+      isManualSwitch: isManual,
+      transitionDirection: 1,
+    );
   }
 
   Future<void> skipPrevious() async {
@@ -1327,6 +1553,7 @@ class AppState extends ChangeNotifier {
         _queue[idx - 1],
         contextQueue: _queue,
         isManualSwitch: true,
+        transitionDirection: -1,
       );
     } else {
       await seekTo(Duration.zero);
@@ -1394,6 +1621,85 @@ class AppState extends ChangeNotifier {
     _downloads = _downloads.where((d) => d.track.id != trackId).toList();
     notifyListeners();
     showNotice('Đã xóa bản tải xuống');
+  }
+
+  List<Track> getOfflineAlbumTracks(OfflineAlbumRecord album) {
+    final map = {for (final d in _downloads) d.track.id: d.track};
+    return album.trackIds
+        .map((id) => map[id])
+        .whereType<Track>()
+        .toList();
+  }
+
+  void cancelAlbumDownload(String albumId) {
+    HapticFeedback.lightImpact();
+    AlbumDownloadManager.cancelAlbumDownload(albumId);
+    _albumDownloadProgress.remove(albumId);
+    notifyListeners();
+    showNotice('Đã hủy tải album');
+  }
+
+  Future<void> downloadAlbum(AlbumSummary album) async {
+    HapticFeedback.lightImpact();
+    if (album.tracks.isEmpty) {
+      showNotice('Album chưa có danh sách bài hát.');
+      return;
+    }
+    if (AlbumDownloadManager.isDownloadingAlbum(album.id)) return;
+
+    _albumDownloadProgress[album.id] = (completed: 0, total: album.tracks.length);
+    notifyListeners();
+
+    final record = await AlbumDownloadManager.downloadAlbum(
+      album,
+      onTrackProgress: (trackId, pct) {
+        if (pct == null) {
+          _downloadProgress.remove(trackId);
+        } else {
+          _downloadProgress[trackId] = pct;
+        }
+        if (!_downloadProgressController.isClosed) {
+          _downloadProgressController.add((trackId: trackId, percent: pct));
+        }
+      },
+      onTrackDownloaded: (dl) {
+        _downloads = [
+          dl,
+          ..._downloads.where((d) => d.track.id != dl.track.id),
+        ];
+        notifyListeners();
+      },
+      onAlbumProgress: (completed, total) {
+        _albumDownloadProgress[album.id] = (completed: completed, total: total);
+        notifyListeners();
+      },
+    );
+
+    _albumDownloadProgress.remove(album.id);
+    if (record != null) {
+      _offlineAlbums = [
+        record,
+        ..._offlineAlbums.where((a) => a.albumId != record.albumId),
+      ];
+      notifyListeners();
+      if (record.trackIds.length >= album.tracks.length) {
+        showNotice('Đã tải đủ album "${album.title}" (${record.trackIds.length} bài)');
+      } else {
+        showNotice(
+          'Đã lưu ${record.trackIds.length}/${album.tracks.length} bài của "${album.title}"',
+        );
+      }
+    } else {
+      notifyListeners();
+    }
+  }
+
+  Future<void> deleteOfflineAlbum(String albumId) async {
+    HapticFeedback.lightImpact();
+    await AlbumDownloadManager.deleteOfflineAlbum(albumId);
+    _offlineAlbums = _offlineAlbums.where((a) => a.albumId != albumId).toList();
+    notifyListeners();
+    showNotice('Đã xóa album khỏi mục ngoại tuyến');
   }
 
   @override

@@ -2,10 +2,12 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/track_widgets.dart';
+import 'album_detail_screen.dart';
 import 'now_playing_screen.dart';
 
 class SearchScreen extends ConsumerStatefulWidget {
@@ -22,8 +24,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   static const List<String> _tabs = [
     'Tất cả',
     'Bài hát',
+    'Album',
     'Nghệ sĩ',
-    'Playlist',
   ];
 
   @override
@@ -149,137 +151,52 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final p = context.palette;
 
     if (state.searchQuery.trim().isEmpty) {
+      final recentTracks = state.searchedPlayedTracks;
       return ListView(
+        physics: const BouncingScrollPhysics(
+          parent: AlwaysScrollableScrollPhysics(),
+        ),
         padding: EdgeInsets.fromLTRB(hPad, 6, hPad, 150),
         children: [
-          if (state.searchHistory.isNotEmpty) ...[
-            Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
-              children: [
-                Text(
-                  'Tìm kiếm gần đây',
-                  style: TextStyle(
-                    fontSize: 16,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.2,
-                    color: p.textPrimary,
-                  ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Đã tìm & nghe gần đây',
+                style: TextStyle(
+                  fontFamily: AppleTypography.displayFont,
+                  fontSize: 18,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.35,
+                  color: p.textPrimary,
                 ),
-                TextButton(
-                  onPressed: state.clearSearchHistory,
-                  child: Text(
-                    'Xóa tất cả',
-                    style: TextStyle(fontSize: 12, color: p.textSecondary),
-                  ),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: state.searchHistory.map((q) {
-                return InteractiveHoverCard(
-                  borderRadius: 999,
-                  hoverScale: 1.03,
-                  padding: const EdgeInsets.symmetric(
-                    horizontal: 12,
-                    vertical: 7,
-                  ),
-                  onTap: () {
-                    _controller.text = q;
-                    state.performSearch(q, saveToHistory: true);
-                    setState(() {});
-                  },
-                  builder: (_, __) => Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(
-                        CupertinoIcons.clock,
-                        size: 13,
-                        color: p.textSecondary,
-                      ),
-                      const SizedBox(width: 6),
-                      Text(
-                        q,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w500,
-                          color: p.textPrimary,
-                        ),
-                      ),
-                      const SizedBox(width: 6),
-                      GestureDetector(
-                        onTap: () => state.removeSearchHistoryItem(q),
-                        child: Icon(
-                          CupertinoIcons.xmark,
-                          size: 12,
-                          color: p.textSecondary,
-                        ),
-                      ),
-                    ],
-                  ),
-                );
-              }).toList(),
-            ),
-            const SizedBox(height: 24),
-          ],
-          if (state.followedArtists.isNotEmpty) ...[
-            Text(
-              'Nghệ sĩ đang theo dõi',
-              style: TextStyle(
-                fontSize: 16,
-                fontWeight: FontWeight.w700,
-                letterSpacing: -0.2,
-                color: p.textPrimary,
               ),
-            ),
-            const SizedBox(height: 10),
-            ...state.followedArtists.map((artist) {
-              return InteractiveHoverCard(
-                margin: const EdgeInsets.only(bottom: 10),
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 14,
-                  vertical: 10,
-                ),
-                onTap: () {
-                  _controller.text = artist.name;
-                  state.performSearch(artist.name, saveToHistory: true);
-                  setState(() {});
-                },
-                builder: (_, __) => Row(
-                  children: [
-                    ArtworkImage(
-                      url: artist.avatar,
-                      size: 46,
-                      isCircle: true,
+              if (recentTracks.isNotEmpty)
+                GestureDetector(
+                  onTap: () {
+                    HapticFeedback.lightImpact();
+                    state.clearSearchedPlayedTracks();
+                  },
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 4,
+                      vertical: 4,
                     ),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        artist.name,
-                        style: TextStyle(
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w700,
-                          color: p.textPrimary,
-                        ),
+                    child: Text(
+                      'Xóa',
+                      style: TextStyle(
+                        fontFamily: AppleTypography.textFont,
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                        color: p.accent,
                       ),
                     ),
-                    InteractiveFilterChip(
-                      label: 'Đang theo dõi',
-                      selected: false,
-                      onTap: () => state.toggleFollowArtist(
-                        id: artist.id,
-                        name: artist.name,
-                        avatar: artist.avatar,
-                        subscribers: artist.subscribers,
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
-              );
-            }),
-          ] else ...[
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (recentTracks.isEmpty)
             Center(
               child: Padding(
                 padding: const EdgeInsets.only(top: 56),
@@ -292,7 +209,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      'Nhập tên bài hát hoặc nghệ sĩ để tìm kiếm tức thì',
+                      'Các bài hát bạn tìm và bấm nghe sẽ xuất hiện tại đây',
                       textAlign: TextAlign.center,
                       style: TextStyle(
                         color: p.textSecondary,
@@ -302,8 +219,102 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                   ],
                 ),
               ),
+            )
+          else
+            GlassContainer(
+              borderRadius: 20,
+              padding: const EdgeInsets.symmetric(vertical: 6, horizontal: 6),
+              child: Column(
+                children: recentTracks.map((track) {
+                  return Dismissible(
+                    key: ValueKey<String>('recent_search_${track.id}'),
+                    direction: DismissDirection.endToStart,
+                    onDismissed: (_) {
+                      HapticFeedback.lightImpact();
+                      state.removeSearchedPlayedTrack(track.id);
+                    },
+                    background: Container(
+                      alignment: Alignment.centerRight,
+                      padding: const EdgeInsets.only(right: 18),
+                      decoration: BoxDecoration(
+                        color: Colors.redAccent.withValues(alpha: 0.85),
+                        borderRadius: BorderRadius.circular(14),
+                      ),
+                      child: const Icon(
+                        CupertinoIcons.trash,
+                        color: Colors.white,
+                        size: 20,
+                      ),
+                    ),
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(14),
+                      onTap: () {
+                        HapticFeedback.lightImpact();
+                        state.playFromSearch(track);
+                        openNowPlayingSheet(context);
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 8,
+                          vertical: 8,
+                        ),
+                        child: Row(
+                          children: [
+                            ArtworkImage(
+                              url: track.artworkUrl,
+                              size: 50,
+                              borderRadius: 8,
+                              memCacheSize: 120,
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    track.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontFamily: AppleTypography.textFont,
+                                      fontSize: 14.5,
+                                      fontWeight: FontWeight.w600,
+                                      color: p.textPrimary,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    track.artist,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontFamily: AppleTypography.textFont,
+                                      fontSize: 12.5,
+                                      color: p.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            IconButton(
+                              icon: Icon(
+                                CupertinoIcons.ellipsis,
+                                size: 18,
+                                color: p.textSecondary,
+                              ),
+                              onPressed: () {
+                                HapticFeedback.selectionClick();
+                                showTrackOptionsSheet(context, state, track);
+                              },
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  );
+                }).toList(),
+              ),
             ),
-          ],
         ],
       );
     }
@@ -316,8 +327,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
     final suggestions = state.autocompleteSuggestions;
     final showSongs = _activeTab == 'Tất cả' || _activeTab == 'Bài hát';
+    final showAlbums = _activeTab == 'Tất cả' || _activeTab == 'Album';
     final showArtists = _activeTab == 'Tất cả' || _activeTab == 'Nghệ sĩ';
-    final showPlaylists = _activeTab == 'Tất cả' || _activeTab == 'Playlist';
 
     return ListView(
       physics: const BouncingScrollPhysics(
@@ -373,7 +384,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               borderRadius: 20,
               padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
               child: Column(
-                children: state.searchTracks
+                children: (_activeTab == 'Tất cả'
+                        ? state.searchTracks.take(6)
+                        : state.searchTracks)
                     .map(
                       (t) => TrackTile(
                         track: t,
@@ -387,7 +400,78 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                     .toList(),
               ),
             ),
-          const SizedBox(height: 20),
+          const SizedBox(height: 22),
+        ],
+        if (showAlbums) ...[
+          if (state.searchAlbums.isNotEmpty) ...[
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'Album',
+                  style: TextStyle(
+                    fontSize: 17,
+                    fontWeight: FontWeight.w800,
+                    letterSpacing: -0.3,
+                    color: p.textPrimary,
+                  ),
+                ),
+                if (_activeTab == 'Tất cả' && state.searchAlbums.length > 3)
+                  GestureDetector(
+                    onTap: () => setState(() => _activeTab = 'Album'),
+                    child: Text(
+                      'Xem tất cả',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        color: p.accent,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            if (_activeTab == 'Album')
+              GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                itemCount: state.searchAlbums.length,
+                gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: 2,
+                  mainAxisSpacing: 16,
+                  crossAxisSpacing: 14,
+                  childAspectRatio: 0.74,
+                ),
+                itemBuilder: (context, idx) => _AlbumSearchCard(
+                  album: state.searchAlbums[idx],
+                  fullWidth: true,
+                ),
+              )
+            else
+              SizedBox(
+                height: 208,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  physics: const BouncingScrollPhysics(),
+                  itemCount: state.searchAlbums.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 14),
+                  itemBuilder: (context, idx) => _AlbumSearchCard(
+                    album: state.searchAlbums[idx],
+                  ),
+                ),
+              ),
+            const SizedBox(height: 22),
+          ] else if (_activeTab == 'Album') ...[
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 28),
+              child: Center(
+                child: Text(
+                  'Không tìm thấy album phù hợp.',
+                  style: TextStyle(color: p.textSecondary, fontSize: 13.5),
+                ),
+              ),
+            ),
+          ],
         ],
         if (showArtists && state.searchArtists.isNotEmpty) ...[
           Text(
@@ -482,72 +566,91 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
           }),
           const SizedBox(height: 18),
         ],
-        if (showPlaylists && state.searchPlaylists.isNotEmpty) ...[
-          Text(
-            'Album & Playlist',
-            style: TextStyle(
-              fontSize: 17,
-              fontWeight: FontWeight.w800,
-              letterSpacing: -0.3,
-              color: p.textPrimary,
-            ),
-          ),
-          const SizedBox(height: 10),
-          ...state.searchPlaylists.map((pl) {
-            return InteractiveHoverCard(
-              margin: const EdgeInsets.only(bottom: 10),
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-              onTap: () {
-                if (pl.tracks.isNotEmpty) {
-                  HapticFeedback.lightImpact();
-                  state.playTrack(pl.tracks.first, contextQueue: pl.tracks);
-                }
-              },
-              builder: (_, __) => Row(
-                children: [
-                  ArtworkImage(
-                    url: pl.artworkUrl ?? '',
-                    size: 50,
-                    borderRadius: 10,
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          pl.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 14.5,
-                            fontWeight: FontWeight.w700,
-                            color: p.textPrimary,
-                          ),
-                        ),
-                        Text(
-                          '${pl.owner} • ${pl.tracks.length} bài hát',
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: p.textSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  Icon(
-                    CupertinoIcons.play_circle_fill,
-                    color: p.accent,
-                    size: 28,
-                  ),
-                ],
-              ),
-            );
-          }),
-        ],
       ],
+    );
+  }
+}
+
+class _AlbumSearchCard extends StatelessWidget {
+  final AlbumSummary album;
+  final bool fullWidth;
+
+  const _AlbumSearchCard({
+    required this.album,
+    this.fullWidth = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final subParts = <String>[
+      album.artist,
+      if (album.year != null && album.year!.isNotEmpty)
+        album.year!
+      else if (album.trackCount > 0)
+        '${album.trackCount} bài',
+    ];
+
+    return GestureDetector(
+      onTap: () {
+        HapticFeedback.lightImpact();
+        openAlbumDetailScreen(context, album: album);
+      },
+      child: SizedBox(
+        width: fullWidth ? double.infinity : 140,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            AspectRatio(
+              aspectRatio: 1,
+              child: Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: Colors.white.withValues(alpha: 0.08),
+                    width: 0.6,
+                  ),
+                ),
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(12),
+                  child: ArtworkImage(
+                    url: album.artworkUrl,
+                    size: fullWidth ? 180 : 140,
+                    borderRadius: 12,
+                    memCacheSize: 320,
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              album.title,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: AppleTypography.displayFont,
+                fontSize: 14,
+                fontWeight: FontWeight.w600,
+                height: 1.2,
+                color: p.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 3),
+            Text(
+              subParts.join(' • '),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontFamily: AppleTypography.textFont,
+                fontSize: 12,
+                color: p.isLight
+                    ? p.textSecondary
+                    : Colors.white.withValues(alpha: 0.6),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

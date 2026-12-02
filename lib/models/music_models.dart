@@ -437,3 +437,132 @@ class ArtistSearchResult {
     this.subscribers,
   });
 }
+
+class AlbumSummary {
+  final String id;
+  final String title;
+  final String artist;
+  final String artworkUrl;
+  final String? year;
+  final int trackCount;
+  final List<Track> tracks;
+
+  const AlbumSummary({
+    required this.id,
+    required this.title,
+    required this.artist,
+    this.artworkUrl = kFallbackArtwork,
+    this.year,
+    this.trackCount = 0,
+    this.tracks = const [],
+  });
+
+  AlbumSummary copyWith({
+    String? id,
+    String? title,
+    String? artist,
+    String? artworkUrl,
+    String? year,
+    int? trackCount,
+    List<Track>? tracks,
+  }) {
+    return AlbumSummary(
+      id: id ?? this.id,
+      title: title ?? this.title,
+      artist: artist ?? this.artist,
+      artworkUrl: artworkUrl ?? this.artworkUrl,
+      year: year ?? this.year,
+      trackCount: trackCount ?? this.trackCount,
+      tracks: tracks ?? this.tracks,
+    );
+  }
+
+  factory AlbumSummary.fromJson(Map<String, dynamic> json) {
+    final rawArt = (json['artworkUrl'] ?? '').toString().trim();
+    final rawTracks = json['tracks'];
+    final parsedTracks = rawTracks is List
+        ? rawTracks
+            .whereType<Map>()
+            .map((e) => Track.fromJson(Map<String, dynamic>.from(e)))
+            .where((t) => t.id.isNotEmpty)
+            .toList()
+        : <Track>[];
+    final count = json['trackCount'] is num
+        ? (json['trackCount'] as num).toInt()
+        : parsedTracks.length;
+    return AlbumSummary(
+      id: (json['id'] ?? '').toString(),
+      title: (json['title'] ?? 'Album').toString(),
+      artist: (json['artist'] ?? 'Unknown Artist').toString(),
+      artworkUrl: rawArt.isNotEmpty ? rawArt : kFallbackArtwork,
+      year: json['year']?.toString(),
+      trackCount: count,
+      tracks: parsedTracks,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final map = <String, dynamic>{
+      'id': id,
+      'title': title,
+      'artist': artist,
+      'artworkUrl': artworkUrl,
+      'trackCount': trackCount > 0 ? trackCount : tracks.length,
+      'tracks': tracks.map((t) => t.toJson()).toList(),
+    };
+    if (year != null && year!.isNotEmpty) map['year'] = year;
+    return map;
+  }
+}
+
+class OfflineAlbumRecord {
+  final String albumId;
+  final String title;
+  final String artist;
+  final String artworkUrl;
+  final String? artworkLocalPath;
+  final List<String> trackIds;
+  final int downloadedAt;
+
+  const OfflineAlbumRecord({
+    required this.albumId,
+    required this.title,
+    required this.artist,
+    this.artworkUrl = kFallbackArtwork,
+    this.artworkLocalPath,
+    this.trackIds = const [],
+    required this.downloadedAt,
+  });
+
+  factory OfflineAlbumRecord.fromJson(Map<String, dynamic> json) {
+    final rawIds = json['trackIds'];
+    final parsedIds = rawIds is List
+        ? rawIds.map((e) => e.toString()).where((id) => id.isNotEmpty).toList()
+        : <String>[];
+    final rawArt = (json['artworkUrl'] ?? '').toString().trim();
+    return OfflineAlbumRecord(
+      albumId: (json['albumId'] ?? '').toString(),
+      title: (json['title'] ?? 'Album').toString(),
+      artist: (json['artist'] ?? 'Unknown Artist').toString(),
+      artworkUrl: rawArt.isNotEmpty ? rawArt : kFallbackArtwork,
+      artworkLocalPath: json['artworkLocalPath']?.toString(),
+      trackIds: parsedIds,
+      downloadedAt: json['downloadedAt'] is num
+          ? (json['downloadedAt'] as num).toInt()
+          : DateTime.now().millisecondsSinceEpoch,
+    );
+  }
+
+  Map<String, dynamic> toJson() {
+    final map = <String, dynamic>{
+      'albumId': albumId,
+      'title': title,
+      'artist': artist,
+      'artworkUrl': artworkUrl,
+      'trackIds': trackIds,
+      'downloadedAt': downloadedAt,
+    };
+    if (artworkLocalPath != null) map['artworkLocalPath'] = artworkLocalPath;
+    return map;
+  }
+}

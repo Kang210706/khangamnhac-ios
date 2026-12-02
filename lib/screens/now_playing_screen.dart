@@ -150,9 +150,11 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
     if (track == null) return const SizedBox.shrink();
 
     final isPlaying = ref.watch(isPlayingProvider);
+    final isBuffering = ref.watch(isBufferingProvider);
     final isLoadingStream = ref.watch(
       appStateProvider.select((s) => s.isLoadingStream),
     );
+    final showSpinner = isLoadingStream || (isBuffering && !isPlaying);
     final isLiked = ref.watch(
       appStateProvider.select((s) => s.likedTrackIds.contains(track.id)),
     );
@@ -168,6 +170,10 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
     final mesh = ref.watch(
       appStateProvider.select((s) => s.meshColors),
     );
+    final transitionDirection = ref.watch(
+      appStateProvider.select((s) => s.trackTransitionDirection),
+    );
+    final isNext = transitionDirection >= 0;
 
     final dominant = mesh[0];
     final vibrant = mesh[1];
@@ -309,35 +315,89 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                         duration:
                                             const Duration(milliseconds: 350),
                                         curve: Curves.easeOutCubic,
-                                        child: AnimatedContainer(
+                                        child: AnimatedSwitcher(
                                           duration:
-                                              const Duration(milliseconds: 350),
-                                          curve: Curves.easeOutCubic,
-                                          decoration: BoxDecoration(
-                                            borderRadius: BorderRadius.circular(
-                                              isPlaying ? 14.0 : 18.0,
-                                            ),
-                                            boxShadow: [
-                                              BoxShadow(
-                                                color: Colors.black.withValues(
-                                                  alpha:
-                                                      isPlaying ? 0.45 : 0.28,
-                                                ),
-                                                blurRadius:
-                                                    isPlaying ? 32 : 18,
-                                                offset: Offset(
-                                                  0,
-                                                  isPlaying ? 16 : 8,
+                                              const Duration(milliseconds: 380),
+                                          reverseDuration:
+                                              const Duration(milliseconds: 240),
+                                          switchInCurve: Curves.easeOutQuart,
+                                          switchOutCurve: Curves.easeInCubic,
+                                          transitionBuilder:
+                                              (child, animation) {
+                                            final isIncoming = child.key ==
+                                                ValueKey<String>(track.id);
+                                            final scaleAnim = Tween<double>(
+                                              begin: isIncoming ? 0.90 : 0.92,
+                                              end: 1.0,
+                                            ).animate(animation);
+                                            final slideBegin = isIncoming
+                                                ? Offset(
+                                                    isNext ? 0.08 : -0.08,
+                                                    0.0,
+                                                  )
+                                                : Offset(
+                                                    isNext ? -0.06 : 0.06,
+                                                    0.0,
+                                                  );
+                                            final slideAnim = Tween<Offset>(
+                                              begin: slideBegin,
+                                              end: Offset.zero,
+                                            ).animate(animation);
+
+                                            return FadeTransition(
+                                              opacity: animation,
+                                              child: SlideTransition(
+                                                position: slideAnim,
+                                                child: ScaleTransition(
+                                                  scale: scaleAnim,
+                                                  child: child,
                                                 ),
                                               ),
-                                            ],
-                                          ),
-                                          child: ArtworkImage(
-                                            url: track.artworkUrl,
-                                            size: maxArtSize,
-                                            borderRadius:
-                                                isPlaying ? 14.0 : 18.0,
-                                            memCacheSize: 600,
+                                            );
+                                          },
+                                          child: AnimatedContainer(
+                                            key: ValueKey<String>(track.id),
+                                            duration: const Duration(
+                                              milliseconds: 550,
+                                            ),
+                                            curve: Curves.easeOutCubic,
+                                            decoration: BoxDecoration(
+                                              borderRadius:
+                                                  BorderRadius.circular(
+                                                isPlaying ? 16.0 : 18.0,
+                                              ),
+                                              border: Border.all(
+                                                color: Colors.white
+                                                    .withValues(alpha: 0.14),
+                                                width: 1.0,
+                                              ),
+                                              boxShadow: [
+                                                BoxShadow(
+                                                  color: vibrant.withValues(
+                                                    alpha:
+                                                        isPlaying ? 0.35 : 0.20,
+                                                  ),
+                                                  blurRadius: 28,
+                                                  offset: const Offset(0, 14),
+                                                ),
+                                                BoxShadow(
+                                                  color:
+                                                      Colors.black.withValues(
+                                                    alpha:
+                                                        isPlaying ? 0.38 : 0.24,
+                                                  ),
+                                                  blurRadius: 20,
+                                                  offset: const Offset(0, 10),
+                                                ),
+                                              ],
+                                            ),
+                                            child: ArtworkImage(
+                                              url: track.artworkUrl,
+                                              size: maxArtSize,
+                                              borderRadius:
+                                                  isPlaying ? 15.0 : 17.0,
+                                              memCacheSize: 600,
+                                            ),
                                           ),
                                         ),
                                       ),
@@ -425,7 +485,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                               onTap: () =>
                                   ref.read(appStateProvider).skipPrevious(),
                             ),
-                            isLoadingStream
+                            showSpinner
                                 ? const SizedBox(
                                     width: 64,
                                     height: 64,

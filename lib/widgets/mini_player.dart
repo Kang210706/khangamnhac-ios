@@ -48,12 +48,18 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
     if (track == null) return const SizedBox.shrink();
 
     final isPlaying = ref.watch(isPlayingProvider);
+    final isBuffering = ref.watch(isBufferingProvider);
     final isLoading = ref.watch(
       appStateProvider.select((s) => s.isLoadingStream),
     );
+    final showSpinner = isLoading || (isBuffering && !isPlaying);
     final upcoming = ref.watch(
       appStateProvider.select((s) => s.nextTrack),
     );
+    final transitionDirection = ref.watch(
+      appStateProvider.select((s) => s.trackTransitionDirection),
+    );
+    final isNext = transitionDirection >= 0;
 
     if (upcoming != null && upcoming.id != _lastPrecachedNextId) {
       _lastPrecachedNextId = upcoming.id;
@@ -124,55 +130,125 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
                         padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
                         child: Row(
                           children: [
-                            ArtworkImage(
-                              url: track.artworkUrl,
-                              size: 44,
-                              borderRadius: 8,
-                              memCacheSize: 120,
+                            RepaintBoundary(
+                              child: AnimatedSwitcher(
+                                duration: const Duration(milliseconds: 250),
+                                switchInCurve: Curves.easeOutQuart,
+                                switchOutCurve: Curves.easeInCubic,
+                                transitionBuilder: (child, animation) {
+                                  final isIncoming = child.key ==
+                                      ValueKey<String>('mini_art_${track.id}');
+                                  final slideAnim = Tween<Offset>(
+                                    begin: Offset(
+                                      isIncoming
+                                          ? (isNext ? 0.14 : -0.14)
+                                          : (isNext ? -0.10 : 0.10),
+                                      0.0,
+                                    ),
+                                    end: Offset.zero,
+                                  ).animate(animation);
+                                  final scaleAnim = Tween<double>(
+                                    begin: 0.92,
+                                    end: 1.0,
+                                  ).animate(animation);
+                                  return FadeTransition(
+                                    opacity: animation,
+                                    child: SlideTransition(
+                                      position: slideAnim,
+                                      child: ScaleTransition(
+                                        scale: scaleAnim,
+                                        child: child,
+                                      ),
+                                    ),
+                                  );
+                                },
+                                child: ArtworkImage(
+                                  key: ValueKey<String>('mini_art_${track.id}'),
+                                  url: track.artworkUrl,
+                                  size: 44,
+                                  borderRadius: 8,
+                                  memCacheSize: 120,
+                                ),
+                              ),
                             ),
                             const SizedBox(width: 11),
                             Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
+                              child: AnimatedSwitcher(
+                                duration: const Duration(milliseconds: 250),
+                                switchInCurve: Curves.easeOutQuart,
+                                switchOutCurve: Curves.easeInCubic,
+                                layoutBuilder: (currentChild, previousChildren) {
+                                  return Stack(
+                                    alignment: Alignment.centerLeft,
                                     children: [
-                                      if (isPlaying) ...[
-                                        MiniEqualizer(
-                                          color: p.accent,
-                                          height: 11,
-                                        ),
-                                        const SizedBox(width: 6),
-                                      ],
-                                      Expanded(
-                                        child: _MarqueeText(
-                                          text: track.title,
-                                          active: isPlaying,
-                                          style: TextStyle(
-                                            fontSize: 13.5,
-                                            letterSpacing: -0.2,
-                                            fontWeight: FontWeight.w700,
-                                            color: p.textPrimary,
+                                      ...previousChildren,
+                                      if (currentChild != null) currentChild,
+                                    ],
+                                  );
+                                },
+                                transitionBuilder: (child, animation) {
+                                  final isIncoming = child.key ==
+                                      ValueKey<String>('mini_meta_${track.id}');
+                                  final slideAnim = Tween<Offset>(
+                                    begin: Offset(
+                                      isIncoming
+                                          ? (isNext ? 0.06 : -0.06)
+                                          : (isNext ? -0.04 : 0.04),
+                                      0.0,
+                                    ),
+                                    end: Offset.zero,
+                                  ).animate(animation);
+                                  return FadeTransition(
+                                    opacity: animation,
+                                    child: SlideTransition(
+                                      position: slideAnim,
+                                      child: child,
+                                    ),
+                                  );
+                                },
+                                child: Column(
+                                  key: ValueKey<String>('mini_meta_${track.id}'),
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        if (isPlaying) ...[
+                                          MiniEqualizer(
+                                            color: p.accent,
+                                            height: 11,
+                                          ),
+                                          const SizedBox(width: 6),
+                                        ],
+                                        Expanded(
+                                          child: _MarqueeText(
+                                            text: track.title,
+                                            active: isPlaying,
+                                            style: TextStyle(
+                                              fontSize: 13.5,
+                                              letterSpacing: -0.2,
+                                              fontWeight: FontWeight.w700,
+                                              color: p.textPrimary,
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 1),
-                                  Text(
-                                    track.artist,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 11.5,
-                                      color: p.textSecondary,
+                                      ],
                                     ),
-                                  ),
-                                ],
+                                    const SizedBox(height: 1),
+                                    Text(
+                                      track.artist,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 11.5,
+                                        color: p.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                             const SizedBox(width: 4),
-                            isLoading
+                            showSpinner
                                 ? SizedBox(
                                     width: 34,
                                     height: 34,

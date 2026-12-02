@@ -51,21 +51,26 @@ class HiveCacheService {
   static const String _homeFeedBoxName = 'home_feed_cache';
   static const String _paletteBoxName = 'palette_cache';
   static const String _lyricsBoxName = 'lyrics_cache';
-  static const String _searchHistoryBoxName = 'search_history_cache';
+  static const String _searchedPlayedTracksBoxName =
+      'searched_played_tracks_box';
   static const String _offlineTracksBoxName = 'offline_tracks_box';
   static const String _sponsorBlockBoxName = 'sponsorblock_cache';
   static const String _searchCacheBoxName = 'search_cache';
   static const String _remoteConfigBoxName = 'remote_config_box';
+  static const String _albumDetailBoxName = 'album_detail_cache';
+  static const String _offlineAlbumsBoxName = 'offline_albums_box';
 
   static Box<dynamic>? _streamUrlBox;
   static Box<dynamic>? _homeFeedBox;
   static Box<dynamic>? _paletteBox;
   static Box<dynamic>? _lyricsBox;
-  static Box<dynamic>? _searchHistoryBox;
+  static Box<dynamic>? _searchedPlayedTracksBox;
   static Box<dynamic>? _offlineTracksBox;
   static Box<dynamic>? _sponsorBlockBox;
   static Box<dynamic>? _searchCacheBox;
   static Box<dynamic>? _remoteConfigBox;
+  static Box<dynamic>? _albumDetailBox;
+  static Box<dynamic>? _offlineAlbumsBox;
   static bool _initialized = false;
 
   static Future<Box<dynamic>> _openBoxSafe(String name) async {
@@ -82,26 +87,33 @@ class HiveCacheService {
   static Future<void> init() async {
     if (_initialized) return;
     await Hive.initFlutter();
+    try {
+      await Hive.deleteBoxFromDisk('search_history_cache');
+    } catch (_) {}
     final boxes = await Future.wait([
       _openBoxSafe(_streamUrlBoxName),
       _openBoxSafe(_homeFeedBoxName),
       _openBoxSafe(_paletteBoxName),
       _openBoxSafe(_lyricsBoxName),
-      _openBoxSafe(_searchHistoryBoxName),
+      _openBoxSafe(_searchedPlayedTracksBoxName),
       _openBoxSafe(_offlineTracksBoxName),
       _openBoxSafe(_sponsorBlockBoxName),
       _openBoxSafe(_searchCacheBoxName),
       _openBoxSafe(_remoteConfigBoxName),
+      _openBoxSafe(_albumDetailBoxName),
+      _openBoxSafe(_offlineAlbumsBoxName),
     ]);
     _streamUrlBox = boxes[0];
     _homeFeedBox = boxes[1];
     _paletteBox = boxes[2];
     _lyricsBox = boxes[3];
-    _searchHistoryBox = boxes[4];
+    _searchedPlayedTracksBox = boxes[4];
     _offlineTracksBox = boxes[5];
     _sponsorBlockBox = boxes[6];
     _searchCacheBox = boxes[7];
     _remoteConfigBox = boxes[8];
+    _albumDetailBox = boxes[9];
+    _offlineAlbumsBox = boxes[10];
     _initialized = true;
   }
 
@@ -311,20 +323,30 @@ class HiveCacheService {
     });
   }
 
-  static List<String> getSearchHistory() {
-    final box = _searchHistoryBox;
+  static List<Track> getSearchedPlayedTracksSync() {
+    final box = _searchedPlayedTracksBox;
     if (box == null) return [];
     final raw = box.get('items');
-    if (raw is List) {
-      return raw.map((e) => e.toString()).where((e) => e.isNotEmpty).toList();
+    if (raw is! String || raw.isEmpty) return [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return [];
+      return decoded
+          .whereType<Map>()
+          .map((e) => Track.fromJson(Map<String, dynamic>.from(e)))
+          .where((t) => t.id.isNotEmpty)
+          .take(20)
+          .toList();
+    } catch (_) {
+      return [];
     }
-    return [];
   }
 
-  static Future<void> saveSearchHistory(List<String> items) async {
-    final box = _searchHistoryBox;
+  static Future<void> saveSearchedPlayedTracks(List<Track> tracks) async {
+    final box = _searchedPlayedTracksBox;
     if (box == null) return;
-    await box.put('items', items.take(15).toList());
+    final payload = tracks.take(20).map((t) => t.toJson()).toList();
+    await box.put('items', jsonEncode(payload));
   }
 
   static List<DownloadRecord> getOfflineTracksSync() {
@@ -436,6 +458,59 @@ class HiveCacheService {
     final box = _remoteConfigBox;
     if (box == null) return;
     await box.put('config', jsonEncode(config));
+  }
+
+  static AlbumSummary? getAlbumDetailSync(String albumId) {
+    final box = _albumDetailBox;
+    if (box == null || albumId.isEmpty) return null;
+    final raw = box.get(albumId);
+    if (raw is! String || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return null;
+      final album = AlbumSummary.fromJson(decoded);
+      return album.tracks.isNotEmpty ? album : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> saveAlbumDetail(AlbumSummary album) async {
+    final box = _albumDetailBox;
+    if (box == null || album.id.isEmpty) return;
+    await box.put(album.id, jsonEncode(album.toJson()));
+  }
+
+  static List<OfflineAlbumRecord> getOfflineAlbumsSync() {
+    final box = _offlineAlbumsBox;
+    if (box == null) return const [];
+    final list = <OfflineAlbumRecord>[];
+    for (final raw in box.values) {
+      if (raw is! String || raw.isEmpty) continue;
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          final rec = OfflineAlbumRecord.fromJson(
+            Map<String, dynamic>.from(decoded),
+          );
+          if (rec.albumId.isNotEmpty) list.add(rec);
+        }
+      } catch (_) {}
+    }
+    list.sort((a, b) => b.downloadedAt.compareTo(a.downloadedAt));
+    return list;
+  }
+
+  static Future<void> saveOfflineAlbum(OfflineAlbumRecord record) async {
+    final box = _offlineAlbumsBox;
+    if (box == null || record.albumId.isEmpty) return;
+    await box.put(record.albumId, jsonEncode(record.toJson()));
+  }
+
+  static Future<void> deleteOfflineAlbum(String albumId) async {
+    final box = _offlineAlbumsBox;
+    if (box == null || albumId.isEmpty) return;
+    await box.delete(albumId);
   }
 
   static Future<void> pruneAllCaches({int maxEntries = 150}) async {
