@@ -273,12 +273,14 @@ class PlayHistoryRecord {
 class DownloadRecord {
   final Track track;
   final String filePath;
+  final String? artworkPath;
   final int fileSize;
   final int downloadedAt;
 
   const DownloadRecord({
     required this.track,
     required this.filePath,
+    this.artworkPath,
     required this.fileSize,
     required this.downloadedAt,
   });
@@ -287,6 +289,7 @@ class DownloadRecord {
     return DownloadRecord(
       track: Track.fromJson(Map<String, dynamic>.from(json['track'] as Map)),
       filePath: (json['filePath'] ?? '').toString(),
+      artworkPath: json['artworkPath']?.toString(),
       fileSize: json['fileSize'] is num ? (json['fileSize'] as num).toInt() : 0,
       downloadedAt: json['downloadedAt'] is num
           ? (json['downloadedAt'] as num).toInt()
@@ -298,6 +301,7 @@ class DownloadRecord {
     return {
       'track': track.toJson(),
       'filePath': filePath,
+      if (artworkPath != null) 'artworkPath': artworkPath,
       'fileSize': fileSize,
       'downloadedAt': downloadedAt,
     };
@@ -394,15 +398,18 @@ class AuthUserProfile {
 }
 
 class LyricLine {
-  final double time;
-  final double endTime;
+  final Duration timestamp;
+  final Duration endTimestamp;
   final String text;
 
   const LyricLine({
-    required this.time,
-    required this.endTime,
+    required this.timestamp,
+    required this.endTimestamp,
     required this.text,
   });
+
+  double get time => timestamp.inMilliseconds / 1000.0;
+  double get endTime => endTimestamp.inMilliseconds / 1000.0;
 }
 
 class LyricsResult {

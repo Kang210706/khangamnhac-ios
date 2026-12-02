@@ -159,6 +159,85 @@ class _MiniEqualizerState extends State<MiniEqualizer>
   }
 }
 
+class OfflineDownloadButton extends ConsumerWidget {
+  final Track track;
+  final double size;
+  final Color? inactiveColor;
+
+  const OfflineDownloadButton({
+    super.key,
+    required this.track,
+    this.size = 23,
+    this.inactiveColor,
+  });
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = context.palette;
+    final progress = ref.watch(downloadProgressProvider(track.id)).valueOrNull;
+    final isDownloaded = ref.watch(
+      appStateProvider.select((s) => s.downloadedTrackIds.contains(track.id)),
+    );
+
+    if (progress != null) {
+      return RepaintBoundary(
+        child: TactileScaleButton(
+          onTap: () => ref.read(appStateProvider).cancelDownload(track.id),
+          child: SizedBox(
+            width: size + 16,
+            height: size + 16,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                SizedBox(
+                  width: size,
+                  height: size,
+                  child: CircularProgressIndicator(
+                    value: (progress / 100.0).clamp(0.05, 1.0),
+                    strokeWidth: 2.2,
+                    color: p.accent,
+                  ),
+                ),
+                Icon(
+                  CupertinoIcons.xmark,
+                  size: size * 0.45,
+                  color: inactiveColor ?? p.textPrimary,
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
+
+    return TactileScaleButton(
+      onTap: () {
+        final ctrl = ref.read(appStateProvider);
+        if (isDownloaded) {
+          ctrl.deleteDownload(track.id);
+        } else {
+          ctrl.downloadTrack(track);
+        }
+      },
+      child: SizedBox(
+        width: size + 16,
+        height: size + 16,
+        child: Center(
+          child: Icon(
+            isDownloaded
+                ? CupertinoIcons.checkmark_circle_fill
+                : CupertinoIcons.arrow_down_circle,
+            size: size,
+            color: isDownloaded
+                ? p.accent
+                : (inactiveColor ?? p.textSecondary),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 class TrackTile extends ConsumerStatefulWidget {
   final Track track;
   final List<Track>? contextQueue;

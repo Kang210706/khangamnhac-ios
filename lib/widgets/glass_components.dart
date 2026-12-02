@@ -292,6 +292,7 @@ class GlowPlayCircle extends StatefulWidget {
 
 class _GlowPlayCircleState extends State<GlowPlayCircle> {
   bool _hovered = false;
+  bool _pressed = false;
 
   @override
   Widget build(BuildContext context) {
@@ -302,10 +303,13 @@ class _GlowPlayCircleState extends State<GlowPlayCircle> {
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         onTap: widget.onTap,
+        onTapDown: (_) => setState(() => _pressed = true),
+        onTapUp: (_) => setState(() => _pressed = false),
+        onTapCancel: () => setState(() => _pressed = false),
         child: AnimatedScale(
-          scale: _hovered ? 1.08 : 1.0,
-          duration: kMicroDuration,
-          curve: kMicroCurve,
+          scale: _pressed ? 0.95 : (_hovered ? 1.06 : 1.0),
+          duration: Duration(milliseconds: _pressed ? 90 : 140),
+          curve: _pressed ? Curves.easeOut : Curves.easeOutCubic,
           child: Container(
             width: widget.size,
             height: widget.size,
@@ -318,6 +322,134 @@ class _GlowPlayCircleState extends State<GlowPlayCircle> {
               size: widget.size * 0.56,
               color: p.accentContrast,
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class TactileScaleButton extends StatefulWidget {
+  final Widget child;
+  final VoidCallback? onTap;
+  final VoidCallback? onLongPress;
+  final double pressedScale;
+
+  const TactileScaleButton({
+    super.key,
+    required this.child,
+    this.onTap,
+    this.onLongPress,
+    this.pressedScale = 0.95,
+  });
+
+  @override
+  State<TactileScaleButton> createState() => _TactileScaleButtonState();
+}
+
+class _TactileScaleButtonState extends State<TactileScaleButton> {
+  bool _pressed = false;
+
+  @override
+  Widget build(BuildContext context) {
+    return MouseRegion(
+      cursor: widget.onTap != null
+          ? SystemMouseCursors.click
+          : SystemMouseCursors.basic,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: widget.onTap,
+        onLongPress: widget.onLongPress,
+        onTapDown: (_) => setState(() => _pressed = true),
+        onTapUp: (_) => setState(() => _pressed = false),
+        onTapCancel: () => setState(() => _pressed = false),
+        child: AnimatedScale(
+          scale: _pressed ? widget.pressedScale : 1.0,
+          duration: Duration(milliseconds: _pressed ? 90 : 140),
+          curve: _pressed ? Curves.easeOut : Curves.easeOutCubic,
+          child: widget.child,
+        ),
+      ),
+    );
+  }
+}
+
+class ShimmerGradientTitle extends StatefulWidget {
+  final String text;
+  final double fontSize;
+
+  const ShimmerGradientTitle({
+    super.key,
+    required this.text,
+    this.fontSize = 29,
+  });
+
+  @override
+  State<ShimmerGradientTitle> createState() => _ShimmerGradientTitleState();
+}
+
+class _ShimmerGradientTitleState extends State<ShimmerGradientTitle>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 4),
+    )..repeat(reverse: true);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isLight = context.palette.isLight;
+    final colors = isLight
+        ? const [
+            Color(0xFF0F172A),
+            Color(0xFF0284C7),
+            Color(0xFF38BDF8),
+            Color(0xFF1E293B),
+          ]
+        : const [
+            Color(0xFFF4F4F5),
+            Color(0xFF94A3B8),
+            Color(0xFF38BDF8),
+            Color(0xFFF4F4F5),
+          ];
+
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (_, child) {
+          final shift = (_controller.value * 2.0) - 1.0;
+          return ShaderMask(
+            blendMode: BlendMode.srcIn,
+            shaderCallback: (bounds) => LinearGradient(
+              begin: Alignment(-1.2 + shift, -0.3),
+              end: Alignment(1.2 + shift, 0.3),
+              colors: colors,
+            ).createShader(bounds),
+            child: child,
+          );
+        },
+        child: Text(
+          widget.text,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontFamily: AppleTypography.displayFont,
+            fontSize: widget.fontSize,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.6,
+            height: 1.1,
+            color: Colors.white,
           ),
         ),
       ),

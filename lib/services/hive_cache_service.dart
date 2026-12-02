@@ -51,12 +51,14 @@ class HiveCacheService {
   static const String _paletteBoxName = 'palette_cache';
   static const String _lyricsBoxName = 'lyrics_cache';
   static const String _searchHistoryBoxName = 'search_history_cache';
+  static const String _offlineTracksBoxName = 'offline_tracks_box';
 
   static Box<dynamic>? _streamUrlBox;
   static Box<dynamic>? _homeFeedBox;
   static Box<dynamic>? _paletteBox;
   static Box<dynamic>? _lyricsBox;
   static Box<dynamic>? _searchHistoryBox;
+  static Box<dynamic>? _offlineTracksBox;
   static bool _initialized = false;
 
   static Future<void> init() async {
@@ -68,14 +70,28 @@ class HiveCacheService {
       Hive.openBox<dynamic>(_paletteBoxName),
       Hive.openBox<dynamic>(_lyricsBoxName),
       Hive.openBox<dynamic>(_searchHistoryBoxName),
+      Hive.openBox<dynamic>(_offlineTracksBoxName),
     ]);
     _streamUrlBox = boxes[0];
     _homeFeedBox = boxes[1];
     _paletteBox = boxes[2];
     _lyricsBox = boxes[3];
     _searchHistoryBox = boxes[4];
+    _offlineTracksBox = boxes[5];
     _initialized = true;
-    await pruneStreamUrlCache();
+  }
+
+  static String? getMappedVideoId(String trackId) {
+    final box = _streamUrlBox;
+    if (box == null || trackId.isEmpty) return null;
+    final raw = box.get('vid:$trackId');
+    return raw is String && raw.isNotEmpty ? raw : null;
+  }
+
+  static Future<void> saveMappedVideoId(String trackId, String videoId) async {
+    final box = _streamUrlBox;
+    if (box == null || trackId.isEmpty || videoId.isEmpty) return;
+    await box.put('vid:$trackId', videoId);
   }
 
   static Future<void> pruneStreamUrlCache({int maxEntries = 100}) async {
@@ -85,6 +101,7 @@ class HiveCacheService {
     final validEntries = <({dynamic key, int cachedAt})>[];
 
     for (final key in box.keys) {
+      if (key is String && key.startsWith('vid:')) continue;
       final raw = box.get(key);
       if (raw is! Map) {
         expiredKeys.add(key);
@@ -226,11 +243,21 @@ class HiveCacheService {
           ? syncedRaw
               .whereType<Map>()
               .map(
-                (m) => LyricLine(
-                  time: (m['time'] as num).toDouble(),
-                  endTime: (m['endTime'] as num).toDouble(),
-                  text: (m['text'] ?? '').toString(),
-                ),
+                (m) {
+                  final ms = m['timestampMs'] is num
+                      ? (m['timestampMs'] as num).toInt()
+                      : (((m['time'] as num?)?.toDouble() ?? 0.0) * 1000)
+                          .round();
+                  final endMs = m['endTimestampMs'] is num
+                      ? (m['endTimestampMs'] as num).toInt()
+                      : (((m['endTime'] as num?)?.toDouble() ?? 0.0) * 1000)
+                          .round();
+                  return LyricLine(
+                    timestamp: Duration(milliseconds: ms),
+                    endTimestamp: Duration(milliseconds: endMs),
+                    text: (m['text'] ?? '').toString(),
+                  );
+                },
               )
               .toList()
           : <LyricLine>[];
@@ -247,7 +274,13 @@ class HiveCacheService {
     if (box == null || key.isEmpty || result.isEmpty) return;
     await box.put(key, {
       'synced': result.synced
-          .map((l) => {'time': l.time, 'endTime': l.endTime, 'text': l.text})
+          .map(
+            (l) => {
+              'timestampMs': l.timestamp.inMilliseconds,
+              'endTimestampMs': l.endTimestamp.inMilliseconds,
+              'text': l.text,
+            },
+          )
           .toList(),
       'plain': result.plain,
       'cachedAt': DateTime.now().millisecondsSinceEpoch,
@@ -268,5 +301,33 @@ class HiveCacheService {
     final box = _searchHistoryBox;
     if (box == null) return;
     await box.put('items', items.take(15).toList());
+  }
+
+  static List<DownloadRecord> getOfflineTracksSync() {
+    final box = _offlineTracksBox;
+    if (box == null) return [];
+    final list = <DownloadRecord>[];
+    for (final raw in box.values) {
+      if (raw is String && raw.isNotEmpty) {
+        try {
+          final decoded = jsonDecode(raw);
+          if (decoded is Map) {
+            list.add(DownloadRecord.fromJson(Map<String, dynamic>.from(decoded)));
+          }
+        } catch (_) {}
+      }
+    }
+    list.sort((a, b) => b.downloadedAt.compareTo(a.downloadedAt));
+    return list;
+  }
+
+  static Future<void> saveOfflineTrack(DownloadRecord record) async {
+    final box = _offlineTracksBox;
+    if (box == null) return;
+    await box.put(record.track.id, jsonEncode(record.toJson()));
+  }
+
+  static Future<void> deleteOfflineTrack(String trackId) async {
+    await _offlineTracksBox?.delete(trackId);
   }
 }

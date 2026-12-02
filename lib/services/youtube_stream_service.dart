@@ -35,25 +35,40 @@ class YoutubeStreamService {
   final http.Client _httpClient;
   late final YoutubeExplode _yt;
   final Map<String, String> _videoIdCache = {};
-  final Set<String> _inflightPrefetch = {};
+  final Map<String, Future<String?>> _inflightResolves = {};
   bool _disposed = false;
 
   static final RegExp _ytIdRegex = RegExp(r'^[a-zA-Z0-9_-]{11}$');
 
   YoutubeExplode get client => _yt;
 
+  String? getCachedVideoIdSync(Track track) {
+    if (_ytIdRegex.hasMatch(track.id)) return track.id;
+    final mem = _videoIdCache[track.id];
+    if (mem != null) return mem;
+    final persisted = HiveCacheService.getMappedVideoId(track.id);
+    if (persisted != null) {
+      _videoIdCache[track.id] = persisted;
+      return persisted;
+    }
+    return null;
+  }
+
+  String? getCachedAudioUrlSync(Track track) {
+    final vid = getCachedVideoIdSync(track);
+    if (vid == null) return null;
+    return HiveCacheService.getValidStreamUrl(vid)?.url;
+  }
+
   Future<String?> resolveVideoId(Track track) async {
-    if (_ytIdRegex.hasMatch(track.id)) {
-      return track.id;
-    }
-    if (_videoIdCache.containsKey(track.id)) {
-      return _videoIdCache[track.id];
-    }
+    final existing = getCachedVideoIdSync(track);
+    if (existing != null) return existing;
+
     try {
       final query = '${track.title} ${track.artist} official audio';
       final results = await _yt.search
           .search(query)
-          .timeout(const Duration(seconds: 9));
+          .timeout(const Duration(seconds: 7));
       if (results.isEmpty) return null;
       Video? best;
       for (final v in results.take(5)) {
@@ -66,6 +81,7 @@ class YoutubeStreamService {
       best ??= results.first;
       final vid = best.id.value;
       _videoIdCache[track.id] = vid;
+      unawaited(HiveCacheService.saveMappedVideoId(track.id, vid));
       return vid;
     } catch (_) {
       return null;
@@ -84,10 +100,8 @@ class YoutubeStreamService {
     StreamManifest manifest, {
     bool preferMuxed = false,
   }) {
-    if (preferMuxed) {
-      if (manifest.muxed.isNotEmpty) {
-        return manifest.muxed.withHighestBitrate();
-      }
+    if (preferMuxed && manifest.muxed.isNotEmpty) {
+      return manifest.muxed.withHighestBitrate();
     }
 
     final audioOnly = manifest.audioOnly;
@@ -108,23 +122,39 @@ class YoutubeStreamService {
     return null;
   }
 
-  Future<StreamInfo?> _fetchStreamInfoWithFallback(
+  Future<StreamInfo?> _fetchStreamInfoSingleShot(
     String videoId, {
     bool preferMuxed = false,
   }) async {
-    final primaryClients = <YoutubeApiClient>[
-      YoutubeApiClient.ios,
-      YoutubeApiClient.androidVr,
-    ];
-    final fallbackClients = <YoutubeApiClient>[
-      YoutubeApiClient.tvSimplyEmbedded,
-      YoutubeApiClient.mweb,
-      YoutubeApiClient.tv,
-    ];
+    try {
+      final manifest = await _yt.videos.streamsClient
+          .getManifest(
+            videoId,
+            ytClients: [
+              YoutubeApiClient.ios,
+              YoutubeApiClient.androidVr,
+            ],
+            requireWatchPage: false,
+          )
+          .timeout(const Duration(seconds: 8));
+      final picked = _pickStreamFromManifest(
+        manifest,
+        preferMuxed: preferMuxed,
+      );
+      if (picked != null) return picked;
+    } catch (_) {}
 
     try {
       final manifest = await _yt.videos.streamsClient
-          .getManifest(videoId, ytClients: primaryClients)
+          .getManifest(
+            videoId,
+            ytClients: [
+              YoutubeApiClient.tvSimplyEmbedded,
+              YoutubeApiClient.mweb,
+              YoutubeApiClient.tv,
+            ],
+            requireWatchPage: true,
+          )
           .timeout(const Duration(seconds: 10));
       final picked = _pickStreamFromManifest(
         manifest,
@@ -135,19 +165,8 @@ class YoutubeStreamService {
 
     try {
       final manifest = await _yt.videos.streamsClient
-          .getManifest(videoId, ytClients: fallbackClients)
-          .timeout(const Duration(seconds: 12));
-      final picked = _pickStreamFromManifest(
-        manifest,
-        preferMuxed: preferMuxed,
-      );
-      if (picked != null) return picked;
-    } catch (_) {}
-
-    try {
-      final manifest = await _yt.videos.streamsClient
           .getManifest(videoId)
-          .timeout(const Duration(seconds: 12));
+          .timeout(const Duration(seconds: 10));
       return _pickStreamFromManifest(manifest, preferMuxed: preferMuxed);
     } catch (_) {
       return null;
@@ -159,19 +178,48 @@ class YoutubeStreamService {
     bool forceRefresh = false,
     bool preferMuxed = false,
   }) async {
+    if (!forceRefresh && !preferMuxed) {
+      final instant = getCachedAudioUrlSync(track);
+      if (instant != null) return instant;
+
+      final inflight = _inflightResolves[track.id];
+      if (inflight != null) return inflight;
+    }
+
+    final future = _resolveAudioUrlInternal(
+      track,
+      forceRefresh: forceRefresh,
+      preferMuxed: preferMuxed,
+    );
+    if (!forceRefresh && !preferMuxed) {
+      _inflightResolves[track.id] = future;
+    }
+
+    try {
+      return await future;
+    } finally {
+      if (_inflightResolves[track.id] == future) {
+        _inflightResolves.remove(track.id);
+      }
+    }
+  }
+
+  Future<String?> _resolveAudioUrlInternal(
+    Track track, {
+    required bool forceRefresh,
+    required bool preferMuxed,
+  }) async {
     final videoId = await resolveVideoId(track);
     if (videoId == null) return null;
 
     if (!forceRefresh && !preferMuxed) {
       final cached = HiveCacheService.getValidStreamUrl(videoId);
-      if (cached != null) {
-        return cached.url;
-      }
+      if (cached != null) return cached.url;
     } else {
       await HiveCacheService.invalidateStreamUrl(videoId);
     }
 
-    final best = await _fetchStreamInfoWithFallback(
+    final best = await _fetchStreamInfoSingleShot(
       videoId,
       preferMuxed: preferMuxed,
     );
@@ -179,12 +227,14 @@ class YoutubeStreamService {
 
     final url = best.url.toString();
     final expire = _extractExpireEpoch(url);
-    await HiveCacheService.saveStreamUrl(
-      videoId: videoId,
-      url: url,
-      expireEpochSeconds: expire,
-      bitrate: best.bitrate.bitsPerSecond,
-      container: best.container.name.toLowerCase(),
+    unawaited(
+      HiveCacheService.saveStreamUrl(
+        videoId: videoId,
+        url: url,
+        expireEpochSeconds: expire,
+        bitrate: best.bitrate.bitsPerSecond,
+        container: best.container.name.toLowerCase(),
+      ),
     );
     return url;
   }
@@ -192,7 +242,7 @@ class YoutubeStreamService {
   Future<StreamInfo?> resolveAudioStreamInfo(Track track) async {
     final videoId = await resolveVideoId(track);
     if (videoId == null) return null;
-    return _fetchStreamInfoWithFallback(videoId);
+    return _fetchStreamInfoSingleShot(videoId);
   }
 
   Stream<List<int>> openAudioByteStream(StreamInfo info) {
@@ -200,20 +250,22 @@ class YoutubeStreamService {
   }
 
   Future<void> prefetchTrackStream(Track track) async {
-    if (_disposed || _inflightPrefetch.contains(track.id)) return;
-    _inflightPrefetch.add(track.id);
+    if (_disposed) return;
+    if (getCachedAudioUrlSync(track) != null) return;
     try {
       await resolveAudioUrl(track);
-    } catch (_) {
-    } finally {
-      _inflightPrefetch.remove(track.id);
-    }
+    } catch (_) {}
+  }
+
+  Future<void> preloadBatchStreams(List<Track> tracks) async {
+    if (_disposed || tracks.isEmpty) return;
+    await Future.wait(
+      tracks.take(3).map((t) => prefetchTrackStream(t)),
+    );
   }
 
   Future<void> invalidateTrackCache(Track track) async {
-    final videoId = _ytIdRegex.hasMatch(track.id)
-        ? track.id
-        : _videoIdCache[track.id];
+    final videoId = getCachedVideoIdSync(track);
     if (videoId != null) {
       await HiveCacheService.invalidateStreamUrl(videoId);
     }
@@ -227,10 +279,10 @@ class YoutubeStreamService {
     if (videoId == null) return const [];
     try {
       final video =
-          await _yt.videos.get(videoId).timeout(const Duration(seconds: 8));
+          await _yt.videos.get(videoId).timeout(const Duration(seconds: 7));
       final related = await _yt.videos
           .getRelatedVideos(video)
-          .timeout(const Duration(seconds: 9));
+          .timeout(const Duration(seconds: 8));
       if (related == null) return const [];
       return related
           .where((v) {

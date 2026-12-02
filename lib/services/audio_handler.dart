@@ -9,7 +9,7 @@ import 'youtube_stream_service.dart';
 class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   final Player _player = Player(
     configuration: const PlayerConfiguration(
-      bufferSize: 32 * 1024 * 1024,
+      bufferSize: 1500000,
     ),
   );
 
@@ -22,6 +22,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   Timer? _stallWatchdog;
   Track? _activeTrack;
   bool _wasPlayingBeforeInterruption = false;
+  bool _sessionConfigured = false;
   bool _isBuffering = false;
   bool _isPlaying = false;
   Duration _position = Duration.zero;
@@ -40,9 +41,26 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   Stream<Duration> get durationStream => _player.stream.duration;
   Stream<bool> get bufferingStream => _player.stream.buffering;
 
+  Future<void> _configureMpvForInstantStart() async {
+    final platform = _player.platform;
+    if (platform is NativePlayer) {
+      try {
+        await Future.wait([
+          platform.setProperty('demuxer-max-bytes', '1500000'),
+          platform.setProperty('demuxer-readahead-secs', '5'),
+          platform.setProperty('cache', 'yes'),
+          platform.setProperty('cache-pause-initial', 'no'),
+          platform.setProperty('network-timeout', '10'),
+        ]);
+      } catch (_) {}
+    }
+  }
+
   Future<void> _init() async {
+    unawaited(_configureMpvForInstantStart());
     final session = await AudioSession.instance;
     await session.configure(const AudioSessionConfiguration.music());
+    _sessionConfigured = true;
 
     _subs.add(
       session.interruptionEventStream.listen((event) {
@@ -163,8 +181,11 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     _cancelStallWatchdog();
 
     final session = await AudioSession.instance;
-    await session.configure(const AudioSessionConfiguration.music());
-    await session.setActive(true);
+    if (!_sessionConfigured) {
+      await session.configure(const AudioSessionConfiguration.music());
+      _sessionConfigured = true;
+    }
+    unawaited(session.setActive(true));
 
     final targetVolume = normalizeVolume ? 85.0 : 100.0;
 

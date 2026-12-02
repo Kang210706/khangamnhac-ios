@@ -259,7 +259,7 @@ class MusicApiService {
         titleLower.contains('lyrics')) {
       score += 20;
     }
-    if (t.id.startsWith('itunes-')) score += 15;
+    if (!t.id.startsWith('itunes-')) score += 18;
     if (t.duration >= 90 && t.duration <= 480) score += 10;
     return score;
   }
@@ -279,7 +279,7 @@ class MusicApiService {
 
     final deduped = <Track>[];
     final seenKeys = <String>{};
-    for (final t in [...itunesTracks, ...ytTracks]) {
+    for (final t in [...ytTracks, ...itunesTracks]) {
       final key = '${t.title.toLowerCase()}|${t.artist.toLowerCase()}';
       if (seenKeys.contains(key)) continue;
       seenKeys.add(key);

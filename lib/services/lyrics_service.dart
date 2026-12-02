@@ -32,41 +32,82 @@ class LyricsService {
   }
 
   static List<LyricLine> parseLrc(String lrcText) {
-    final lines = <LyricLine>[];
+    final parsed = <({Duration timestamp, String text})>[];
     final timeRegex = RegExp(r'\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]');
 
     for (final rawLine in lrcText.split('\n')) {
       final matches = timeRegex.allMatches(rawLine).toList();
       if (matches.isEmpty) continue;
-      final text = rawLine.replaceAll(timeRegex, '').trim();
-      if (text.isEmpty) continue;
+      final cleaned = rawLine.replaceAll(timeRegex, '').trim();
+      final displayText = cleaned.isEmpty ? '•••' : cleaned;
 
       for (final match in matches) {
         final mins = int.tryParse(match.group(1) ?? '0') ?? 0;
         final secs = int.tryParse(match.group(2) ?? '0') ?? 0;
-        final fracRaw = match.group(3) ?? '0';
-        final frac = fracRaw.length == 3
-            ? (int.tryParse(fracRaw) ?? 0) / 1000.0
-            : (int.tryParse(fracRaw) ?? 0) / 100.0;
-        final time = mins * 60.0 + secs + frac;
-        lines.add(LyricLine(time: time, endTime: time + 4.0, text: text));
+        final msStr = match.group(3);
+        int millis = 0;
+        if (msStr != null && msStr.isNotEmpty) {
+          final parsedMs = int.tryParse(msStr) ?? 0;
+          if (msStr.length == 1) {
+            millis = parsedMs * 100;
+          } else if (msStr.length == 2) {
+            millis = parsedMs * 10;
+          } else {
+            millis = parsedMs;
+          }
+        }
+        final ts = Duration(
+          minutes: mins,
+          seconds: secs,
+          milliseconds: millis,
+        );
+        parsed.add((timestamp: ts, text: displayText));
       }
     }
 
-    lines.sort((a, b) => a.time.compareTo(b.time));
+    parsed.sort((a, b) => a.timestamp.compareTo(b.timestamp));
+
+    final filtered = <({Duration timestamp, String text})>[];
+    for (final item in parsed) {
+      if (item.text == '•••' &&
+          filtered.isNotEmpty &&
+          filtered.last.text == '•••') {
+        continue;
+      }
+      filtered.add(item);
+    }
+
     final resolved = <LyricLine>[];
-    for (int i = 0; i < lines.length; i++) {
-      final nextTime =
-          i + 1 < lines.length ? lines[i + 1].time : lines[i].time + 5.0;
+    for (int i = 0; i < filtered.length; i++) {
+      final current = filtered[i];
+      final nextTs = i + 1 < filtered.length
+          ? filtered[i + 1].timestamp
+          : current.timestamp + const Duration(seconds: 5);
       resolved.add(
         LyricLine(
-          time: lines[i].time,
-          endTime: nextTime > lines[i].time ? nextTime : lines[i].time + 4.0,
-          text: lines[i].text,
+          timestamp: current.timestamp,
+          endTimestamp: nextTs > current.timestamp
+              ? nextTs
+              : current.timestamp + const Duration(seconds: 4),
+          text: current.text,
         ),
       );
     }
     return resolved;
+  }
+
+  static int findActiveLineIndex(
+    List<LyricLine> lines,
+    Duration currentPosition,
+  ) {
+    if (lines.isEmpty) return -1;
+    final adjusted = currentPosition + const Duration(milliseconds: 80);
+    for (int i = lines.length - 1; i >= 0; i--) {
+      if (adjusted >= lines[i].timestamp) {
+        return i;
+      }
+    }
+    return -1;
   }
 
   static Future<LyricsResult> fetchLyrics(Track track) async {

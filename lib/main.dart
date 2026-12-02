@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -23,12 +24,7 @@ Future<void> main() async {
   PaintingBinding.instance.imageCache.maximumSizeBytes = 40 << 20;
   MediaKit.ensureInitialized();
 
-  await Future.wait([
-    HiveCacheService.init(),
-    dotenv.load(fileName: '.env').catchError((_) {}),
-  ]);
-
-  await SupabaseSyncService.initialize();
+  await HiveCacheService.init();
 
   final audioHandler = await AudioService.init(
     builder: () => KhangAudioHandler(),
@@ -40,7 +36,6 @@ Future<void> main() async {
   );
 
   final appState = AppState(audioHandler: audioHandler);
-  await appState.init();
 
   runApp(
     ProviderScope(
@@ -50,6 +45,18 @@ Future<void> main() async {
       child: const KhangMusicApp(),
     ),
   );
+
+  unawaited(_bootstrapBackgroundServices(appState));
+}
+
+Future<void> _bootstrapBackgroundServices(AppState appState) async {
+  await Future.wait([
+    appState.initLocalLibrary(),
+    dotenv.load(fileName: '.env').catchError((_) {}),
+    HiveCacheService.pruneStreamUrlCache(),
+  ]);
+  await SupabaseSyncService.initialize();
+  appState.initCloudAuth();
 }
 
 class KhangMusicApp extends ConsumerWidget {

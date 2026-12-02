@@ -7,6 +7,7 @@ import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/track_widgets.dart';
+import 'now_playing_screen.dart';
 
 class LibraryScreen extends ConsumerStatefulWidget {
   final ValueNotifier<int>? segmentNotifier;
@@ -207,6 +208,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     );
 
     return ListView(
+      physics: const BouncingScrollPhysics(
+        parent: AlwaysScrollableScrollPhysics(),
+      ),
       padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 150),
       children: [
         if (isWide)
@@ -500,6 +504,9 @@ class _TrackCollectionPage extends ConsumerWidget {
                   ),
                 )
               : ListView.builder(
+                  physics: const BouncingScrollPhysics(
+                    parent: AlwaysScrollableScrollPhysics(),
+                  ),
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
                   itemCount: tracks.length,
                   itemBuilder: (_, idx) {
@@ -507,6 +514,10 @@ class _TrackCollectionPage extends ConsumerWidget {
                     return TrackTile(
                       track: t,
                       contextQueue: tracks,
+                      onTapOverride: () {
+                        state.playTrack(t, contextQueue: tracks);
+                        openNowPlayingSheet(context);
+                      },
                       trailing: playlistId != null
                           ? IconButton(
                               icon: Icon(
@@ -572,6 +583,9 @@ class _DownloadsPage extends ConsumerWidget {
                   ),
                 )
               : ListView.builder(
+                  physics: const BouncingScrollPhysics(
+                    parent: AlwaysScrollableScrollPhysics(),
+                  ),
                   padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
                   itemCount: state.downloads.length,
                   itemBuilder: (_, idx) {
@@ -581,6 +595,10 @@ class _DownloadsPage extends ConsumerWidget {
                     return TrackTile(
                       track: rec.track,
                       contextQueue: tracks,
+                      onTapOverride: () {
+                        state.playTrack(rec.track, contextQueue: tracks);
+                        openNowPlayingSheet(context);
+                      },
                       trailing: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [

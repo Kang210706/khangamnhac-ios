@@ -87,12 +87,33 @@ void main() {
     expect(merged.settings.followedArtists.first.name, 'Artist Two');
   });
 
-  test('LyricsService parses LRC timestamps accurately', () {
-    const lrc = '[00:12.50]First line\n[00:16.00]Second line';
+  test('LyricsService parses LRC timestamps accurately and sorts multi-tags', () {
+    const lrc =
+        '[00:12.45]First line\n[01:10.500][00:15.20]Chorus line\n[00:18.00]';
     final lines = LyricsService.parseLrc(lrc);
-    expect(lines.length, 2);
-    expect(lines[0].time, closeTo(12.5, 0.01));
+    expect(lines.length, 4);
+    expect(lines[0].timestamp, const Duration(seconds: 12, milliseconds: 450));
     expect(lines[0].text, 'First line');
-    expect(lines[1].time, closeTo(16.0, 0.01));
+    expect(lines[1].timestamp, const Duration(seconds: 15, milliseconds: 200));
+    expect(lines[1].text, 'Chorus line');
+    expect(lines[2].timestamp, const Duration(seconds: 18));
+    expect(lines[2].text, '•••');
+    expect(
+      lines[3].timestamp,
+      const Duration(minutes: 1, seconds: 10, milliseconds: 500),
+    );
+    expect(lines[3].text, 'Chorus line');
+
+    expect(
+      LyricsService.findActiveLineIndex(lines, lines[1].timestamp),
+      1,
+    );
+    expect(
+      LyricsService.findActiveLineIndex(
+        lines,
+        lines[1].timestamp - const Duration(milliseconds: 50),
+      ),
+      1,
+    );
   });
 }

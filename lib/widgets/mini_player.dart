@@ -20,7 +20,26 @@ class MiniPlayer extends ConsumerStatefulWidget {
 class _MiniPlayerState extends ConsumerState<MiniPlayer> {
   bool _hovered = false;
   bool _pressed = false;
+  double _dragDx = 0.0;
   String? _lastPrecachedNextId;
+
+  void _onHorizontalDragUpdate(DragUpdateDetails details) {
+    setState(() {
+      _dragDx = (_dragDx + (details.primaryDelta ?? 0)).clamp(-42.0, 42.0);
+    });
+  }
+
+  void _onHorizontalDragEnd(DragEndDetails details) {
+    final velocity = details.primaryVelocity ?? 0;
+    if (velocity < -260 || _dragDx < -32) {
+      HapticFeedback.lightImpact();
+      ref.read(appStateProvider).skipNext();
+    } else if (velocity > 260 || _dragDx > 32) {
+      HapticFeedback.lightImpact();
+      ref.read(appStateProvider).skipPrevious();
+    }
+    setState(() => _dragDx = 0.0);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -69,14 +88,21 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
               HapticFeedback.lightImpact();
               openNowPlayingSheet(context);
             },
+            onHorizontalDragUpdate: _onHorizontalDragUpdate,
+            onHorizontalDragEnd: _onHorizontalDragEnd,
+            onHorizontalDragCancel: () => setState(() => _dragDx = 0.0),
             onTapDown: (_) => setState(() => _pressed = true),
             onTapUp: (_) => setState(() => _pressed = false),
             onTapCancel: () => setState(() => _pressed = false),
-            child: AnimatedScale(
-              scale: _pressed ? 0.985 : (_hovered ? 1.008 : 1.0),
-              duration: kMicroDuration,
-              curve: kMicroCurve,
-              child: ClipRRect(
+            child: AnimatedContainer(
+              duration: Duration(milliseconds: _dragDx == 0 ? 180 : 0),
+              curve: Curves.easeOutCubic,
+              transform: Matrix4.translationValues(_dragDx * 0.45, 0, 0),
+              child: AnimatedScale(
+                scale: _pressed ? 0.95 : (_hovered ? 1.008 : 1.0),
+                duration: Duration(milliseconds: _pressed ? 90 : 140),
+                curve: _pressed ? Curves.easeOut : Curves.easeOutCubic,
+                child: ClipRRect(
                 borderRadius: BorderRadius.circular(14),
                 child: Container(
                   decoration: BoxDecoration(
@@ -190,6 +216,7 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
           ),
         ),
       ),
+    ),
     );
   }
 }

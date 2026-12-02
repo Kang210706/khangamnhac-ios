@@ -7,6 +7,7 @@ import '../services/music_api_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/track_widgets.dart';
+import 'now_playing_screen.dart';
 
 class SearchScreen extends ConsumerStatefulWidget {
   const SearchScreen({super.key});
@@ -320,6 +321,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final showPlaylists = _activeTab == 'Tất cả' || _activeTab == 'Playlist';
 
     return ListView(
+      physics: const BouncingScrollPhysics(
+        parent: AlwaysScrollableScrollPhysics(),
+      ),
       padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 150),
       children: [
         if (suggestions.length > 1) ...[
@@ -375,7 +379,10 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                       (t) => TrackTile(
                         track: t,
                         appleMusicStyle: true,
-                        onTapOverride: () => state.playFromSearch(t),
+                        onTapOverride: () {
+                          state.playFromSearch(t);
+                          openNowPlayingSheet(context);
+                        },
                       ),
                     )
                     .toList(),

@@ -28,6 +28,9 @@ class SettingsScreen extends ConsumerWidget {
             return ResponsiveCenter(
               maxWidth: 820,
               child: ListView(
+                physics: const BouncingScrollPhysics(
+                  parent: AlwaysScrollableScrollPhysics(),
+                ),
                 padding: EdgeInsets.fromLTRB(hPad, 14, hPad, 150),
                 children: [
                   Text(

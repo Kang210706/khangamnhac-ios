@@ -36,14 +36,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     });
   }
 
-  String _greetingVi() {
-    final hour = DateTime.now().hour;
-    if (hour >= 5 && hour <= 10) return 'Chào buổi sáng';
-    if (hour >= 11 && hour <= 13) return 'Chào buổi trưa';
-    if (hour >= 14 && hour <= 17) return 'Chào buổi chiều';
-    return 'Chào buổi tối';
-  }
-
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
@@ -117,7 +109,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                   .read(appStateProvider)
                   .refreshHomeFeed(silent: false),
               child: CustomScrollView(
-                physics: const AlwaysScrollableScrollPhysics(),
+                physics: const BouncingScrollPhysics(
+                  parent: AlwaysScrollableScrollPhysics(),
+                ),
                 slivers: [
                   SliverPadding(
                     padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 16),
@@ -129,32 +123,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             children: [
                               const KhangLogo(size: 38, borderRadius: 10),
                               const SizedBox(width: 11),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      _greetingVi(),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontFamily: AppleTypography.displayFont,
-                                        fontSize: 20,
-                                        fontWeight: FontWeight.w700,
-                                        letterSpacing: -0.4,
-                                        color: p.textPrimary,
-                                      ),
-                                    ),
-                                    Text(
-                                      'KHANG MUSIC',
-                                      style: TextStyle(
-                                        fontSize: 10,
-                                        fontWeight: FontWeight.w800,
-                                        letterSpacing: 1.5,
-                                        color: p.accent,
-                                      ),
-                                    ),
-                                  ],
+                              const Expanded(
+                                child: ShimmerGradientTitle(
+                                  text: 'Khang Music',
+                                  fontSize: 29,
                                 ),
                               ),
                               _HeaderQuickAction(

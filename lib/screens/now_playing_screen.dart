@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
+import '../services/lyrics_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/track_widgets.dart';
@@ -33,7 +34,6 @@ class _GpuNowPlayingSheetHost extends StatefulWidget {
 class _GpuNowPlayingSheetHostState extends State<_GpuNowPlayingSheetHost>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
-  late final Animation<double> _curved;
   bool _closing = false;
 
   @override
@@ -42,20 +42,23 @@ class _GpuNowPlayingSheetHostState extends State<_GpuNowPlayingSheetHost>
     _controller = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 280),
-      reverseDuration: const Duration(milliseconds: 280),
+      reverseDuration: const Duration(milliseconds: 260),
     );
-    _curved = CurvedAnimation(
-      parent: _controller,
+    _controller.animateTo(
+      1.0,
+      duration: const Duration(milliseconds: 280),
       curve: Curves.easeOutQuart,
-      reverseCurve: Curves.easeInCubic,
     );
-    _controller.forward();
   }
 
   Future<void> _dismiss() async {
     if (_closing) return;
     _closing = true;
-    await _controller.reverse();
+    await _controller.animateTo(
+      0.0,
+      duration: const Duration(milliseconds: 260),
+      curve: Curves.easeOutCubic,
+    );
     if (mounted) {
       Navigator.of(context).pop();
     }
@@ -70,10 +73,14 @@ class _GpuNowPlayingSheetHostState extends State<_GpuNowPlayingSheetHost>
   void _onDragEnd(DragEndDetails details) {
     if (_closing) return;
     final velocity = details.primaryVelocity ?? 0;
-    if (velocity > 550 || _controller.value < 0.72) {
+    if (velocity > 600 || _controller.value < 0.75) {
       _dismiss();
     } else {
-      _controller.forward();
+      _controller.animateTo(
+        1.0,
+        duration: const Duration(milliseconds: 240),
+        curve: Curves.easeOutBack,
+      );
     }
   }
 
@@ -87,17 +94,29 @@ class _GpuNowPlayingSheetHostState extends State<_GpuNowPlayingSheetHost>
   Widget build(BuildContext context) {
     final screenHeight = MediaQuery.sizeOf(context).height;
     return AnimatedBuilder(
-      animation: _curved,
+      animation: _controller,
       child: NowPlayingScreen(
         onDismiss: _dismiss,
         onHeaderDragUpdate: (d) => _onDragUpdate(d, screenHeight),
         onHeaderDragEnd: _onDragEnd,
       ),
       builder: (context, child) {
-        final offsetY = (1.0 - _curved.value) * screenHeight;
+        final v = _controller.value.clamp(0.0, 1.0);
+        final dragProgress = 1.0 - v;
+        final offsetY = dragProgress * screenHeight;
+        final depthScale = 1.0 - (dragProgress * 0.06);
+        final cornerRadius = 24.0 + (dragProgress * 14.0);
         return Transform.translate(
           offset: Offset(0, offsetY),
-          child: child,
+          child: Transform.scale(
+            scale: depthScale,
+            alignment: Alignment.topCenter,
+            child: ClipRRect(
+              borderRadius:
+                  BorderRadius.vertical(top: Radius.circular(cornerRadius)),
+              child: child,
+            ),
+          ),
         );
       },
     );
@@ -135,12 +154,6 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
     );
     final isLiked = ref.watch(
       appStateProvider.select((s) => s.likedTrackIds.contains(track.id)),
-    );
-    final isDownloaded = ref.watch(
-      appStateProvider.select((s) => s.downloadedTrackIds.contains(track.id)),
-    );
-    final dlProgress = ref.watch(
-      appStateProvider.select((s) => s.downloadProgress[track.id]),
     );
     final isShuffle = ref.watch(
       appStateProvider.select((s) => s.isShuffle),
@@ -365,38 +378,12 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                 ],
                               ),
                             ),
-                            if (dlProgress != null)
-                              Padding(
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 10),
-                                child: SizedBox(
-                                  width: 22,
-                                  height: 22,
-                                  child: CircularProgressIndicator(
-                                    value: dlProgress / 100.0,
-                                    strokeWidth: 2.2,
-                                    color: p.accent,
-                                  ),
-                                ),
-                              )
-                            else
-                              _PressScaleIconButton(
-                                icon: isDownloaded
-                                    ? CupertinoIcons.checkmark_circle_fill
-                                    : CupertinoIcons.arrow_down_circle,
-                                size: 23,
-                                color: isDownloaded
-                                    ? p.accent
-                                    : Colors.white.withValues(alpha: 0.65),
-                                onTap: () {
-                                  final ctrl = ref.read(appStateProvider);
-                                  if (isDownloaded) {
-                                    ctrl.deleteDownload(track.id);
-                                  } else {
-                                    ctrl.downloadTrack(track);
-                                  }
-                                },
-                              ),
+                            OfflineDownloadButton(
+                              track: track,
+                              size: 23,
+                              inactiveColor:
+                                  Colors.white.withValues(alpha: 0.65),
+                            ),
                             const SizedBox(width: 4),
                             _PressScaleIconButton(
                               icon: isLiked
@@ -626,6 +613,9 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                     Divider(color: p.border, height: 0.5),
                     Expanded(
                       child: ListView.builder(
+                        physics: const BouncingScrollPhysics(
+                          parent: AlwaysScrollableScrollPhysics(),
+                        ),
                         padding: const EdgeInsets.all(10),
                         itemCount: queue.length,
                         itemBuilder: (_, idx) {
@@ -789,37 +779,65 @@ class _SyncedLyricsView extends ConsumerStatefulWidget {
 
 class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView> {
   final ScrollController _lyricsScroll = ScrollController();
+  final Map<int, GlobalKey> _lineKeys = {};
   int _lastActiveIdx = -1;
+  int? _pendingSeekIdx;
+  Timer? _pendingSeekTimer;
 
   @override
   void dispose() {
+    _pendingSeekTimer?.cancel();
     _lyricsScroll.dispose();
     super.dispose();
   }
 
-  int _findActiveIndex(List<LyricLine> lines, double sec) {
-    int idx = -1;
-    for (int i = 0; i < lines.length; i++) {
-      if (sec >= lines[i].time) {
-        idx = i;
-      } else {
-        break;
-      }
-    }
-    return idx;
+  GlobalKey _keyForIndex(int index) {
+    return _lineKeys.putIfAbsent(index, () => GlobalKey());
   }
 
-  void _scrollToActive(int activeIdx) {
-    if (activeIdx < 0 || activeIdx == _lastActiveIdx) return;
-    _lastActiveIdx = activeIdx;
+  void _scrollToIndex(int index, {bool force = false}) {
+    if (index < 0) return;
+    if (!force && index == _lastActiveIdx) return;
+    _lastActiveIdx = index;
+
+    final ctx = _lineKeys[index]?.currentContext;
+    if (ctx != null) {
+      Scrollable.ensureVisible(
+        ctx,
+        alignment: 0.45,
+        duration: const Duration(milliseconds: 300),
+        curve: Curves.easeOutCubic,
+      );
+      return;
+    }
+
     if (!_lyricsScroll.hasClients) return;
-    final target = (activeIdx * 60.0 - 110.0)
+    final target = (index * 58.0)
         .clamp(0.0, _lyricsScroll.position.maxScrollExtent);
     _lyricsScroll.animateTo(
       target,
-      duration: const Duration(milliseconds: 350),
+      duration: const Duration(milliseconds: 300),
       curve: Curves.easeOutCubic,
     );
+  }
+
+  Future<void> _onTapLine(int index, LyricLine line) async {
+    HapticFeedback.selectionClick();
+    _pendingSeekTimer?.cancel();
+    setState(() => _pendingSeekIdx = index);
+    _scrollToIndex(index, force: true);
+
+    final ctrl = ref.read(appStateProvider);
+    await ctrl.seekTo(line.timestamp);
+    if (!ctrl.isPlaying) {
+      await ctrl.audioHandler.play();
+    }
+
+    _pendingSeekTimer = Timer(const Duration(milliseconds: 450), () {
+      if (mounted) {
+        setState(() => _pendingSeekIdx = null);
+      }
+    });
   }
 
   @override
@@ -831,7 +849,6 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView> {
       appStateProvider.select((s) => s.currentLyrics),
     );
     final pos = ref.watch(positionProvider).valueOrNull ?? Duration.zero;
-    final currentSec = pos.inMilliseconds / 1000.0;
 
     if (isLoading) {
       return const Center(
@@ -840,28 +857,31 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView> {
     }
 
     if (lyrics.synced.isNotEmpty) {
-      final activeIdx = _findActiveIndex(lyrics.synced, currentSec);
+      final computedIdx = LyricsService.findActiveLineIndex(lyrics.synced, pos);
+      final activeIdx = _pendingSeekIdx ?? computedIdx;
+
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        _scrollToActive(activeIdx);
+        if (mounted && _pendingSeekIdx == null) {
+          _scrollToIndex(activeIdx);
+        }
       });
 
       return ListView.builder(
         controller: _lyricsScroll,
-        padding: const EdgeInsets.symmetric(vertical: 36),
+        physics: const BouncingScrollPhysics(
+          parent: AlwaysScrollableScrollPhysics(),
+        ),
+        padding: const EdgeInsets.symmetric(vertical: 120),
         itemCount: lyrics.synced.length,
         itemBuilder: (_, idx) {
           final line = lyrics.synced[idx];
           return RepaintBoundary(
+            key: _keyForIndex(idx),
             child: SyncedLyricsActiveLine(
               line: line,
               isActive: idx == activeIdx,
               isPast: idx < activeIdx,
-              onTap: () {
-                HapticFeedback.selectionClick();
-                ref.read(appStateProvider).seekTo(
-                      Duration(milliseconds: (line.time * 1000).round()),
-                    );
-              },
+              onTap: () => unawaited(_onTapLine(idx, line)),
             ),
           );
         },

@@ -84,6 +84,14 @@ final durationProvider = StreamProvider<Duration>((ref) {
   return controller.stream.distinct();
 });
 
+final downloadProgressProvider = StreamProvider.family<int?, String>((
+  ref,
+  trackId,
+) {
+  final state = ref.watch(appStateProvider);
+  return state.watchDownloadProgress(trackId);
+});
+
 class AppState extends ChangeNotifier {
   final KhangAudioHandler audioHandler;
 
@@ -129,6 +137,9 @@ class AppState extends ChangeNotifier {
 
   List<DownloadRecord> _downloads = [];
   final Map<String, int> _downloadProgress = {};
+  final StreamController<({String trackId, int? percent})>
+      _downloadProgressController =
+      StreamController<({String trackId, int? percent})>.broadcast();
 
   Track? _currentTrack;
   List<Track> _queue = [];
@@ -188,6 +199,15 @@ class AppState extends ChangeNotifier {
   Set<String> get downloadedTrackIds =>
       _downloads.map((d) => d.track.id).toSet();
   Map<String, int> get downloadProgress => _downloadProgress;
+
+  Stream<int?> watchDownloadProgress(String trackId) async* {
+    yield _downloadProgress[trackId];
+    await for (final event in _downloadProgressController.stream) {
+      if (event.trackId == trackId) {
+        yield event.percent;
+      }
+    }
+  }
 
   Track? get currentTrack => _currentTrack;
   List<Track> get queue => _queue;
@@ -258,11 +278,28 @@ class AppState extends ChangeNotifier {
     );
   }
 
-  Future<void> init() async {
+  Future<void> initLocalLibrary() async {
     await _loadLocalState();
     _downloads = await OfflineDownloadService.loadDownloads();
     notifyListeners();
+    _warmTopHomeTracks();
+  }
+
+  void initCloudAuth() {
     _initAuthListener();
+  }
+
+  void _warmTopHomeTracks() {
+    final candidates = <Track>[];
+    if (_recommendedTracks.isNotEmpty) {
+      candidates.addAll(_recommendedTracks.take(2));
+    }
+    if (_homeShelves.isNotEmpty && _homeShelves.first.tracks.isNotEmpty) {
+      candidates.addAll(_homeShelves.first.tracks.take(2));
+    }
+    if (candidates.isNotEmpty) {
+      unawaited(YoutubeStreamService.instance.preloadBatchStreams(candidates));
+    }
   }
 
   void showNotice(String message) {
@@ -602,6 +639,7 @@ class AppState extends ChangeNotifier {
         shelves: _homeShelves,
         recommended: _recommendedTracks,
       );
+      _warmTopHomeTracks();
     } finally {
       _isLoadingHome = false;
       notifyListeners();
@@ -878,12 +916,13 @@ class AppState extends ChangeNotifier {
     }
 
     try {
-      final downloaded =
-          _downloads.where((d) => d.track.id == track.id).firstOrNull;
-      if (downloaded != null && !forceRefreshStream) {
+      final localPath = !forceRefreshStream
+          ? OfflineDownloadService.getLocalPathIfExists(track.id)
+          : null;
+      if (localPath != null) {
         await audioHandler.loadAndPlay(
           track: track,
-          localFilePath: downloaded.filePath,
+          localFilePath: localPath,
           crossfadeEnabled: _crossfadeEnabled,
           crossfadeSeconds: _crossfadeDuration,
           normalizeVolume: _normalizeVolume,
@@ -940,8 +979,7 @@ class AppState extends ChangeNotifier {
 
   void _schedulePredictivePrefetch() {
     _prefetchTimer?.cancel();
-    if (!_isPlaying) return;
-    _prefetchTimer = Timer(const Duration(milliseconds: 2500), () {
+    _prefetchTimer = Timer(const Duration(milliseconds: 1500), () {
       if (!_isPlaying || _currentTrack == null || _queue.isEmpty) return;
       final idx = _queue.indexWhere((t) => t.id == _currentTrack!.id);
       if (idx < 0) return;
@@ -1140,6 +1178,16 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  void cancelDownload(String trackId) {
+    HapticFeedback.lightImpact();
+    OfflineDownloadService.cancelDownload(trackId);
+    _downloadProgress.remove(trackId);
+    if (!_downloadProgressController.isClosed) {
+      _downloadProgressController.add((trackId: trackId, percent: null));
+    }
+    showNotice('Đã hủy tải xuống');
+  }
+
   Future<void> downloadTrack(Track track) async {
     HapticFeedback.lightImpact();
     if (downloadedTrackIds.contains(track.id) ||
@@ -1147,27 +1195,34 @@ class AppState extends ChangeNotifier {
       return;
     }
     _downloadProgress[track.id] = 1;
-    notifyListeners();
+    if (!_downloadProgressController.isClosed) {
+      _downloadProgressController.add((trackId: track.id, percent: 1));
+    }
 
     final record = await OfflineDownloadService.downloadTrack(
       track,
       onProgress: (pct) {
         _downloadProgress[track.id] = pct;
-        notifyListeners();
+        if (!_downloadProgressController.isClosed) {
+          _downloadProgressController.add((trackId: track.id, percent: pct));
+        }
       },
     );
 
     _downloadProgress.remove(track.id);
+    if (!_downloadProgressController.isClosed) {
+      _downloadProgressController.add((trackId: track.id, percent: null));
+    }
     if (record != null) {
       _downloads = [
         record,
         ..._downloads.where((d) => d.track.id != track.id),
       ];
+      notifyListeners();
       showNotice('Đã tải ngoại tuyến "${track.title}"');
-    } else {
-      showNotice('Tải xuống thất bại cho "${track.title}"');
+    } else if (!OfflineDownloadService.isDownloading(track.id)) {
+      showNotice('Không thể tải "${track.title}". Vui lòng thử lại.');
     }
-    notifyListeners();
   }
 
   Future<void> deleteDownload(String trackId) async {
@@ -1188,6 +1243,7 @@ class AppState extends ChangeNotifier {
     _searchDebounce?.cancel();
     _noticeTimer?.cancel();
     _prefetchTimer?.cancel();
+    _downloadProgressController.close();
     SupabaseSyncService.unsubscribeFromUserLibrary();
     SupabaseSyncService.cancelScheduledCloudSync();
     unawaited(audioHandler.dispose());
