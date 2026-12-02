@@ -1,22 +1,22 @@
 import 'dart:ui';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/khang_logo.dart';
 
-class SettingsScreen extends StatelessWidget {
+class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
 
   static const List<int> _crossfadeDurations = [3, 5, 8, 10];
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final p = context.palette;
-    final state = context.watch<AppState>();
+    final state = ref.watch(appStateProvider);
 
     return AmbientStudioBackdrop(
       child: SafeArea(
@@ -623,14 +623,14 @@ class _ThemeOptionCard extends StatelessWidget {
   }
 }
 
-class _AuthModalSheet extends StatefulWidget {
+class _AuthModalSheet extends ConsumerStatefulWidget {
   const _AuthModalSheet();
 
   @override
-  State<_AuthModalSheet> createState() => _AuthModalSheetState();
+  ConsumerState<_AuthModalSheet> createState() => _AuthModalSheetState();
 }
 
-class _AuthModalSheetState extends State<_AuthModalSheet> {
+class _AuthModalSheetState extends ConsumerState<_AuthModalSheet> {
   bool _isSignUp = false;
   bool _submitting = false;
   String? _errorMsg;
@@ -654,7 +654,7 @@ class _AuthModalSheetState extends State<_AuthModalSheet> {
       _infoMsg = null;
       _submitting = true;
     });
-    final state = context.read<AppState>();
+    final state = ref.read(appStateProvider);
     if (_isSignUp) {
       final res = await state.signUp(
         _emailCtrl.text,

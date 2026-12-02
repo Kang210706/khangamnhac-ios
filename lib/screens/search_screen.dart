@@ -1,20 +1,30 @@
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/app_state.dart';
+import '../services/music_api_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/track_widgets.dart';
 
-class SearchScreen extends StatefulWidget {
+class SearchScreen extends ConsumerStatefulWidget {
   const SearchScreen({super.key});
 
   @override
-  State<SearchScreen> createState() => _SearchScreenState();
+  ConsumerState<SearchScreen> createState() => _SearchScreenState();
 }
 
-class _SearchScreenState extends State<SearchScreen> {
+class _SearchScreenState extends ConsumerState<SearchScreen> {
   final TextEditingController _controller = TextEditingController();
+  String _activeTab = 'Tất cả';
+
+  static const List<String> _tabs = [
+    'Tất cả',
+    'Bài hát',
+    'Nghệ sĩ',
+    'Playlist',
+  ];
 
   @override
   void dispose() {
@@ -25,7 +35,7 @@ class _SearchScreenState extends State<SearchScreen> {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final state = context.watch<AppState>();
+    final state = ref.watch(appStateProvider);
 
     return AmbientStudioBackdrop(
       child: SafeArea(
@@ -40,7 +50,7 @@ class _SearchScreenState extends State<SearchScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Padding(
-                    padding: EdgeInsets.fromLTRB(hPad, 14, hPad, 12),
+                    padding: EdgeInsets.fromLTRB(hPad, 14, hPad, 10),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
@@ -72,7 +82,7 @@ class _SearchScreenState extends State<SearchScreen> {
                                 fontSize: 14,
                               ),
                               decoration: InputDecoration(
-                                hintText: 'Bài hát, nghệ sĩ, album...',
+                                hintText: 'Bài hát, nghệ sĩ, playlist...',
                                 hintStyle: TextStyle(
                                   color: p.textSecondary,
                                   fontSize: 14,
@@ -103,11 +113,33 @@ class _SearchScreenState extends State<SearchScreen> {
                             ),
                           ),
                         ),
+                        if (state.searchQuery.trim().isNotEmpty) ...[
+                          const SizedBox(height: 12),
+                          SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            clipBehavior: Clip.none,
+                            child: Row(
+                              children: _tabs.map((tab) {
+                                return Padding(
+                                  padding: const EdgeInsets.only(right: 8),
+                                  child: InteractiveFilterChip(
+                                    label: tab,
+                                    selected: _activeTab == tab,
+                                    onTap: () {
+                                      HapticFeedback.selectionClick();
+                                      setState(() => _activeTab = tab);
+                                    },
+                                  ),
+                                );
+                              }).toList(),
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),
                   Expanded(
-                    child: _buildBody(context, state, hPad, isWide),
+                    child: _buildBody(context, state, hPad),
                   ),
                 ],
               ),
@@ -118,12 +150,7 @@ class _SearchScreenState extends State<SearchScreen> {
     );
   }
 
-  Widget _buildBody(
-    BuildContext context,
-    AppState state,
-    double hPad,
-    bool isWide,
-  ) {
+  Widget _buildBody(BuildContext context, AppState state, double hPad) {
     final p = context.palette;
 
     if (state.searchQuery.trim().isEmpty) {
@@ -292,10 +319,76 @@ class _SearchScreenState extends State<SearchScreen> {
       );
     }
 
+    final suggestions = MusicApiService.getSearchSuggestions(state.searchQuery);
+    final showSongs = _activeTab == 'Tất cả' || _activeTab == 'Bài hát';
+    final showArtists = _activeTab == 'Tất cả' || _activeTab == 'Nghệ sĩ';
+    final showPlaylists = _activeTab == 'Tất cả' || _activeTab == 'Playlist';
+
     return ListView(
       padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 150),
       children: [
-        if (state.searchArtists.isNotEmpty) ...[
+        if (suggestions.length > 1) ...[
+          SingleChildScrollView(
+            scrollDirection: Axis.horizontal,
+            clipBehavior: Clip.none,
+            child: Row(
+              children: suggestions.skip(1).map((kw) {
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8, bottom: 12),
+                  child: InteractiveFilterChip(
+                    label: kw,
+                    selected: false,
+                    onTap: () {
+                      _controller.text = kw;
+                      state.performSearch(kw, saveToHistory: true);
+                      setState(() {});
+                    },
+                  ),
+                );
+              }).toList(),
+            ),
+          ),
+        ],
+        if (showSongs) ...[
+          Text(
+            'Bài hát',
+            style: TextStyle(
+              fontSize: 17,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.3,
+              color: p.textPrimary,
+            ),
+          ),
+          const SizedBox(height: 10),
+          if (state.searchTracks.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 20),
+              child: Center(
+                child: Text(
+                  'Không tìm thấy bài hát phù hợp.',
+                  style: TextStyle(color: p.textSecondary, fontSize: 13.5),
+                ),
+              ),
+            )
+          else
+            GlassContainer(
+              borderRadius: 20,
+              padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+              child: Column(
+                children: state.searchTracks
+                    .map(
+                      (t) => TrackTile(
+                        track: t,
+                        appleMusicStyle: true,
+                        onTapOverride: () => state.playFromSearch(t),
+                      ),
+                    )
+                    .toList(),
+              ),
+            ),
+          const SizedBox(height: 20),
+        ],
+        if (showArtists && state.searchArtists.isNotEmpty) ...[
           Text(
             'Nghệ sĩ',
             style: TextStyle(
@@ -388,41 +481,71 @@ class _SearchScreenState extends State<SearchScreen> {
           }),
           const SizedBox(height: 18),
         ],
-        Text(
-          'Bài hát',
-          style: TextStyle(
-            fontSize: 17,
-            fontWeight: FontWeight.w800,
-            letterSpacing: -0.3,
-            color: p.textPrimary,
-          ),
-        ),
-        const SizedBox(height: 10),
-        if (state.searchTracks.isEmpty)
-          Padding(
-            padding: const EdgeInsets.symmetric(vertical: 28),
-            child: Center(
-              child: Text(
-                'Không tìm thấy kết quả phù hợp.',
-                style: TextStyle(color: p.textSecondary, fontSize: 13.5),
-              ),
+        if (showPlaylists && state.searchPlaylists.isNotEmpty) ...[
+          Text(
+            'Album & Playlist',
+            style: TextStyle(
+              fontSize: 17,
+              fontWeight: FontWeight.w800,
+              letterSpacing: -0.3,
+              color: p.textPrimary,
             ),
-          )
-        else
-          GlassContainer(
-            borderRadius: 20,
-            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
-            child: Column(
-              children: state.searchTracks
-                  .map(
-                    (t) => TrackTile(
-                      track: t,
-                      contextQueue: state.searchTracks,
+          ),
+          const SizedBox(height: 10),
+          ...state.searchPlaylists.map((pl) {
+            return InteractiveHoverCard(
+              margin: const EdgeInsets.only(bottom: 10),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+              onTap: () {
+                if (pl.tracks.isNotEmpty) {
+                  HapticFeedback.lightImpact();
+                  state.playTrack(pl.tracks.first, contextQueue: pl.tracks);
+                }
+              },
+              builder: (_, __) => Row(
+                children: [
+                  ArtworkImage(
+                    url: pl.artworkUrl ?? '',
+                    size: 50,
+                    borderRadius: 10,
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          pl.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 14.5,
+                            fontWeight: FontWeight.w700,
+                            color: p.textPrimary,
+                          ),
+                        ),
+                        Text(
+                          '${pl.owner} • ${pl.tracks.length} bài hát',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: p.textSecondary,
+                          ),
+                        ),
+                      ],
                     ),
-                  )
-                  .toList(),
-            ),
-          ),
+                  ),
+                  Icon(
+                    CupertinoIcons.play_circle_fill,
+                    color: p.accent,
+                    size: 28,
+                  ),
+                ],
+              ),
+            );
+          }),
+        ],
       ],
     );
   }

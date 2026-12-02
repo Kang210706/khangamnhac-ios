@@ -1,23 +1,23 @@
 import 'dart:math';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/track_widgets.dart';
 
-class LibraryScreen extends StatefulWidget {
+class LibraryScreen extends ConsumerStatefulWidget {
   final ValueNotifier<int>? segmentNotifier;
 
   const LibraryScreen({super.key, this.segmentNotifier});
 
   @override
-  State<LibraryScreen> createState() => _LibraryScreenState();
+  ConsumerState<LibraryScreen> createState() => _LibraryScreenState();
 }
 
-class _LibraryScreenState extends State<LibraryScreen> {
+class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   int _segment = 0;
 
   @override
@@ -42,7 +42,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final state = context.watch<AppState>();
+    final state = ref.watch(appStateProvider);
 
     return AmbientStudioBackdrop(
       child: SafeArea(
@@ -73,7 +73,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
                         MouseRegion(
                           cursor: SystemMouseCursors.click,
                           child: GestureDetector(
-                            onTap: () => showCreatePlaylistDialog(context),
+                            onTap: () => showCreatePlaylistDialog(context, state),
                             child: Container(
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 14,
@@ -345,7 +345,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
     String? playlistId,
   }) {
     Navigator.of(context).push(
-      MaterialPageRoute(
+      CupertinoPageRoute<void>(
         builder: (_) => _TrackCollectionPage(
           title: title,
           subtitle: subtitle,
@@ -358,7 +358,7 @@ class _LibraryScreenState extends State<LibraryScreen> {
 
   void _openDownloadsDetail(BuildContext context) {
     Navigator.of(context).push(
-      MaterialPageRoute(
+      CupertinoPageRoute<void>(
         builder: (_) => const _DownloadsPage(),
       ),
     );
@@ -443,7 +443,7 @@ class _LibraryCollectionTile extends StatelessWidget {
   }
 }
 
-class _TrackCollectionPage extends StatelessWidget {
+class _TrackCollectionPage extends ConsumerWidget {
   final String title;
   final String subtitle;
   final String? playlistId;
@@ -457,9 +457,9 @@ class _TrackCollectionPage extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final p = context.palette;
-    final state = context.watch<AppState>();
+    final state = ref.watch(appStateProvider);
 
     final List<Track> tracks;
     if (playlistId != null) {
@@ -534,13 +534,13 @@ class _TrackCollectionPage extends StatelessWidget {
   }
 }
 
-class _DownloadsPage extends StatelessWidget {
+class _DownloadsPage extends ConsumerWidget {
   const _DownloadsPage();
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final p = context.palette;
-    final state = context.watch<AppState>();
+    final state = ref.watch(appStateProvider);
     final tracks = state.downloads.map((d) => d.track).toList();
 
     return Scaffold(

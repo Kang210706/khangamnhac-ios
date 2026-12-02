@@ -4,13 +4,15 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
-import 'package:provider/provider.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:media_kit/media_kit.dart';
 import 'providers/app_state.dart';
 import 'screens/home_screen.dart';
 import 'screens/library_screen.dart';
 import 'screens/search_screen.dart';
 import 'screens/settings_screen.dart';
 import 'services/audio_handler.dart';
+import 'services/hive_cache_service.dart';
 import 'services/supabase_sync_service.dart';
 import 'theme/app_theme.dart';
 import 'widgets/glass_components.dart';
@@ -18,10 +20,12 @@ import 'widgets/mini_player.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  MediaKit.ensureInitialized();
 
-  try {
-    await dotenv.load(fileName: '.env');
-  } catch (_) {}
+  await Future.wait([
+    HiveCacheService.init(),
+    dotenv.load(fileName: '.env').catchError((_) {}),
+  ]);
 
   await SupabaseSyncService.initialize();
 
@@ -38,19 +42,23 @@ Future<void> main() async {
   await appState.init();
 
   runApp(
-    ChangeNotifierProvider<AppState>.value(
-      value: appState,
+    ProviderScope(
+      overrides: [
+        appStateProvider.overrideWith((ref) => appState),
+      ],
       child: const KhangMusicApp(),
     ),
   );
 }
 
-class KhangMusicApp extends StatelessWidget {
+class KhangMusicApp extends ConsumerWidget {
   const KhangMusicApp({super.key});
 
   @override
-  Widget build(BuildContext context) {
-    final isLight = context.select<AppState, bool>((s) => s.isLightTheme);
+  Widget build(BuildContext context, WidgetRef ref) {
+    final isLight = ref.watch(
+      appStateProvider.select((s) => s.isLightTheme),
+    );
 
     SystemChrome.setSystemUIOverlayStyle(
       isLight ? SystemUiOverlayStyle.dark : SystemUiOverlayStyle.light,
@@ -65,14 +73,14 @@ class KhangMusicApp extends StatelessWidget {
   }
 }
 
-class MainShell extends StatefulWidget {
+class MainShell extends ConsumerStatefulWidget {
   const MainShell({super.key});
 
   @override
-  State<MainShell> createState() => _MainShellState();
+  ConsumerState<MainShell> createState() => _MainShellState();
 }
 
-class _MainShellState extends State<MainShell> {
+class _MainShellState extends ConsumerState<MainShell> {
   int _currentIndex = 0;
   final ValueNotifier<int> _librarySegmentNotifier = ValueNotifier<int>(0);
 
@@ -94,7 +102,9 @@ class _MainShellState extends State<MainShell> {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final notice = context.select<AppState, String?>((s) => s.statusNotice);
+    final notice = ref.watch(
+      appStateProvider.select((s) => s.statusNotice),
+    );
 
     final pages = [
       HomeScreen(
@@ -176,32 +186,40 @@ class _MainShellState extends State<MainShell> {
                                   icon: CupertinoIcons.house,
                                   activeIcon: CupertinoIcons.house_fill,
                                   label: 'Trang chủ',
-                                  onTap: () =>
-                                      setState(() => _currentIndex = 0),
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    setState(() => _currentIndex = 0);
+                                  },
                                 ),
                                 _NavTabItem(
                                   active: _currentIndex == 1,
                                   icon: CupertinoIcons.search,
                                   activeIcon: CupertinoIcons.search,
                                   label: 'Tìm kiếm',
-                                  onTap: () =>
-                                      setState(() => _currentIndex = 1),
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    setState(() => _currentIndex = 1);
+                                  },
                                 ),
                                 _NavTabItem(
                                   active: _currentIndex == 2,
                                   icon: CupertinoIcons.music_albums,
                                   activeIcon: CupertinoIcons.music_albums_fill,
                                   label: 'Thư viện',
-                                  onTap: () =>
-                                      setState(() => _currentIndex = 2),
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    setState(() => _currentIndex = 2);
+                                  },
                                 ),
                                 _NavTabItem(
                                   active: _currentIndex == 3,
                                   icon: CupertinoIcons.settings,
                                   activeIcon: CupertinoIcons.settings_solid,
                                   label: 'Cài đặt',
-                                  onTap: () =>
-                                      setState(() => _currentIndex = 3),
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    setState(() => _currentIndex = 3);
+                                  },
                                 ),
                               ],
                             ),

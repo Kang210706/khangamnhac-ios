@@ -1,57 +1,60 @@
+import 'dart:async';
 import 'dart:ui';
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/app_state.dart';
 import '../screens/now_playing_screen.dart';
 import '../theme/app_theme.dart';
 import 'glass_components.dart';
 import 'track_widgets.dart';
 
-class MiniPlayer extends StatefulWidget {
+class MiniPlayer extends ConsumerStatefulWidget {
   const MiniPlayer({super.key});
 
   @override
-  State<MiniPlayer> createState() => _MiniPlayerState();
+  ConsumerState<MiniPlayer> createState() => _MiniPlayerState();
 }
 
-class _MiniPlayerState extends State<MiniPlayer> {
+class _MiniPlayerState extends ConsumerState<MiniPlayer> {
   bool _hovered = false;
   bool _pressed = false;
+  String? _lastPrecachedNextId;
 
   void _openNowPlaying(BuildContext context) {
-    Navigator.of(context).push(
-      PageRouteBuilder<void>(
-        opaque: false,
-        transitionDuration: const Duration(milliseconds: 340),
-        reverseTransitionDuration: const Duration(milliseconds: 280),
-        pageBuilder: (_, __, ___) => const NowPlayingScreen(),
-        transitionsBuilder: (_, animation, __, child) {
-          final curved = CurvedAnimation(
-            parent: animation,
-            curve: Curves.easeOutCubic,
-            reverseCurve: Curves.easeInCubic,
-          );
-          return SlideTransition(
-            position: Tween<Offset>(
-              begin: const Offset(0, 0.14),
-              end: Offset.zero,
-            ).animate(curved),
-            child: FadeTransition(opacity: curved, child: child),
-          );
-        },
-      ),
+    HapticFeedback.lightImpact();
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: false,
+      backgroundColor: Colors.transparent,
+      builder: (_) => const NowPlayingDraggableSheet(),
     );
   }
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final state = context.watch<AppState>();
+    final state = ref.watch(appStateProvider);
     final track = state.currentTrack;
     if (track == null) return const SizedBox.shrink();
 
-    final isLiked = state.likedTrackIds.contains(track.id);
+    final upcoming = state.nextTrack;
+    if (upcoming != null && upcoming.id != _lastPrecachedNextId) {
+      _lastPrecachedNextId = upcoming.id;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted) return;
+        unawaited(
+          precacheImage(
+            CachedNetworkImageProvider(upcoming.artworkUrl),
+            context,
+          ).catchError((_) {}),
+        );
+      });
+    }
+
     final totalMs = state.duration.inMilliseconds;
     final progress = totalMs > 0
         ? (state.position.inMilliseconds / totalMs).clamp(0.0, 1.0)
@@ -124,26 +127,23 @@ class _MiniPlayerState extends State<MiniPlayer> {
                             padding: const EdgeInsets.fromLTRB(10, 8, 8, 8),
                             child: Row(
                               children: [
-                                Hero(
-                                  tag: 'now-playing-artwork-${track.id}',
-                                  child: Container(
-                                    decoration: BoxDecoration(
-                                      borderRadius: BorderRadius.circular(8),
-                                      boxShadow: [
-                                        BoxShadow(
-                                          color: Colors.black.withValues(
-                                            alpha: 0.35,
-                                          ),
-                                          blurRadius: 8,
-                                          offset: const Offset(0, 3),
-                                        ),
-                                      ],
-                                    ),
-                                    child: ArtworkImage(
-                                      url: track.artworkUrl,
-                                      size: 44,
-                                      borderRadius: 8,
-                                    ),
+                                Container(
+                                  decoration: BoxDecoration(
+                                    borderRadius: BorderRadius.circular(8),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: Colors.black
+                                            .withValues(alpha: 0.35),
+                                        blurRadius: 8,
+                                        offset: const Offset(0, 3),
+                                      ),
+                                    ],
+                                  ),
+                                  child: ArtworkImage(
+                                    url: track.artworkUrl,
+                                    size: 44,
+                                    borderRadius: 8,
+                                    memCacheSize: 240,
                                   ),
                                 ),
                                 const SizedBox(width: 11),
@@ -162,10 +162,8 @@ class _MiniPlayerState extends State<MiniPlayer> {
                                             const SizedBox(width: 6),
                                           ],
                                           Expanded(
-                                            child: Text(
-                                              track.title,
-                                              maxLines: 1,
-                                              overflow: TextOverflow.ellipsis,
+                                            child: _MarqueeText(
+                                              text: track.title,
                                               style: TextStyle(
                                                 fontSize: 13.5,
                                                 letterSpacing: -0.2,
@@ -189,27 +187,15 @@ class _MiniPlayerState extends State<MiniPlayer> {
                                     ],
                                   ),
                                 ),
-                                IconButton(
-                                  onPressed: () => state.toggleLike(track),
-                                  iconSize: 19,
-                                  visualDensity: VisualDensity.compact,
-                                  icon: Icon(
-                                    isLiked
-                                        ? CupertinoIcons.heart_fill
-                                        : CupertinoIcons.heart,
-                                    color:
-                                        isLiked ? p.accent : p.textSecondary,
-                                  ),
-                                ),
-                                const SizedBox(width: 2),
+                                const SizedBox(width: 4),
                                 state.isLoadingStream
                                     ? SizedBox(
-                                        width: 36,
-                                        height: 36,
+                                        width: 34,
+                                        height: 34,
                                         child: Center(
                                           child: SizedBox(
-                                            width: 17,
-                                            height: 17,
+                                            width: 16,
+                                            height: 16,
                                             child: CircularProgressIndicator(
                                               strokeWidth: 2,
                                               color: p.accent,
@@ -219,9 +205,18 @@ class _MiniPlayerState extends State<MiniPlayer> {
                                       )
                                     : GlowPlayCircle(
                                         isPlaying: state.isPlaying,
-                                        size: 36,
+                                        size: 34,
                                         onTap: state.togglePlayPause,
                                       ),
+                                IconButton(
+                                  onPressed: state.skipNext,
+                                  iconSize: 20,
+                                  visualDensity: VisualDensity.compact,
+                                  icon: Icon(
+                                    CupertinoIcons.forward_end_fill,
+                                    color: p.textPrimary,
+                                  ),
+                                ),
                               ],
                             ),
                           ),
@@ -241,6 +236,78 @@ class _MiniPlayerState extends State<MiniPlayer> {
             ),
           ),
         ),
+      ),
+    );
+  }
+}
+
+class _MarqueeText extends StatefulWidget {
+  final String text;
+  final TextStyle style;
+
+  const _MarqueeText({
+    required this.text,
+    required this.style,
+  });
+
+  @override
+  State<_MarqueeText> createState() => _MarqueeTextState();
+}
+
+class _MarqueeTextState extends State<_MarqueeText> {
+  final ScrollController _scrollController = ScrollController();
+  Timer? _timer;
+  bool _scrollingForward = true;
+
+  @override
+  void initState() {
+    super.initState();
+    _startLoop();
+  }
+
+  @override
+  void didUpdateWidget(covariant _MarqueeText oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.text != widget.text) {
+      if (_scrollController.hasClients) {
+        _scrollController.jumpTo(0);
+      }
+      _scrollingForward = true;
+    }
+  }
+
+  void _startLoop() {
+    _timer = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      final maxExtent = _scrollController.position.maxScrollExtent;
+      if (maxExtent <= 4) return;
+      final target = _scrollingForward ? maxExtent : 0.0;
+      _scrollingForward = !_scrollingForward;
+      _scrollController.animateTo(
+        target,
+        duration: Duration(milliseconds: (maxExtent * 28).round().clamp(1400, 4800)),
+        curve: Curves.easeInOut,
+      );
+    });
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return SingleChildScrollView(
+      controller: _scrollController,
+      scrollDirection: Axis.horizontal,
+      physics: const NeverScrollableScrollPhysics(),
+      child: Text(
+        widget.text,
+        maxLines: 1,
+        style: widget.style,
       ),
     );
   }

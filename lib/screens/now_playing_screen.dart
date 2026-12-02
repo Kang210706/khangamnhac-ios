@@ -2,21 +2,41 @@ import 'dart:math';
 import 'dart:ui';
 import 'package:flutter/cupertino.dart' hide RepeatMode;
 import 'package:flutter/material.dart' hide RepeatMode;
-import 'package:provider/provider.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/track_widgets.dart';
 
-class NowPlayingScreen extends StatefulWidget {
-  const NowPlayingScreen({super.key});
+class NowPlayingDraggableSheet extends StatelessWidget {
+  const NowPlayingDraggableSheet({super.key});
 
   @override
-  State<NowPlayingScreen> createState() => _NowPlayingScreenState();
+  Widget build(BuildContext context) {
+    return DraggableScrollableSheet(
+      initialChildSize: 1.0,
+      minChildSize: 0.45,
+      maxChildSize: 1.0,
+      snap: true,
+      snapSizes: const [1.0],
+      builder: (ctx, scrollController) =>
+          NowPlayingScreen(sheetScrollController: scrollController),
+    );
+  }
 }
 
-class _NowPlayingScreenState extends State<NowPlayingScreen> {
+class NowPlayingScreen extends ConsumerStatefulWidget {
+  final ScrollController? sheetScrollController;
+
+  const NowPlayingScreen({super.key, this.sheetScrollController});
+
+  @override
+  ConsumerState<NowPlayingScreen> createState() => _NowPlayingScreenState();
+}
+
+class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
   bool _showLyrics = false;
   final ScrollController _lyricsScroll = ScrollController();
   int _lastActiveLyricIndex = -1;
@@ -56,7 +76,7 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final state = context.watch<AppState>();
+    final state = ref.watch(appStateProvider);
     final track = state.currentTrack;
 
     if (track == null) {
@@ -82,389 +102,412 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
       });
     }
 
-    final tint = state.dominantArtworkColor;
+    final mesh = state.meshColors;
+    final dominant = mesh[0];
+    final vibrant = mesh[1];
+    final darkMuted = mesh[2];
+
     final screenSize = MediaQuery.of(context).size;
     final maxArtSize = min(screenSize.width - 68, 340.0).clamp(190.0, 340.0);
 
-    final topColor = Color.lerp(
-      const Color(0xFF09090B),
-      tint,
-      0.52,
-    )!;
-    final midColor = Color.lerp(
-      const Color(0xFF09090B),
-      tint,
-      0.22,
-    )!;
-
-    return Scaffold(
-      backgroundColor: const Color(0xFF09090B),
-      body: AnimatedContainer(
-        duration: const Duration(milliseconds: 600),
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 800),
         curve: Curves.easeOutCubic,
         decoration: BoxDecoration(
           gradient: LinearGradient(
-            begin: Alignment.topCenter,
-            end: Alignment.bottomCenter,
-            stops: const [0.0, 0.48, 1.0],
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            stops: const [0.0, 0.42, 0.78, 1.0],
             colors: [
-              topColor,
-              midColor,
+              Color.lerp(const Color(0xFF09090B), dominant, 0.62)!,
+              Color.lerp(const Color(0xFF09090B), vibrant, 0.36)!,
+              Color.lerp(const Color(0xFF09090B), darkMuted, 0.45)!,
               const Color(0xFF09090B),
             ],
           ),
         ),
-        child: SafeArea(
-          child: ResponsiveCenter(
-            maxWidth: 560,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24),
-              child: Column(
-                children: [
-                  const SizedBox(height: 4),
-                  Container(
-                    width: 40,
-                    height: 4.5,
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.25),
-                      borderRadius: BorderRadius.circular(999),
+        child: Material(
+          type: MaterialType.transparency,
+          child: SafeArea(
+            child: ResponsiveCenter(
+              maxWidth: 560,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 24),
+                child: Column(
+                  children: [
+                    GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onVerticalDragEnd: (details) {
+                        if ((details.primaryVelocity ?? 0) > 280) {
+                          Navigator.pop(context);
+                        }
+                      },
+                      child: Column(
+                        children: [
+                          const SizedBox(height: 6),
+                          Container(
+                            width: 40,
+                            height: 4.5,
+                            decoration: BoxDecoration(
+                              color: Colors.white.withValues(alpha: 0.28),
+                              borderRadius: BorderRadius.circular(999),
+                            ),
+                          ),
+                          const SizedBox(height: 8),
+                          Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              IconButton(
+                                onPressed: () => Navigator.pop(context),
+                                icon: const Icon(
+                                  CupertinoIcons.chevron_down,
+                                  color: Colors.white,
+                                  size: 24,
+                                ),
+                              ),
+                              Expanded(
+                                child: Column(
+                                  children: [
+                                    Text(
+                                      'ĐANG PHÁT',
+                                      style: TextStyle(
+                                        fontSize: 10.5,
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: 1.5,
+                                        color: p.accent,
+                                      ),
+                                    ),
+                                    const SizedBox(height: 1),
+                                    Text(
+                                      track.album,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color:
+                                            Colors.white.withValues(alpha: 0.65),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                              IconButton(
+                                onPressed: () {
+                                  HapticFeedback.selectionClick();
+                                  showTrackOptionsSheet(context, state, track);
+                                },
+                                icon: const Icon(
+                                  CupertinoIcons.ellipsis,
+                                  color: Colors.white,
+                                  size: 22,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      IconButton(
-                        onPressed: () => Navigator.pop(context),
-                        icon: const Icon(
-                          CupertinoIcons.chevron_down,
-                          color: Colors.white,
-                          size: 24,
-                        ),
-                      ),
-                      Expanded(
-                        child: Column(
-                          children: [
-                            Text(
-                              'ĐANG PHÁT',
-                              style: TextStyle(
-                                fontSize: 10.5,
-                                fontWeight: FontWeight.w800,
-                                letterSpacing: 1.5,
-                                color: p.accent,
-                              ),
-                            ),
-                            const SizedBox(height: 1),
-                            Text(
-                              track.album,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 12,
-                                color: Colors.white.withValues(alpha: 0.65),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      IconButton(
-                        onPressed: () => showTrackOptionsSheet(context, track),
-                        icon: const Icon(
-                          CupertinoIcons.ellipsis,
-                          color: Colors.white,
-                          size: 22,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 12),
-                  Expanded(
-                    child: AnimatedSwitcher(
-                      duration: const Duration(milliseconds: 300),
-                      child: _showLyrics
-                          ? _buildFullscreenLyrics(context, state, currentSec)
-                          : Center(
-                              key: const ValueKey('artwork'),
-                              child: AnimatedScale(
-                                scale: state.isPlaying ? 1.0 : 0.86,
-                                duration: const Duration(milliseconds: 340),
-                                curve: Curves.easeOutCubic,
-                                child: AnimatedContainer(
-                                  duration: const Duration(milliseconds: 340),
+                    const SizedBox(height: 12),
+                    Expanded(
+                      child: AnimatedSwitcher(
+                        duration: const Duration(milliseconds: 300),
+                        child: _showLyrics
+                            ? _buildFullscreenLyrics(context, state, currentSec)
+                            : Center(
+                                key: const ValueKey('artwork'),
+                                child: AnimatedScale(
+                                  scale: state.isPlaying ? 1.0 : 0.85,
+                                  duration: const Duration(milliseconds: 350),
                                   curve: Curves.easeOutCubic,
-                                  decoration: BoxDecoration(
-                                    borderRadius: BorderRadius.circular(20),
-                                    boxShadow: state.isPlaying
-                                        ? [
-                                            BoxShadow(
-                                              color:
-                                                  tint.withValues(alpha: 0.45),
-                                              blurRadius: 48,
-                                              spreadRadius: -6,
-                                              offset: const Offset(0, 18),
-                                            ),
-                                            BoxShadow(
-                                              color: Colors.black
-                                                  .withValues(alpha: 0.65),
-                                              blurRadius: 36,
-                                              offset: const Offset(0, 20),
-                                            ),
-                                          ]
-                                        : [
-                                            BoxShadow(
-                                              color: Colors.black
-                                                  .withValues(alpha: 0.4),
-                                              blurRadius: 18,
-                                              offset: const Offset(0, 8),
-                                            ),
-                                          ],
-                                  ),
-                                  child: Hero(
-                                    tag: 'now-playing-artwork-${track.id}',
+                                  child: AnimatedContainer(
+                                    duration: const Duration(milliseconds: 350),
+                                    curve: Curves.easeOutCubic,
+                                    decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(
+                                        state.isPlaying ? 20.0 : 16.0,
+                                      ),
+                                      boxShadow: state.isPlaying
+                                          ? [
+                                              BoxShadow(
+                                                color: dominant
+                                                    .withValues(alpha: 0.5),
+                                                blurRadius: 48,
+                                                spreadRadius: -6,
+                                                offset: const Offset(0, 18),
+                                              ),
+                                              BoxShadow(
+                                                color: Colors.black
+                                                    .withValues(alpha: 0.65),
+                                                blurRadius: 36,
+                                                offset: const Offset(0, 20),
+                                              ),
+                                            ]
+                                          : [
+                                              BoxShadow(
+                                                color: Colors.black
+                                                    .withValues(alpha: 0.4),
+                                                blurRadius: 18,
+                                                offset: const Offset(0, 8),
+                                              ),
+                                            ],
+                                    ),
                                     child: ArtworkImage(
                                       url: track.artworkUrl,
                                       size: maxArtSize,
-                                      borderRadius: 20,
+                                      borderRadius:
+                                          state.isPlaying ? 20.0 : 16.0,
+                                      memCacheSize: 900,
                                     ),
                                   ),
                                 ),
                               ),
-                            ),
-                    ),
-                  ),
-                  const SizedBox(height: 18),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Row(
-                              children: [
-                                if (state.isPlaying) ...[
-                                  MiniEqualizer(color: p.accent, height: 14),
-                                  const SizedBox(width: 8),
-                                ],
-                                Expanded(
-                                  child: Text(
-                                    track.title,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: const TextStyle(
-                                      fontSize: 21,
-                                      fontWeight: FontWeight.w800,
-                                      letterSpacing: -0.4,
-                                      color: Colors.white,
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
-                            const SizedBox(height: 3),
-                            Text(
-                              track.artist,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                fontSize: 14.5,
-                                color: Colors.white.withValues(alpha: 0.7),
-                              ),
-                            ),
-                          ],
-                        ),
                       ),
-                      if (dlProgress != null)
-                        Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 10),
-                          child: SizedBox(
-                            width: 22,
-                            height: 22,
-                            child: CircularProgressIndicator(
-                              value: dlProgress / 100.0,
-                              strokeWidth: 2.4,
-                              color: p.accent,
+                    ),
+                    const SizedBox(height: 18),
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  if (state.isPlaying) ...[
+                                    MiniEqualizer(color: p.accent, height: 14),
+                                    const SizedBox(width: 8),
+                                  ],
+                                  Expanded(
+                                    child: Text(
+                                      track.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: const TextStyle(
+                                        fontSize: 21,
+                                        fontWeight: FontWeight.w800,
+                                        letterSpacing: -0.4,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 3),
+                              Text(
+                                track.artist,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(
+                                  fontSize: 14.5,
+                                  color: Colors.white.withValues(alpha: 0.7),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (dlProgress != null)
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 10),
+                            child: SizedBox(
+                              width: 22,
+                              height: 22,
+                              child: CircularProgressIndicator(
+                                value: dlProgress / 100.0,
+                                strokeWidth: 2.4,
+                                color: p.accent,
+                              ),
+                            ),
+                          )
+                        else
+                          IconButton(
+                            onPressed: () {
+                              if (isDownloaded) {
+                                state.deleteDownload(track.id);
+                              } else {
+                                state.downloadTrack(track);
+                              }
+                            },
+                            icon: Icon(
+                              isDownloaded
+                                  ? CupertinoIcons.checkmark_circle_fill
+                                  : CupertinoIcons.arrow_down_circle,
+                              color: isDownloaded
+                                  ? p.accent
+                                  : Colors.white.withValues(alpha: 0.7),
+                              size: 24,
                             ),
                           ),
-                        )
-                      else
                         IconButton(
-                          onPressed: () {
-                            if (isDownloaded) {
-                              state.deleteDownload(track.id);
-                            } else {
-                              state.downloadTrack(track);
-                            }
-                          },
+                          onPressed: () => state.toggleLike(track),
                           icon: Icon(
-                            isDownloaded
-                                ? CupertinoIcons.checkmark_circle_fill
-                                : CupertinoIcons.arrow_down_circle,
-                            color: isDownloaded
+                            isLiked
+                                ? CupertinoIcons.heart_fill
+                                : CupertinoIcons.heart,
+                            color: isLiked
                                 ? p.accent
                                 : Colors.white.withValues(alpha: 0.7),
                             size: 24,
                           ),
                         ),
-                      IconButton(
-                        onPressed: () => state.toggleLike(track),
-                        icon: Icon(
-                          isLiked
-                              ? CupertinoIcons.heart_fill
-                              : CupertinoIcons.heart,
-                          color: isLiked
-                              ? p.accent
-                              : Colors.white.withValues(alpha: 0.7),
-                          size: 24,
+                      ],
+                    ),
+                    const SizedBox(height: 10),
+                    SliderTheme(
+                      data: SliderTheme.of(context).copyWith(
+                        trackHeight: 3.0,
+                        activeTrackColor: Colors.white,
+                        inactiveTrackColor:
+                            Colors.white.withValues(alpha: 0.22),
+                        thumbColor: Colors.white,
+                        thumbShape: const RoundSliderThumbShape(
+                          enabledThumbRadius: 5.5,
+                        ),
+                        overlayShape: const RoundSliderOverlayShape(
+                          overlayRadius: 13,
                         ),
                       ),
-                    ],
-                  ),
-                  const SizedBox(height: 10),
-                  SliderTheme(
-                    data: SliderTheme.of(context).copyWith(
-                      trackHeight: 3.0,
-                      activeTrackColor: Colors.white,
-                      inactiveTrackColor: Colors.white.withValues(alpha: 0.22),
-                      thumbColor: Colors.white,
-                      thumbShape: const RoundSliderThumbShape(
-                        enabledThumbRadius: 5.5,
-                      ),
-                      overlayShape: const RoundSliderOverlayShape(
-                        overlayRadius: 13,
+                      child: Slider(
+                        min: 0,
+                        max: totalSec,
+                        value: currentSec,
+                        onChangeStart: (_) => HapticFeedback.selectionClick(),
+                        onChanged: (v) => setState(() => _dragValue = v),
+                        onChangeEnd: (v) {
+                          HapticFeedback.selectionClick();
+                          state.seekTo(
+                            Duration(milliseconds: (v * 1000).round()),
+                          );
+                          setState(() => _dragValue = null);
+                        },
                       ),
                     ),
-                    child: Slider(
-                      min: 0,
-                      max: totalSec,
-                      value: currentSec,
-                      onChanged: (v) => setState(() => _dragValue = v),
-                      onChangeEnd: (v) {
-                        state.seekTo(
-                          Duration(milliseconds: (v * 1000).round()),
-                        );
-                        setState(() => _dragValue = null);
-                      },
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      child: Row(
+                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                        children: [
+                          Text(
+                            formatDurationSeconds(currentSec.round()),
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: Colors.white.withValues(alpha: 0.65),
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                          Text(
+                            formatDurationSeconds(totalSec.round()),
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              color: Colors.white.withValues(alpha: 0.65),
+                              fontFeatures: const [
+                                FontFeature.tabularFigures(),
+                              ],
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 4),
-                    child: Row(
+                    const SizedBox(height: 12),
+                    Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          formatDurationSeconds(currentSec.round()),
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: Colors.white.withValues(alpha: 0.65),
-                            fontFeatures: const [
-                              FontFeature.tabularFigures(),
-                            ],
+                        IconButton(
+                          onPressed: state.toggleShuffle,
+                          icon: Icon(
+                            CupertinoIcons.shuffle,
+                            size: 21,
+                            color: state.isShuffle
+                                ? p.accent
+                                : Colors.white.withValues(alpha: 0.65),
                           ),
                         ),
-                        Text(
-                          formatDurationSeconds(totalSec.round()),
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            color: Colors.white.withValues(alpha: 0.65),
-                            fontFeatures: const [
-                              FontFeature.tabularFigures(),
-                            ],
+                        IconButton(
+                          onPressed: state.skipPrevious,
+                          icon: const Icon(
+                            CupertinoIcons.backward_end_fill,
+                            size: 30,
+                            color: Colors.white,
+                          ),
+                        ),
+                        state.isLoadingStream
+                            ? Container(
+                                width: 66,
+                                height: 66,
+                                decoration: BoxDecoration(
+                                  shape: BoxShape.circle,
+                                  color: p.accent,
+                                  boxShadow: p.accentGlowShadows,
+                                ),
+                                child: Center(
+                                  child: SizedBox(
+                                    width: 24,
+                                    height: 24,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2.5,
+                                      color: p.accentContrast,
+                                    ),
+                                  ),
+                                ),
+                              )
+                            : GlowPlayCircle(
+                                isPlaying: state.isPlaying,
+                                size: 66,
+                                onTap: state.togglePlayPause,
+                              ),
+                        IconButton(
+                          onPressed: state.skipNext,
+                          icon: const Icon(
+                            CupertinoIcons.forward_end_fill,
+                            size: 30,
+                            color: Colors.white,
+                          ),
+                        ),
+                        IconButton(
+                          onPressed: state.cycleRepeatMode,
+                          icon: Icon(
+                            state.repeatMode == RepeatMode.one
+                                ? CupertinoIcons.repeat_1
+                                : CupertinoIcons.repeat,
+                            size: 21,
+                            color: state.repeatMode != RepeatMode.off
+                                ? p.accent
+                                : Colors.white.withValues(alpha: 0.65),
                           ),
                         ),
                       ],
                     ),
-                  ),
-                  const SizedBox(height: 12),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      IconButton(
-                        onPressed: state.toggleShuffle,
-                        icon: Icon(
-                          CupertinoIcons.shuffle,
-                          size: 21,
-                          color: state.isShuffle
-                              ? p.accent
-                              : Colors.white.withValues(alpha: 0.65),
+                    const SizedBox(height: 18),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+                      children: [
+                        _nowPlayingActionPill(
+                          icon: CupertinoIcons.quote_bubble_fill,
+                          label: 'Lời bài hát',
+                          active: _showLyrics,
+                          accent: p.accent,
+                          onTap: () {
+                            HapticFeedback.lightImpact();
+                            setState(() => _showLyrics = !_showLyrics);
+                          },
                         ),
-                      ),
-                      IconButton(
-                        onPressed: state.skipPrevious,
-                        icon: const Icon(
-                          CupertinoIcons.backward_end_fill,
-                          size: 30,
-                          color: Colors.white,
+                        _nowPlayingActionPill(
+                          icon: CupertinoIcons.list_bullet,
+                          label: 'Danh sách chờ (${state.queue.length})',
+                          active: false,
+                          accent: p.accent,
+                          onTap: () {
+                            HapticFeedback.lightImpact();
+                            _showQueueSheet(context);
+                          },
                         ),
-                      ),
-                      state.isLoadingStream
-                          ? Container(
-                              width: 66,
-                              height: 66,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: p.accent,
-                                boxShadow: p.accentGlowShadows,
-                              ),
-                              child: Center(
-                                child: SizedBox(
-                                  width: 24,
-                                  height: 24,
-                                  child: CircularProgressIndicator(
-                                    strokeWidth: 2.5,
-                                    color: p.accentContrast,
-                                  ),
-                                ),
-                              ),
-                            )
-                          : GlowPlayCircle(
-                              isPlaying: state.isPlaying,
-                              size: 66,
-                              onTap: state.togglePlayPause,
-                            ),
-                      IconButton(
-                        onPressed: state.skipNext,
-                        icon: const Icon(
-                          CupertinoIcons.forward_end_fill,
-                          size: 30,
-                          color: Colors.white,
-                        ),
-                      ),
-                      IconButton(
-                        onPressed: state.cycleRepeatMode,
-                        icon: Icon(
-                          state.repeatMode == RepeatMode.one
-                              ? CupertinoIcons.repeat_1
-                              : CupertinoIcons.repeat,
-                          size: 21,
-                          color: state.repeatMode != RepeatMode.off
-                              ? p.accent
-                              : Colors.white.withValues(alpha: 0.65),
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 18),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                    children: [
-                      _nowPlayingActionPill(
-                        icon: CupertinoIcons.quote_bubble_fill,
-                        label: 'Lời bài hát',
-                        active: _showLyrics,
-                        accent: p.accent,
-                        onTap: () => setState(() => _showLyrics = !_showLyrics),
-                      ),
-                      _nowPlayingActionPill(
-                        icon: CupertinoIcons.list_bullet,
-                        label: 'Danh sách chờ (${state.queue.length})',
-                        active: false,
-                        accent: p.accent,
-                        onTap: () => _showQueueSheet(context),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 16),
-                ],
+                      ],
+                    ),
+                    const SizedBox(height: 16),
+                  ],
+                ),
               ),
             ),
           ),
@@ -563,9 +606,12 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
             final blurSigma = isActive ? 0.0 : (distance > 2 ? 1.4 : 0.6);
 
             return GestureDetector(
-              onTap: () => state.seekTo(
-                Duration(milliseconds: (line.time * 1000).round()),
-              ),
+              onTap: () {
+                HapticFeedback.selectionClick();
+                state.seekTo(
+                  Duration(milliseconds: (line.time * 1000).round()),
+                );
+              },
               child: Padding(
                 padding: const EdgeInsets.symmetric(vertical: 12),
                 child: ImageFiltered(
@@ -641,81 +687,83 @@ class _NowPlayingScreenState extends State<NowPlayingScreen> {
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: Colors.transparent,
-      builder: (ctx) {
-        final state = ctx.watch<AppState>();
-        return ResponsiveCenter(
-          maxWidth: 640,
-          child: ClipRRect(
-            borderRadius:
-                const BorderRadius.vertical(top: Radius.circular(24)),
-            child: BackdropFilter(
-              filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
-              child: Container(
-                height: MediaQuery.of(context).size.height * 0.58,
-                decoration: BoxDecoration(
-                  color: p.glassSurface,
-                  borderRadius:
-                      const BorderRadius.vertical(top: Radius.circular(24)),
-                  border: Border.all(color: p.border),
-                ),
-                child: SafeArea(
-                  child: Column(
-                    children: [
-                      const SizedBox(height: 12),
-                      Container(
-                        width: 36,
-                        height: 4,
-                        decoration: BoxDecoration(
-                          color: p.textSecondary.withValues(alpha: 0.35),
-                          borderRadius: BorderRadius.circular(2),
+      builder: (_) => Consumer(
+        builder: (ctx, ref, __) {
+          final state = ref.watch(appStateProvider);
+          return ResponsiveCenter(
+            maxWidth: 640,
+            child: ClipRRect(
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(24)),
+              child: BackdropFilter(
+                filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
+                child: Container(
+                  height: MediaQuery.of(context).size.height * 0.58,
+                  decoration: BoxDecoration(
+                    color: p.glassSurface,
+                    borderRadius:
+                        const BorderRadius.vertical(top: Radius.circular(24)),
+                    border: Border.all(color: p.border),
+                  ),
+                  child: SafeArea(
+                    child: Column(
+                      children: [
+                        const SizedBox(height: 12),
+                        Container(
+                          width: 36,
+                          height: 4,
+                          decoration: BoxDecoration(
+                            color: p.textSecondary.withValues(alpha: 0.35),
+                            borderRadius: BorderRadius.circular(2),
+                          ),
                         ),
-                      ),
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(18, 14, 18, 10),
-                        child: Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            Text(
-                              'Danh sách chờ (${state.queue.length})',
-                              style: TextStyle(
-                                fontSize: 16,
-                                fontWeight: FontWeight.w800,
-                                color: p.textPrimary,
-                              ),
-                            ),
-                          ],
-                        ),
-                      ),
-                      Divider(color: p.border, height: 1),
-                      Expanded(
-                        child: ListView.builder(
-                          padding: const EdgeInsets.all(10),
-                          itemCount: state.queue.length,
-                          itemBuilder: (_, idx) {
-                            final t = state.queue[idx];
-                            return TrackTile(
-                              track: t,
-                              contextQueue: state.queue,
-                              trailing: IconButton(
-                                icon: Icon(
-                                  CupertinoIcons.xmark,
-                                  size: 16,
-                                  color: p.textSecondary,
+                        Padding(
+                          padding: const EdgeInsets.fromLTRB(18, 14, 18, 10),
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Text(
+                                'Danh sách chờ (${state.queue.length})',
+                                style: TextStyle(
+                                  fontSize: 16,
+                                  fontWeight: FontWeight.w800,
+                                  color: p.textPrimary,
                                 ),
-                                onPressed: () => state.removeFromQueue(t.id),
                               ),
-                            );
-                          },
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
+                        Divider(color: p.border, height: 1),
+                        Expanded(
+                          child: ListView.builder(
+                            padding: const EdgeInsets.all(10),
+                            itemCount: state.queue.length,
+                            itemBuilder: (_, idx) {
+                              final t = state.queue[idx];
+                              return TrackTile(
+                                track: t,
+                                contextQueue: state.queue,
+                                trailing: IconButton(
+                                  icon: Icon(
+                                    CupertinoIcons.xmark,
+                                    size: 16,
+                                    color: p.textSecondary,
+                                  ),
+                                  onPressed: () => state.removeFromQueue(t.id),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ],
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-        );
-      },
+          );
+        },
+      ),
     );
   }
 }

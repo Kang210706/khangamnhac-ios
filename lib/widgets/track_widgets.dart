@@ -2,7 +2,8 @@ import 'dart:ui';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
@@ -20,6 +21,7 @@ class ArtworkImage extends StatelessWidget {
   final double size;
   final double borderRadius;
   final bool isCircle;
+  final int memCacheSize;
 
   const ArtworkImage({
     super.key,
@@ -27,6 +29,7 @@ class ArtworkImage extends StatelessWidget {
     required this.size,
     this.borderRadius = 10,
     this.isCircle = false,
+    this.memCacheSize = 240,
   });
 
   @override
@@ -38,6 +41,9 @@ class ArtworkImage extends StatelessWidget {
       width: size,
       height: size,
       fit: BoxFit.cover,
+      memCacheWidth: memCacheSize,
+      memCacheHeight: memCacheSize,
+      fadeInDuration: const Duration(milliseconds: 150),
       placeholder: (_, __) => Container(
         width: size,
         height: size,
@@ -148,12 +154,13 @@ class _MiniEqualizerState extends State<MiniEqualizer>
   }
 }
 
-class TrackTile extends StatefulWidget {
+class TrackTile extends ConsumerStatefulWidget {
   final Track track;
   final List<Track>? contextQueue;
   final int? rankIndex;
   final Widget? trailing;
   final bool appleMusicStyle;
+  final VoidCallback? onTapOverride;
 
   const TrackTile({
     super.key,
@@ -162,13 +169,14 @@ class TrackTile extends StatefulWidget {
     this.rankIndex,
     this.trailing,
     this.appleMusicStyle = false,
+    this.onTapOverride,
   });
 
   @override
-  State<TrackTile> createState() => _TrackTileState();
+  ConsumerState<TrackTile> createState() => _TrackTileState();
 }
 
-class _TrackTileState extends State<TrackTile> {
+class _TrackTileState extends ConsumerState<TrackTile> {
   bool _hovered = false;
   bool _pressed = false;
 
@@ -177,7 +185,7 @@ class _TrackTileState extends State<TrackTile> {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final state = context.watch<AppState>();
+    final state = ref.watch(appStateProvider);
     final isCurrent = state.currentTrack?.id == widget.track.id;
     final isPlaying = isCurrent && state.isPlaying;
     final isLiked = state.likedTrackIds.contains(widget.track.id);
@@ -189,11 +197,18 @@ class _TrackTileState extends State<TrackTile> {
       onExit: (_) => setState(() => _hovered = false),
       child: GestureDetector(
         onTap: () {
-          if (isCurrent) {
+          HapticFeedback.lightImpact();
+          if (widget.onTapOverride != null) {
+            widget.onTapOverride!();
+          } else if (isCurrent) {
             state.togglePlayPause();
           } else {
             state.playTrack(widget.track, contextQueue: widget.contextQueue);
           }
+        },
+        onLongPress: () {
+          HapticFeedback.selectionClick();
+          showTrackOptionsSheet(context, state, widget.track);
         },
         onTapDown: (_) => setState(() => _pressed = true),
         onTapUp: (_) => setState(() => _pressed = false),
@@ -272,7 +287,9 @@ class _TrackTileState extends State<TrackTile> {
                   children: [
                     Container(
                       decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(10),
+                        borderRadius: BorderRadius.circular(
+                          widget.appleMusicStyle ? 8 : 10,
+                        ),
                         boxShadow: [
                           BoxShadow(
                             color: Colors.black
@@ -286,6 +303,7 @@ class _TrackTileState extends State<TrackTile> {
                         url: widget.track.artworkUrl,
                         size: 48,
                         borderRadius: widget.appleMusicStyle ? 8 : 10,
+                        memCacheSize: 240,
                       ),
                     ),
                     AnimatedOpacity(
@@ -297,7 +315,9 @@ class _TrackTileState extends State<TrackTile> {
                         height: 48,
                         decoration: BoxDecoration(
                           color: Colors.black.withValues(alpha: 0.52),
-                          borderRadius: BorderRadius.circular(10),
+                          borderRadius: BorderRadius.circular(
+                            widget.appleMusicStyle ? 8 : 10,
+                          ),
                         ),
                         child: Center(
                           child: AnimatedScale(
@@ -378,8 +398,10 @@ class _TrackTileState extends State<TrackTile> {
                   widget.trailing!
                 else if (widget.appleMusicStyle)
                   IconButton(
-                    onPressed: () =>
-                        showTrackOptionsSheet(context, widget.track),
+                    onPressed: () {
+                      HapticFeedback.selectionClick();
+                      showTrackOptionsSheet(context, state, widget.track);
+                    },
                     iconSize: 20,
                     visualDensity: VisualDensity.compact,
                     icon: Icon(
@@ -410,7 +432,10 @@ class _TrackTileState extends State<TrackTile> {
                     ),
                   ),
                   IconButton(
-                    onPressed: () => showTrackOptionsSheet(context, widget.track),
+                    onPressed: () {
+                      HapticFeedback.selectionClick();
+                      showTrackOptionsSheet(context, state, widget.track);
+                    },
                     iconSize: 19,
                     visualDensity: VisualDensity.compact,
                     icon: Icon(
@@ -428,7 +453,7 @@ class _TrackTileState extends State<TrackTile> {
   }
 }
 
-class AlbumMediaCard extends StatelessWidget {
+class AlbumMediaCard extends ConsumerWidget {
   final Track track;
   final List<Track> contextQueue;
   final double? width;
@@ -441,9 +466,9 @@ class AlbumMediaCard extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final p = context.palette;
-    final state = context.watch<AppState>();
+    final state = ref.watch(appStateProvider);
     final isCurrent = state.currentTrack?.id == track.id;
     final isPlaying = isCurrent && state.isPlaying;
 
@@ -454,6 +479,7 @@ class AlbumMediaCard extends StatelessWidget {
         padding: const EdgeInsets.all(11),
         isSelected: isCurrent,
         onTap: () {
+          HapticFeedback.lightImpact();
           if (isCurrent) {
             state.togglePlayPause();
           } else {
@@ -489,6 +515,7 @@ class AlbumMediaCard extends StatelessWidget {
                             url: track.artworkUrl,
                             size: side,
                             borderRadius: 12,
+                            memCacheSize: 240,
                           ),
                         ),
                         Positioned(
@@ -508,6 +535,7 @@ class AlbumMediaCard extends StatelessWidget {
                                 isPlaying: isPlaying,
                                 size: 38,
                                 onTap: () {
+                                  HapticFeedback.lightImpact();
                                   if (isCurrent) {
                                     state.togglePlayPause();
                                   } else {
@@ -566,9 +594,12 @@ class AlbumMediaCard extends StatelessWidget {
   }
 }
 
-Future<void> showTrackOptionsSheet(BuildContext context, Track track) async {
+Future<void> showTrackOptionsSheet(
+  BuildContext context,
+  AppState state,
+  Track track,
+) async {
   final p = context.palette;
-  final state = context.read<AppState>();
   final isLiked = state.likedTrackIds.contains(track.id);
   final isDownloaded = state.downloadedTrackIds.contains(track.id);
 
@@ -579,7 +610,7 @@ Future<void> showTrackOptionsSheet(BuildContext context, Track track) async {
       return ClipRRect(
         borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
         child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+          filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
           child: Container(
             decoration: BoxDecoration(
               color: p.glassSurface,
@@ -670,7 +701,7 @@ Future<void> showTrackOptionsSheet(BuildContext context, Track track) async {
                       ),
                       onTap: () {
                         Navigator.pop(ctx);
-                        showAddToPlaylistSheet(context, track);
+                        showAddToPlaylistSheet(context, state, track);
                       },
                     ),
                     ListTile(
@@ -723,9 +754,12 @@ Future<void> showTrackOptionsSheet(BuildContext context, Track track) async {
   );
 }
 
-Future<void> showAddToPlaylistSheet(BuildContext context, Track track) async {
+Future<void> showAddToPlaylistSheet(
+  BuildContext context,
+  AppState state,
+  Track track,
+) async {
   final p = context.palette;
-  final state = context.read<AppState>();
 
   await showModalBottomSheet<void>(
     context: context,
@@ -735,7 +769,7 @@ Future<void> showAddToPlaylistSheet(BuildContext context, Track track) async {
       return ClipRRect(
         borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
         child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+          filter: ImageFilter.blur(sigmaX: 24, sigmaY: 24),
           child: Container(
             decoration: BoxDecoration(
               color: p.glassSurface,
@@ -766,6 +800,7 @@ Future<void> showAddToPlaylistSheet(BuildContext context, Track track) async {
                             Navigator.pop(ctx);
                             showCreatePlaylistDialog(
                               context,
+                              state,
                               initialTrack: track,
                             );
                           },
@@ -850,12 +885,12 @@ Future<void> showAddToPlaylistSheet(BuildContext context, Track track) async {
 }
 
 Future<void> showCreatePlaylistDialog(
-  BuildContext context, {
+  BuildContext context,
+  AppState state, {
   Track? initialTrack,
 }) async {
   final p = context.palette;
   final controller = TextEditingController();
-  final state = context.read<AppState>();
 
   await showDialog<void>(
     context: context,
@@ -923,4 +958,5 @@ Future<void> showCreatePlaylistDialog(
       );
     },
   );
+  controller.dispose();
 }

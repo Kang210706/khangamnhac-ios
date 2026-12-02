@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:path_provider/path_provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/music_models.dart';
-import 'music_api_service.dart';
+import 'youtube_stream_service.dart';
 
 class OfflineDownloadService {
   static const String _storageKey = 'khang_music_downloads_v1';
@@ -40,7 +40,8 @@ class OfflineDownloadService {
     Track track, {
     required void Function(int percent) onProgress,
   }) async {
-    final streamInfo = await MusicApiService.resolveAudioStreamInfo(track);
+    final streamInfo =
+        await YoutubeStreamService.instance.resolveAudioStreamInfo(track);
     if (streamInfo == null) return null;
 
     final dir = await getApplicationDocumentsDirectory();
@@ -50,7 +51,8 @@ class OfflineDownloadService {
     }
 
     final safeId = track.id.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
-    final ext = streamInfo.container.name.toLowerCase() == 'mp4' ? 'm4a' : 'webm';
+    final ext =
+        streamInfo.container.name.toLowerCase() == 'mp4' ? 'm4a' : 'webm';
     final file = File('${folder.path}/$safeId.$ext');
 
     final sink = file.openWrite();
@@ -58,7 +60,8 @@ class OfflineDownloadService {
     int received = 0;
 
     try {
-      await for (final chunk in MusicApiService.openAudioByteStream(streamInfo)) {
+      await for (final chunk
+          in YoutubeStreamService.instance.openAudioByteStream(streamInfo)) {
         sink.add(chunk);
         received += chunk.length;
         if (totalBytes > 0) {

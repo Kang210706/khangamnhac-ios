@@ -1,6 +1,8 @@
+import 'dart:async';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
-import 'package:provider/provider.dart';
+import 'package:flutter/services.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
@@ -8,7 +10,7 @@ import '../widgets/glass_components.dart';
 import '../widgets/khang_logo.dart';
 import '../widgets/track_widgets.dart';
 
-class HomeScreen extends StatefulWidget {
+class HomeScreen extends ConsumerStatefulWidget {
   final VoidCallback? onOpenStats;
   final VoidCallback? onOpenSettings;
 
@@ -19,11 +21,20 @@ class HomeScreen extends StatefulWidget {
   });
 
   @override
-  State<HomeScreen> createState() => _HomeScreenState();
+  ConsumerState<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> {
+class _HomeScreenState extends ConsumerState<HomeScreen> {
   String _selectedFilter = 'Tất cả';
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      unawaited(ref.read(appStateProvider).refreshHomeFeed(silent: true));
+    });
+  }
 
   String _greetingVi() {
     final hour = DateTime.now().hour;
@@ -36,7 +47,7 @@ class _HomeScreenState extends State<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final state = context.watch<AppState>();
+    final state = ref.watch(appStateProvider);
 
     final vnShelf = state.homeShelves
         .where((s) => s.id == 'rss-vn-songs')
@@ -47,10 +58,16 @@ class _HomeScreenState extends State<HomeScreen> {
 
     final trendingTracks = vnShelf?.tracks ?? const <Track>[];
     final globalTracks = globalShelf?.tracks ?? const <Track>[];
+    final recommendedTracks = state.recommendedTracks;
 
     final quickSix = <Track>[];
     final seenQuick = <String>{};
-    for (final t in [...state.history, ...state.likedSongs, ...trendingTracks]) {
+    for (final t in [
+      ...state.history,
+      ...state.likedSongs,
+      ...recommendedTracks,
+      ...trendingTracks,
+    ]) {
       if (seenQuick.add(t.id)) {
         quickSix.add(t);
         if (quickSix.length == 6) break;
@@ -60,9 +77,14 @@ class _HomeScreenState extends State<HomeScreen> {
     final featuredTrack = _selectedFilter == 'Podcast / Chill' &&
             globalTracks.isNotEmpty
         ? globalTracks.first
-        : (state.history.isNotEmpty
-            ? state.history.first
-            : (trendingTracks.isNotEmpty ? trendingTracks.first : null));
+        : (recommendedTracks.isNotEmpty
+            ? recommendedTracks.first
+            : (state.history.isNotEmpty
+                ? state.history.first
+                : (trendingTracks.isNotEmpty ? trendingTracks.first : null)));
+
+    final showInitialSkeleton =
+        state.homeShelves.isEmpty && recommendedTracks.isEmpty;
 
     return AmbientStudioBackdrop(
       child: SafeArea(
@@ -75,7 +97,7 @@ class _HomeScreenState extends State<HomeScreen> {
             return RefreshIndicator(
               color: p.accent,
               backgroundColor: p.panel,
-              onRefresh: state.refreshHome,
+              onRefresh: () => state.refreshHomeFeed(silent: false),
               child: SingleChildScrollView(
                 physics: const AlwaysScrollableScrollPhysics(),
                 child: ResponsiveCenter(
@@ -140,21 +162,18 @@ class _HomeScreenState extends State<HomeScreen> {
                                 child: InteractiveFilterChip(
                                   label: chip,
                                   selected: _selectedFilter == chip,
-                                  onTap: () =>
-                                      setState(() => _selectedFilter = chip),
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    setState(() => _selectedFilter = chip);
+                                  },
                                 ),
                               );
                             }).toList(),
                           ),
                         ),
                         const SizedBox(height: 18),
-                        if (state.isLoadingHome && state.homeShelves.isEmpty)
-                          Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 56),
-                            child: Center(
-                              child: CircularProgressIndicator(color: p.accent),
-                            ),
-                          )
+                        if (showInitialSkeleton)
+                          _HomeShimmerSkeleton(isWide: isWide)
                         else ...[
                           if (quickSix.isNotEmpty) ...[
                             GridView.builder(
@@ -178,9 +197,19 @@ class _HomeScreenState extends State<HomeScreen> {
                           if (featuredTrack != null) ...[
                             _ForYouSpotlightBanner(
                               featuredTrack: featuredTrack,
-                              contextTracks: trendingTracks.isNotEmpty
-                                  ? trendingTracks
-                                  : [featuredTrack],
+                              contextTracks: recommendedTracks.isNotEmpty
+                                  ? recommendedTracks
+                                  : (trendingTracks.isNotEmpty
+                                      ? trendingTracks
+                                      : [featuredTrack]),
+                              isWide: isWide,
+                            ),
+                            const SizedBox(height: 26),
+                          ],
+                          if (recommendedTracks.length > 1) ...[
+                            _ShelfSection(
+                              title: 'Gợi ý theo gu của bạn',
+                              tracks: recommendedTracks.take(10).toList(),
                               isWide: isWide,
                             ),
                             const SizedBox(height: 26),
@@ -216,10 +245,13 @@ class _HomeScreenState extends State<HomeScreen> {
                                 InteractiveFilterChip(
                                   label: 'Phát tất cả',
                                   selected: false,
-                                  onTap: () => state.playTrack(
-                                    trendingTracks.first,
-                                    contextQueue: trendingTracks,
-                                  ),
+                                  onTap: () {
+                                    HapticFeedback.lightImpact();
+                                    state.playTrack(
+                                      trendingTracks.first,
+                                      contextQueue: trendingTracks,
+                                    );
+                                  },
                                 ),
                               ],
                             ),
@@ -313,6 +345,90 @@ class _HomeScreenState extends State<HomeScreen> {
   }
 }
 
+class _HomeShimmerSkeleton extends StatefulWidget {
+  final bool isWide;
+
+  const _HomeShimmerSkeleton({required this.isWide});
+
+  @override
+  State<_HomeShimmerSkeleton> createState() => _HomeShimmerSkeletonState();
+}
+
+class _HomeShimmerSkeletonState extends State<_HomeShimmerSkeleton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 1100),
+    )..repeat(reverse: true);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return AnimatedBuilder(
+      animation: _controller,
+      builder: (_, __) {
+        final alpha = 0.05 + (_controller.value * 0.06);
+        final color = p.isLight
+            ? Colors.black.withValues(alpha: alpha)
+            : Colors.white.withValues(alpha: alpha);
+        return Column(
+          children: [
+            GridView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                crossAxisCount: widget.isWide ? 3 : 2,
+                mainAxisSpacing: 8,
+                crossAxisSpacing: 8,
+                mainAxisExtent: 58,
+              ),
+              itemCount: 6,
+              itemBuilder: (_, __) => Container(
+                decoration: BoxDecoration(
+                  color: color,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+            ),
+            const SizedBox(height: 20),
+            Container(
+              height: 150,
+              decoration: BoxDecoration(
+                color: color,
+                borderRadius: BorderRadius.circular(16),
+              ),
+            ),
+            const SizedBox(height: 20),
+            ...List.generate(
+              5,
+              (_) => Container(
+                height: 60,
+                margin: const EdgeInsets.only(bottom: 8),
+                decoration: BoxDecoration(
+                  color: color,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
+
 class _HeaderQuickAction extends StatefulWidget {
   final IconData icon;
   final String tooltip;
@@ -343,7 +459,10 @@ class _HeaderQuickActionState extends State<_HeaderQuickAction> {
       child: Tooltip(
         message: widget.tooltip,
         child: GestureDetector(
-          onTap: widget.onTap,
+          onTap: () {
+            HapticFeedback.lightImpact();
+            widget.onTap?.call();
+          },
           onTapDown: (_) => setState(() => _pressed = true),
           onTapUp: (_) => setState(() => _pressed = false),
           onTapCancel: () => setState(() => _pressed = false),
@@ -374,7 +493,7 @@ class _HeaderQuickActionState extends State<_HeaderQuickAction> {
   }
 }
 
-class _SpotifyQuickTile extends StatelessWidget {
+class _SpotifyQuickTile extends ConsumerWidget {
   final Track track;
   final List<Track> contextQueue;
 
@@ -384,9 +503,9 @@ class _SpotifyQuickTile extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final p = context.palette;
-    final state = context.watch<AppState>();
+    final state = ref.watch(appStateProvider);
     final isCurrent = state.currentTrack?.id == track.id;
     final isPlaying = isCurrent && state.isPlaying;
 
@@ -396,6 +515,7 @@ class _SpotifyQuickTile extends StatelessWidget {
       isSelected: isCurrent,
       padding: EdgeInsets.zero,
       onTap: () {
+        HapticFeedback.lightImpact();
         if (isCurrent) {
           state.togglePlayPause();
         } else {
@@ -406,7 +526,12 @@ class _SpotifyQuickTile extends StatelessWidget {
         borderRadius: BorderRadius.circular(10),
         child: Row(
           children: [
-            ArtworkImage(url: track.artworkUrl, size: 58, borderRadius: 0),
+            ArtworkImage(
+              url: track.artworkUrl,
+              size: 58,
+              borderRadius: 0,
+              memCacheSize: 240,
+            ),
             const SizedBox(width: 10),
             Expanded(
               child: Padding(
@@ -444,7 +569,7 @@ class _SpotifyQuickTile extends StatelessWidget {
   }
 }
 
-class _ForYouSpotlightBanner extends StatelessWidget {
+class _ForYouSpotlightBanner extends ConsumerWidget {
   final Track featuredTrack;
   final List<Track> contextTracks;
   final bool isWide;
@@ -456,9 +581,9 @@ class _ForYouSpotlightBanner extends StatelessWidget {
   });
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context, WidgetRef ref) {
     final p = context.palette;
-    final state = context.watch<AppState>();
+    final state = ref.watch(appStateProvider);
     final isCurrent = state.currentTrack?.id == featuredTrack.id;
     final isPlaying = isCurrent && state.isPlaying;
 
@@ -498,6 +623,7 @@ class _ForYouSpotlightBanner extends StatelessWidget {
       normalGradient: bannerGradient,
       hoverGradient: hoverGradient,
       onTap: () {
+        HapticFeedback.lightImpact();
         if (isCurrent) {
           state.togglePlayPause();
         } else {
@@ -528,6 +654,7 @@ class _ForYouSpotlightBanner extends StatelessWidget {
                   url: featuredTrack.artworkUrl,
                   size: artSize,
                   borderRadius: 12,
+                  memCacheSize: 240,
                 ),
               ),
             ),
@@ -585,6 +712,7 @@ class _ForYouSpotlightBanner extends StatelessWidget {
                         isPlaying: isPlaying,
                         size: 40,
                         onTap: () {
+                          HapticFeedback.lightImpact();
                           if (isCurrent) {
                             state.togglePlayPause();
                           } else {

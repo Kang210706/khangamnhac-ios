@@ -1,9 +1,10 @@
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import '../models/music_models.dart';
+import 'hive_cache_service.dart';
 
 class LyricsService {
-  static final Map<String, LyricsResult> _cache = {};
+  static final Map<String, LyricsResult> _memoryCache = {};
 
   static String _cleanQueryPart(String input) {
     return input
@@ -55,7 +56,8 @@ class LyricsService {
     lines.sort((a, b) => a.time.compareTo(b.time));
     final resolved = <LyricLine>[];
     for (int i = 0; i < lines.length; i++) {
-      final nextTime = i + 1 < lines.length ? lines[i + 1].time : lines[i].time + 5.0;
+      final nextTime =
+          i + 1 < lines.length ? lines[i + 1].time : lines[i].time + 5.0;
       resolved.add(
         LyricLine(
           time: lines[i].time,
@@ -68,12 +70,20 @@ class LyricsService {
   }
 
   static Future<LyricsResult> fetchLyrics(Track track) async {
-    if (_cache.containsKey(track.id)) {
-      return _cache[track.id]!;
-    }
-
     final cleanTitle = _cleanQueryPart(track.title);
     final cleanArtist = _cleanQueryPart(track.artist.split(',').first);
+    final cacheKey =
+        '${cleanTitle.toLowerCase()}|${cleanArtist.toLowerCase()}';
+
+    if (_memoryCache.containsKey(cacheKey)) {
+      return _memoryCache[cacheKey]!;
+    }
+
+    final hiveCached = HiveCacheService.getCachedLyrics(cacheKey);
+    if (hiveCached != null) {
+      _memoryCache[cacheKey] = hiveCached;
+      return hiveCached;
+    }
 
     try {
       final getUri = Uri.https('lrclib.net', '/api/get', {
@@ -86,7 +96,8 @@ class LyricsService {
         final json = jsonDecode(utf8.decode(res.bodyBytes));
         final result = _parseLrcResponse(json);
         if (!result.isEmpty) {
-          _cache[track.id] = result;
+          _memoryCache[cacheKey] = result;
+          await HiveCacheService.saveCachedLyrics(cacheKey, result);
           return result;
         }
       }
@@ -113,7 +124,8 @@ class LyricsService {
           if (best != null) {
             final result = _parseLrcResponse(best);
             if (!result.isEmpty) {
-              _cache[track.id] = result;
+              _memoryCache[cacheKey] = result;
+              await HiveCacheService.saveCachedLyrics(cacheKey, result);
               return result;
             }
           }
@@ -122,7 +134,7 @@ class LyricsService {
     } catch (_) {}
 
     const empty = LyricsResult();
-    _cache[track.id] = empty;
+    _memoryCache[cacheKey] = empty;
     return empty;
   }
 
@@ -135,7 +147,8 @@ class LyricsService {
         : <LyricLine>[];
     return LyricsResult(
       synced: synced,
-      plain: (plainRaw != null && plainRaw.trim().isNotEmpty) ? plainRaw : null,
+      plain:
+          (plainRaw != null && plainRaw.trim().isNotEmpty) ? plainRaw : null,
     );
   }
 }
