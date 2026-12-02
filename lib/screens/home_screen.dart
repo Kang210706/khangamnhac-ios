@@ -9,6 +9,7 @@ import '../theme/app_theme.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/khang_logo.dart';
 import '../widgets/track_widgets.dart';
+import 'album_detail_screen.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
   final VoidCallback? onOpenStats;
@@ -45,6 +46,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final recommendedTracks = ref.watch(
       appStateProvider.select((s) => s.recommendedTracks),
     );
+    const homeAlbums = <dynamic>[];
     final history = ref.watch(
       appStateProvider.select((s) => s.history),
     );
@@ -216,7 +218,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
                         sliver: SliverToBoxAdapter(
                           child: _ShelfSection(
-                            title: 'Gợi ý theo gu của bạn',
+                            title: 'Cùng Thế Hệ & Gu Của Bạn',
                             tracks: recommendedTracks.take(10).toList(),
                             isWide: isWide,
                           ),
@@ -292,9 +294,90 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           child: _ShelfSection(
                             title: _selectedFilter == 'Podcast / Chill'
                                 ? 'Tuyển chọn Chill & Quốc tế'
-                                : 'Nhạc Quốc Tế Thịnh Hành',
+                                : 'V-Pop Ballad & Indie Việt Nổi Bật',
                             tracks: globalTracks.take(10).toList(),
                             isWide: isWide,
+                          ),
+                        ),
+                      ),
+                    if (homeAlbums.isNotEmpty)
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
+                        sliver: SliverToBoxAdapter(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                'Album & EP Mới Phát Hành',
+                                style: AppleTypography.sectionTitle(
+                                  p.textPrimary,
+                                ),
+                              ),
+                              const SizedBox(height: 12),
+                              SizedBox(
+                                height: 204,
+                                child: ListView.separated(
+                                  scrollDirection: Axis.horizontal,
+                                  physics: const BouncingScrollPhysics(),
+                                  itemCount: homeAlbums.length,
+                                  separatorBuilder: (_, __) =>
+                                      const SizedBox(width: 14),
+                                  itemBuilder: (context, idx) {
+                                    final album = homeAlbums[idx];
+                                    return GestureDetector(
+                                      onTap: () {
+                                        HapticFeedback.lightImpact();
+                                        openAlbumDetailScreen(
+                                          context,
+                                          album: album,
+                                        );
+                                      },
+                                      child: SizedBox(
+                                        width: 140,
+                                        child: Column(
+                                          crossAxisAlignment:
+                                              CrossAxisAlignment.start,
+                                          children: [
+                                            ArtworkImage(
+                                              url: album.artworkUrl,
+                                              size: 140,
+                                              borderRadius: 12,
+                                              memCacheSize: 280,
+                                            ),
+                                            const SizedBox(height: 8),
+                                            Text(
+                                              album.title,
+                                              maxLines: 2,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontFamily:
+                                                    AppleTypography.displayFont,
+                                                fontSize: 13.5,
+                                                fontWeight: FontWeight.w600,
+                                                height: 1.2,
+                                                color: p.textPrimary,
+                                              ),
+                                            ),
+                                            const SizedBox(height: 2),
+                                            Text(
+                                              album.artist,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: TextStyle(
+                                                fontFamily:
+                                                    AppleTypography.textFont,
+                                                fontSize: 12,
+                                                color: p.textSecondary,
+                                              ),
+                                            ),
+                                          ],
+                                        ),
+                                      ),
+                                    );
+                                  },
+                                ),
+                              ),
+                            ],
                           ),
                         ),
                       ),
@@ -604,7 +687,7 @@ class _ForYouSpotlightBanner extends ConsumerWidget {
                 url: featuredTrack.artworkUrl,
                 size: artSize,
                 borderRadius: 12,
-                memCacheSize: 240,
+                memCacheSize: 1200,
               ),
             ),
             SizedBox(width: isWide ? 20 : 14),
