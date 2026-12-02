@@ -217,6 +217,8 @@ class YoutubeStreamService {
       final clients = <(String, YoutubeApiClient)>[
         ('ANDROID', YoutubeApiClient.android),
         ('IOS', YoutubeApiClient.ios),
+        ('ANDROID_VR', YoutubeApiClient.androidVr),
+        ('SAFARI', YoutubeApiClient.safari),
       ];
 
       for (final (name, client) in clients) {

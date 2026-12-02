@@ -1073,10 +1073,12 @@ class AppState extends ChangeNotifier {
     );
   }
 
-  Future<void> playFromSearch(Track track) async {
+  Future<void> playTrackFromSearch(Track track) async {
     _recordSearchedPlayedTrack(track);
     await playTrack(track, contextQueue: [track]);
   }
+
+  Future<void> playFromSearch(Track track) => playTrackFromSearch(track);
 
   Future<void> loadMoreRadioTracks() async {
     final seed = _queue.isNotEmpty ? _queue.last : _currentTrack;
@@ -1111,10 +1113,15 @@ class AppState extends ChangeNotifier {
         ..._sessionPlayedIds,
         ..._queue.map((t) => t.id),
       };
+      final excludedTitles = <String>{
+        ..._history.take(40).map((t) => DuplicateTrackGuard.normalizeTitle(t.title)),
+        ..._queue.map((t) => DuplicateTrackGuard.normalizeTitle(t.title)),
+      };
       final trendingPool = _homeShelves.expand((s) => s.tracks).toList();
       final additions = await AutoRadioService.fetchMoreTracks(
         seedTrack: seedTrack,
         excludedIds: excluded,
+        excludedNormalizedTitles: excludedTitles,
         trendingFallbackPool: trendingPool,
         count: targetCount,
       );
@@ -1257,6 +1264,10 @@ class AppState extends ChangeNotifier {
         );
         if (currentRequestId != _playRequestId) return;
         if (resolved == null || !resolved.isValid) {
+          _isLoadingStream = false;
+          _isBuffering = false;
+          _isPlaying = false;
+          notifyListeners();
           showNotice('Không tìm thấy luồng phát cho "${track.title}".');
           return;
         }

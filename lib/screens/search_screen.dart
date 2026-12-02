@@ -392,7 +392,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                         track: t,
                         appleMusicStyle: true,
                         onTapOverride: () {
-                          state.playFromSearch(t);
+                          state.playTrackFromSearch(t);
                           openNowPlayingSheet(context);
                         },
                       ),

@@ -5,176 +5,144 @@ import '../models/music_models.dart';
 import 'music_api_service.dart';
 import 'youtube_stream_service.dart';
 
-class ArtistEraGraph {
-  static const Map<String, List<String>> _clusters = {
-    'vpop_genz': [
+class DuplicateTrackGuard {
+  final Set<String> blockedVideoIds;
+  final Set<String> blockedNormalizedTitles;
+
+  DuplicateTrackGuard({
+    required Set<String> blockedVideoIds,
+    required Set<String> blockedNormalizedTitles,
+  })  : blockedVideoIds = Set<String>.from(blockedVideoIds),
+        blockedNormalizedTitles = Set<String>.from(blockedNormalizedTitles);
+
+  static String normalizeTitle(String raw) =>
+      MusicApiService.normalizeTitleForDedupe(raw);
+
+  bool acceptAndRecord(Track track) {
+    final validId = MusicApiService.extractValidVideoId(track.id);
+    if (validId == null || blockedVideoIds.contains(validId)) return false;
+
+    final normTitle = normalizeTitle(track.title);
+    if (normTitle.isEmpty || blockedNormalizedTitles.contains(normTitle)) {
+      return false;
+    }
+
+    blockedVideoIds.add(validId);
+    blockedNormalizedTitles.add(normTitle);
+    return true;
+  }
+}
+
+class GenreAndArtistRadioEngine {
+  static const Map<String, List<String>> _vibeClusters = {
+    'vpop_contemporary': [
+      'Sơn Tùng M-TP',
       'HIEUTHUHAI',
       'SOOBIN',
-      'Sơn Tùng M-TP',
-      'RPT MCK',
-      'tlinh',
       'Wren Evans',
       'GREY D',
       'Quang Hùng MasterD',
       'Dương Domic',
-      'Dangrangto',
-      'Rhyder',
-      'Obito',
-      'Low G',
       'AMEE',
       'MONO',
       'Phương Mỹ Chi',
+      'Tăng Duy Tân',
+      'Bích Phương',
+      'Hòa Minzy',
+      'Trúc Nhân',
     ],
-    'vpop_rap': [
+    'rap_rnb_viet': [
       'RPT MCK',
-      'HIEUTHUHAI',
       'tlinh',
       'Low G',
       'Obito',
+      'HIEUTHUHAI',
       'Dangrangto',
       'Rhyder',
+      'Wxrdie',
+      '24k.Right',
+      'Double2T',
+      'Gill',
+      'Andree Right Hand',
+      'Karik',
+      'Suboi',
       'Đen',
       'JustaTee',
       'Binz',
-      'Karik',
       'B Ray',
-      'Wxrdie',
-      '24k.Right',
     ],
-    'vpop_indie_ballad': [
+    'indie_ballad_viet': [
       'Vũ.',
       'Hoàng Dũng',
-      'GREY D',
+      'Thái Đinh',
+      'Chillies',
+      'Ngọt',
+      'Cá Hồi Hoang',
+      'Da LAB',
+      'Thịnh Suy',
       'Phan Mạnh Quỳnh',
       'Hà Anh Tuấn',
-      'Vũ Cát Tường',
       'Trung Quân',
-      'Hòa Minzy',
-      'Erik',
+      'Văn Mai Hương',
+      'Vũ Cát Tường',
+      'ERIK',
       'Đức Phúc',
       'Mỹ Tâm',
       'Noo Phước Thịnh',
-      'Bích Phương',
-      'Thịnh Suy',
-      'Ngọt',
-      'Cá Hồi Hoang',
+    ],
+    'usuk_pop': [
+      'The Weeknd',
+      'Taylor Swift',
+      'Billie Eilish',
+      'Bruno Mars',
+      'Ariana Grande',
+      'Justin Bieber',
+      'Dua Lipa',
+      'SZA',
+      'Charlie Puth',
+      'Ed Sheeran',
+    ],
+    'kpop': [
+      'BLACKPINK',
+      'NewJeans',
+      'aespa',
+      'BTS',
+      'Jungkook',
+      'ROSÉ',
+      'JENNIE',
+      'IU',
+      'BIGBANG',
+      'SEVENTEEN',
     ],
   };
 
-  static const List<String> hotVPopArtists = [
-    'Sơn Tùng M-TP',
-    'HIEUTHUHAI',
-    'SOOBIN',
-    'RPT MCK',
-    'tlinh',
-    'Wren Evans',
-    'GREY D',
-    'Quang Hùng MasterD',
-    'Dương Domic',
-    'Dangrangto',
-    'Rhyder',
-    'Obito',
-    'Low G',
-    'Vũ.',
-    'Hoàng Dũng',
-    'AMEE',
-    'MONO',
-    'Phương Mỹ Chi',
-  ];
-
-  static List<String> getPeersForArtist(String artistName) {
-    final lower = artistName.trim().toLowerCase();
-    final peers = <String>[];
-    for (final list in _clusters.values) {
-      final matched = list.any((a) =>
-          lower.contains(a.toLowerCase()) || a.toLowerCase().contains(lower));
-      if (matched) {
-        for (final a in list) {
-          if (a.toLowerCase() != lower && !peers.contains(a)) {
-            peers.add(a);
-          }
-        }
+  static String detectVibeCluster(Track track) {
+    final lowerArtist = track.artist.toLowerCase();
+    for (final entry in _vibeClusters.entries) {
+      if (entry.value.any((a) =>
+          lowerArtist.contains(a.toLowerCase()) ||
+          a.toLowerCase().contains(lowerArtist))) {
+        return entry.key;
       }
     }
-    if (peers.isEmpty) {
-      peers.addAll(hotVPopArtists);
+    if (MusicApiService.isVietnameseVPopTrack(track)) {
+      return 'vpop_contemporary';
     }
-    peers.shuffle(Random());
-    return peers;
-  }
-}
-
-class StrictOfficialTrackFilter {
-  static final RegExp _vietnameseRegex = RegExp(
-    r'[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]',
-    caseSensitive: false,
-  );
-  static final RegExp _cjkRegex =
-      RegExp(r'[\uAC00-\uD7AF\u3040-\u30FF\u4E00-\u9FFF]');
-
-  static const List<String> _bannedKeywords = [
-    'remix',
-    'speed up',
-    'sped up',
-    'nightcore',
-    'slowed',
-    'karaoke',
-    'cover',
-    'reaction',
-    'live',
-    'mashup',
-    'shorts',
-    '#shorts',
-    'teaser',
-    'trailer',
-    'beat chuẩn',
-    'instrumental',
-    'phỏng vấn',
-    'interview',
-    'review',
-    'nhạc chế',
-    'parody',
-  ];
-
-  static bool isVietnameseTrack(Track track) {
-    final text = '${track.title} ${track.artist}';
-    if (_vietnameseRegex.hasMatch(text)) return true;
-    final lower = track.artist.toLowerCase();
-    return ArtistEraGraph.hotVPopArtists
-        .any((a) => lower.contains(a.toLowerCase()));
+    return 'usuk_pop';
   }
 
-  static bool isAcceptable({
-    required Track candidate,
-    required bool requireVietnamese,
-    required Set<String> excludedIds,
-    required Set<String> seenKeys,
-  }) {
-    if (candidate.id.isEmpty || excludedIds.contains(candidate.id)) {
-      return false;
-    }
-    if (candidate.title.trim().isEmpty) return false;
-    if (candidate.duration > 0 &&
-        (candidate.duration < 70 || candidate.duration > 600)) {
-      return false;
-    }
-
-    final lowerTitle = candidate.title.toLowerCase();
-    if (_bannedKeywords.any((kw) => lowerTitle.contains(kw))) {
-      return false;
-    }
-
-    final combined = '${candidate.title} ${candidate.artist}';
-    if (requireVietnamese) {
-      if (_cjkRegex.hasMatch(combined)) return false;
-      if (!isVietnameseTrack(candidate)) return false;
-    }
-
-    final dedupeKey =
-        '${candidate.title.toLowerCase().trim()}|${candidate.artist.split(',').first.toLowerCase().trim()}';
-    if (seenKeys.contains(dedupeKey)) return false;
-    seenKeys.add(dedupeKey);
-    return true;
+  static List<String> getPeersForVibe(String vibeKey, String excludeArtist) {
+    final base = List<String>.from(
+      _vibeClusters[vibeKey] ?? _vibeClusters['vpop_contemporary']!,
+    );
+    final excludeLower = excludeArtist.trim().toLowerCase();
+    base.removeWhere(
+      (a) =>
+          a.toLowerCase() == excludeLower ||
+          (excludeLower.isNotEmpty && a.toLowerCase().contains(excludeLower)),
+    );
+    base.shuffle(Random());
+    return base;
   }
 }
 
@@ -188,7 +156,8 @@ class AutoRadioService {
   );
 
   static Future<List<Track>> _fetchYtmNextRadio(String videoId) async {
-    if (videoId.length != 11) return const [];
+    final validVid = MusicApiService.extractValidVideoId(videoId);
+    if (validVid == null) return const [];
     try {
       final res = await _dio.post<dynamic>(
         'https://music.youtube.com/youtubei/v1/next?prettyPrint=false',
@@ -208,10 +177,11 @@ class AutoRadioService {
               'clientVersion': '1.20240724.01.00',
               'hl': 'vi',
               'gl': 'VN',
+              'location': 'VN',
             },
           },
-          'videoId': videoId,
-          'playlistId': 'RDAMVM$videoId',
+          'videoId': validVid,
+          'playlistId': 'RDAMVM$validVid',
           'isAudioOnly': true,
         },
       );
@@ -261,8 +231,10 @@ class AutoRadioService {
 
         final renderer = node['playlistPanelVideoRenderer'];
         if (renderer is Map) {
-          final vid = (renderer['videoId'] ?? '').toString();
-          if (vid.length == 11) {
+          final vid = MusicApiService.extractValidVideoId(
+            renderer['videoId']?.toString(),
+          );
+          if (vid != null) {
             final title = readRuns(renderer['title']);
             final byline = readRuns(renderer['shortBylineText']).isNotEmpty
                 ? readRuns(renderer['shortBylineText'])
@@ -306,20 +278,31 @@ class AutoRadioService {
   static Future<List<Track>> fetchMoreTracks({
     required Track seedTrack,
     required Set<String> excludedIds,
+    Set<String> excludedNormalizedTitles = const {},
     List<Track> trendingFallbackPool = const [],
     int count = 20,
   }) async {
     final videoId = await YoutubeStreamService.instance.resolveVideoId(seedTrack);
-    final requireVn = StrictOfficialTrackFilter.isVietnameseTrack(seedTrack);
-    final primaryArtist =
-        seedTrack.artist.split(RegExp(r'[,&]|feat\.|ft\.', caseSensitive: false)).first.trim();
-    final peerArtists = ArtistEraGraph.getPeersForArtist(primaryArtist);
+    final requireVn = MusicApiService.isVietnameseVPopTrack(seedTrack);
+    final primaryArtist = seedTrack.artist
+        .split(RegExp(r'[,&]|feat\.|ft\.', caseSensitive: false))
+        .first
+        .trim();
+    final vibeKey = GenreAndArtistRadioEngine.detectVibeCluster(seedTrack);
+    final peerArtists =
+        GenreAndArtistRadioEngine.getPeersForVibe(vibeKey, primaryArtist);
 
-    final futures = <Future<List<Track>>>[
-      if (videoId != null) _fetchYtmNextRadio(videoId) else Future.value(const []),
-      MusicApiService.searchMusic(primaryArtist)
-          .then((r) => r.tracks)
-          .catchError((_) => const <Track>[]),
+    final results = await Future.wait<List<Track>>([
+      if (videoId != null)
+        _fetchYtmNextRadio(videoId)
+      else
+        Future.value(const []),
+      if (primaryArtist.isNotEmpty)
+        MusicApiService.searchMusic(primaryArtist)
+            .then((r) => r.tracks)
+            .catchError((_) => const <Track>[])
+      else
+        Future.value(const []),
       if (peerArtists.isNotEmpty)
         MusicApiService.searchMusic(peerArtists.first)
             .then((r) => r.tracks)
@@ -332,77 +315,70 @@ class AutoRadioService {
             .catchError((_) => const <Track>[])
       else
         Future.value(const []),
-    ];
+    ]);
 
-    final results = await Future.wait(futures);
-    final radioPool = results[0];
-    final sameArtistRaw = results[1];
-    final peerRaw = [...results[2], ...results[3]];
+    final sourceARadio = results[0];
+    final sourceBSameArtist = results[1];
+    final sourceCPeers = [...results[2], ...results[3]];
 
-    final seenKeys = <String>{
-      '${seedTrack.title.toLowerCase().trim()}|${primaryArtist.toLowerCase()}',
-    };
-    final effectiveExcluded = {...excludedIds, seedTrack.id};
+    final guard = DuplicateTrackGuard(
+      blockedVideoIds: {...excludedIds, seedTrack.id},
+      blockedNormalizedTitles: {
+        ...excludedNormalizedTitles,
+        DuplicateTrackGuard.normalizeTitle(seedTrack.title),
+      },
+    );
 
-    final sameArtistBucket = <Track>[];
-    final peerEraBucket = <Track>[];
-    final trendingBucket = <Track>[];
-
-    bool isSameArtist(Track t) {
-      final a = t.artist.toLowerCase();
-      return primaryArtist.isNotEmpty &&
-          a.contains(primaryArtist.toLowerCase());
+    bool isValidCandidate(Track t) {
+      if (!MusicApiService.passesStrictOfficialFilter(t)) return false;
+      if (requireVn && !MusicApiService.isVietnameseVPopTrack(t)) return false;
+      return guard.acceptAndRecord(t);
     }
 
-    for (final t in [...sameArtistRaw, ...radioPool]) {
+    bool isSameArtist(Track t) {
+      if (primaryArtist.isEmpty) return false;
+      return t.artist.toLowerCase().contains(primaryArtist.toLowerCase());
+    }
+
+    final sameArtistBucket = <Track>[];
+    final radioAndPeerBucket = <Track>[];
+    final trendingBucket = <Track>[];
+
+    for (final t in [...sourceBSameArtist, ...sourceARadio]) {
       if (!isSameArtist(t)) continue;
-      if (StrictOfficialTrackFilter.isAcceptable(
-        candidate: t,
-        requireVietnamese: requireVn,
-        excludedIds: effectiveExcluded,
-        seenKeys: seenKeys,
-      )) {
+      if (sameArtistBucket.length >= 5) break;
+      if (isValidCandidate(t)) {
         sameArtistBucket.add(t);
       }
     }
 
-    for (final t in [...radioPool, ...peerRaw]) {
+    for (final t in [...sourceARadio, ...sourceCPeers]) {
       if (isSameArtist(t)) continue;
-      if (StrictOfficialTrackFilter.isAcceptable(
-        candidate: t,
-        requireVietnamese: requireVn,
-        excludedIds: effectiveExcluded,
-        seenKeys: seenKeys,
-      )) {
-        peerEraBucket.add(t);
+      if (isValidCandidate(t)) {
+        radioAndPeerBucket.add(t);
       }
     }
 
     for (final t in trendingFallbackPool) {
-      if (StrictOfficialTrackFilter.isAcceptable(
-        candidate: t,
-        requireVietnamese: requireVn,
-        excludedIds: effectiveExcluded,
-        seenKeys: seenKeys,
-      )) {
+      if (isValidCandidate(t)) {
         trendingBucket.add(t);
       }
     }
 
-    final targetSame = (count * 0.35).round();
-    final targetPeer = (count * 0.45).round();
-    final targetTrending = max(1, count - targetSame - targetPeer);
+    final targetSame = min(5, (count * 0.25).round());
+    final targetPeers = (count * 0.55).round();
+    final targetTrending = max(1, count - targetSame - targetPeers);
 
     final selected = <Track>[
       ...sameArtistBucket.take(targetSame),
-      ...peerEraBucket.take(targetPeer),
+      ...radioAndPeerBucket.take(targetPeers),
       ...trendingBucket.take(targetTrending),
     ];
 
     final overflow = <Track>[
-      ...peerEraBucket.skip(targetPeer),
-      ...sameArtistBucket.skip(targetSame),
+      ...radioAndPeerBucket.skip(targetPeers),
       ...trendingBucket.skip(targetTrending),
+      ...sameArtistBucket.skip(targetSame),
     ];
     for (final t in overflow) {
       if (selected.length >= count) break;

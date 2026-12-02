@@ -243,6 +243,8 @@ class HiveCacheService {
     await _streamUrlBox?.delete(videoId);
   }
 
+  static const int _homeFeedCacheVersion = 2;
+
   static ({
     List<Playlist> shelves,
     List<Track> recommended,
@@ -259,6 +261,16 @@ class HiveCacheService {
       );
     }
     try {
+      final version = (box.get('cacheVersion') as num?)?.toInt() ?? 0;
+      if (version < _homeFeedCacheVersion) {
+        box.clear();
+        return (
+          shelves: const [],
+          recommended: const [],
+          albums: const [],
+          isFresh: false,
+        );
+      }
       final shelvesRaw = box.get('shelves');
       final recRaw = box.get('recommended');
       final albumsRaw = box.get('albums');
@@ -323,6 +335,7 @@ class HiveCacheService {
         'albums',
         jsonEncode(albums.map((a) => a.toJson()).toList()),
       ),
+      box.put('cacheVersion', _homeFeedCacheVersion),
       box.put('updatedAt', DateTime.now().millisecondsSinceEpoch),
     ]);
   }

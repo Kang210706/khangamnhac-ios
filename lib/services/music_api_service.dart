@@ -139,6 +139,187 @@ class MusicApiService {
     'jennie',
   ];
 
+  static const List<String> vietnameseVPopArtists = [
+    'sơn tùng m-tp',
+    'son tung',
+    'hieuthuhai',
+    'soobin',
+    'rpt mck',
+    'mck',
+    'tlinh',
+    'wren evans',
+    'grey d',
+    'quang hùng masterd',
+    'quang hung masterd',
+    'dương domic',
+    'duong domic',
+    'dangrangto',
+    'rhyder',
+    'obito',
+    'low g',
+    'vũ.',
+    'hoàng dũng',
+    'hoang dung',
+    'amee',
+    'mono',
+    'phương mỹ chi',
+    'phuong my chi',
+    'jack - j97',
+    'jack',
+    'trúc nhân',
+    'bích phương',
+    'hòa minzy',
+    'erik',
+    'đức phúc',
+    'chillies',
+    'ngọt',
+    'cá hồi hoang',
+    'da lab',
+    'đen',
+    'phan mạnh quỳnh',
+    'trung quân',
+    'văn mai hương',
+    'min',
+    'tăng duy tân',
+    '24k.right',
+    'double2t',
+    'wxrdie',
+    'gill',
+    'andree right hand',
+    'karik',
+    'suboi',
+    'thái đinh',
+    'hà anh tuấn',
+    'mỹ tâm',
+    'noo phước thịnh',
+    'justatee',
+    'binz',
+    'b ray',
+    'thịnh suy',
+    'vũ cát tường',
+    'hoàng thùy linh',
+    'chi pu',
+    'tlinh',
+    'pháo',
+    'orange',
+    'lyly',
+    'anh tú',
+    'quân a.p',
+    'khắc việt',
+    'bùi anh tuấn',
+    'bảo anh',
+    'hương tràm',
+    'trịnh thăng bình',
+    'phan duy anh',
+    'ngô kiến huy',
+    'isaac',
+    'lou hoàng',
+    'only c',
+    'rhymastic',
+    'touliver',
+    'bùi công nam',
+    'nguyễn trần trung quân',
+    'đạt g',
+    'k-icm',
+    'masew',
+    'trường thảo nhi',
+    'hứa kim tuyền',
+    'mỹ anh',
+    'marzuz',
+    'phùng khánh linh',
+    'wean',
+    'hurrykng',
+    'negav',
+    'captain boy',
+    'pháp kiều',
+    'wean le',
+    'jsol',
+    'nicky',
+    'quang trung',
+  ];
+
+  static const List<String> strictBannedSearchKeywords = [
+    'remix',
+    'lofi',
+    'lo-fi',
+    'mix',
+    'mashup',
+    'speed up',
+    'sped up',
+    'slowed',
+    'reverb',
+    'nightcore',
+    '8d',
+    'karaoke',
+    'beat',
+    'instrumental',
+    'cover',
+    'live',
+    'fancam',
+    'reaction',
+    'teaser',
+    'trailer',
+    'nhạc chế',
+    'nonstop',
+    'tuyển tập',
+    'liên khúc',
+  ];
+
+  static final RegExp _validYtIdRegex = RegExp(r'^[a-zA-Z0-9_-]{11}$');
+
+  static String? extractValidVideoId(String? raw) {
+    if (raw == null) return null;
+    var cleaned = raw.trim();
+    if (cleaned.startsWith('yt-')) cleaned = cleaned.substring(3);
+    if (cleaned.startsWith('VL') ||
+        cleaned.startsWith('MPRE') ||
+        cleaned.startsWith('UC') ||
+        cleaned.startsWith('PL')) {
+      if (cleaned.length != 11) return null;
+    }
+    return _validYtIdRegex.hasMatch(cleaned) ? cleaned : null;
+  }
+
+  static bool isVietnameseVPopTrack(Track track) {
+    final text = '${track.title} ${track.artist}';
+    final lower = text.toLowerCase();
+    if (_cjkRegex.hasMatch(text)) return false;
+    if (_nonVnBlocked.any((b) => lower.contains(b))) return false;
+    if (_vietnameseRegex.hasMatch(track.title)) return true;
+    final artistLower = track.artist.toLowerCase();
+    if (_vietnameseRegex.hasMatch(track.artist)) return true;
+    return vietnameseVPopArtists.any((a) => artistLower.contains(a));
+  }
+
+  static bool passesStrictOfficialFilter(
+    Track track, {
+    String userQuery = '',
+  }) {
+    if (track.title.trim().isEmpty) return false;
+    if (track.duration > 510) return false;
+    if (track.duration > 0 && track.duration < 60) return false;
+
+    final titleLower = track.title.toLowerCase();
+    final queryLower = userQuery.toLowerCase();
+
+    for (final kw in strictBannedSearchKeywords) {
+      if (queryLower.contains(kw)) continue;
+      if (kw == 'mix') {
+        if (RegExp(r'\bmix\b').hasMatch(titleLower)) return false;
+      } else if (kw == 'live') {
+        if (RegExp(r'\blive\b').hasMatch(titleLower)) return false;
+      } else if (kw == 'beat') {
+        if (RegExp(r'\bbeat\b').hasMatch(titleLower)) return false;
+      } else if (titleLower.contains(kw)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  static String normalizeTitleForDedupe(String raw) =>
+      _normalizeSongBaseKey(raw);
+
   static const List<String> _junkVideoMarkers = [
     '#shorts',
     'shorts',
@@ -219,14 +400,6 @@ class MusicApiService {
     );
   }
 
-  static bool _isStrictVn(Track t) {
-    final text = '${t.title} ${t.artist}';
-    final lower = text.toLowerCase();
-    if (_cjkRegex.hasMatch(text)) return false;
-    if (_nonVnBlocked.any((b) => lower.contains(b))) return false;
-    return _vietnameseRegex.hasMatch(text);
-  }
-
   static Future<List<Track>> _fetchChart(
     String primaryUrl,
     String fallbackUrl,
@@ -247,137 +420,65 @@ class MusicApiService {
     return [];
   }
 
-  static const String _ytmVnTrendingPlaylistId =
-      'PL4fGSI1pDJn5kI81J1fYWK5eZRl1zJ5kM';
-
   static Future<List<Track>> fetchVietnamTrendingVPop() async {
-    try {
-      final res = await _dio.post<dynamic>(
-        'https://music.youtube.com/youtubei/v1/browse?prettyPrint=false',
-        options: Options(
-          headers: const {
-            'Content-Type': 'application/json',
-            'Origin': 'https://music.youtube.com',
-            'Referer': 'https://music.youtube.com/',
-            'User-Agent':
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
-          },
-          receiveTimeout: const Duration(seconds: 5),
+    const queries = [
+      'nhạc trẻ việt nam hot nhất hiện nay',
+      'V-Pop hits 2026',
+      'top ca khúc nhạc việt thịnh hành',
+    ];
+
+    final results = await Future.wait(
+      queries.map(
+        (q) => _searchYouTubeMusicSongs(
+          q,
+          preferredArtists: const {},
+          prefersVietnamese: true,
         ),
-        data: {
-          'context': {
-            'client': {
-              'clientName': 'WEB_REMIX',
-              'clientVersion': '1.20240724.01.00',
-              'hl': 'vi',
-              'gl': 'VN',
-            },
-          },
-          'browseId': 'VL$_ytmVnTrendingPlaylistId',
-        },
-      );
+      ),
+    );
 
-      final root = res.data;
-      if (root is Map) {
-        final tracks = <Track>[];
-        final seen = <String>{};
+    final merged = <Track>[];
+    final seenIds = <String>{};
+    final seenTitles = <String>{};
 
-        String readRuns(dynamic obj) {
-          if (obj is! Map) return '';
-          final runs = obj['runs'];
-          if (runs is List) {
-            return runs.map((r) => (r['text'] ?? '').toString()).join().trim();
-          }
-          return (obj['simpleText'] ?? '').toString().trim();
+    for (final list in results) {
+      for (final c in list) {
+        final t = c.track;
+        if (!isVietnameseVPopTrack(t)) continue;
+        if (!passesStrictOfficialFilter(t)) continue;
+        final titleKey = _normalizeSongBaseKey(t.title);
+        if (seenIds.contains(t.id) ||
+            (titleKey.isNotEmpty && seenTitles.contains(titleKey))) {
+          continue;
         }
-
-        void walk(dynamic node) {
-          if (node is List) {
-            for (final item in node) {
-              walk(item);
-            }
-            return;
-          }
-          if (node is! Map) return;
-          final item = node['musicResponsiveListItemRenderer'];
-          if (item is Map) {
-            String vid = (item['playlistItemData']?['videoId'] ?? '').toString();
-            if (vid.isEmpty) {
-              vid = (item['overlay']?['musicItemThumbnailOverlayRenderer']
-                          ?['content']?['musicPlayButtonRenderer']
-                          ?['playNavigationEndpoint']?['watchEndpoint']
-                          ?['videoId'] ??
-                      '')
-                  .toString();
-            }
-            if (vid.length == 11 && !seen.contains(vid)) {
-              final cols = item['flexColumns'];
-              String rawTitle = '';
-              String artist = '';
-              int duration = 0;
-              if (cols is List && cols.isNotEmpty) {
-                rawTitle = readRuns(
-                  cols[0]?['musicResponsiveListItemFlexColumnRenderer']
-                      ?['text'],
-                );
-                if (cols.length > 1) {
-                  final sub = readRuns(
-                    cols[1]?['musicResponsiveListItemFlexColumnRenderer']
-                        ?['text'],
-                  );
-                  final parts = sub.split('•').map((e) => e.trim()).toList();
-                  if (parts.isNotEmpty) artist = parts.first;
-                  for (final p in parts.skip(1)) {
-                    if (RegExp(r'^\d{1,2}:\d{2}$').hasMatch(p)) {
-                      duration = _parseDurationText(p);
-                    }
-                  }
-                }
-              }
-              final thumbs = item['thumbnail']?['musicThumbnailRenderer']
-                  ?['thumbnail']?['thumbnails'];
-              String thumbUrl = 'https://i.ytimg.com/vi/$vid/hqdefault.jpg';
-              if (thumbs is List && thumbs.isNotEmpty && thumbs.last is Map) {
-                final raw = (thumbs.last['url'] ?? '').toString();
-                if (raw.startsWith('http')) {
-                  thumbUrl = _upgradeMusicArtworkUrl(raw);
-                }
-              }
-              final title = _cleanTrackTitle(rawTitle);
-              if (title.isNotEmpty) {
-                seen.add(vid);
-                tracks.add(
-                  Track(
-                    id: vid,
-                    title: title,
-                    artist: artist.isNotEmpty ? artist : 'V-Pop',
-                    album: 'Trending V-Pop',
-                    artworkUrl: thumbUrl,
-                    duration: duration,
-                  ),
-                );
-              }
-            }
-            return;
-          }
-          for (final v in node.values) {
-            if (v is Map || v is List) walk(v);
-          }
-        }
-
-        walk(root['contents']);
-        if (tracks.length >= 6) return tracks.take(25).toList();
+        seenIds.add(t.id);
+        if (titleKey.isNotEmpty) seenTitles.add(titleKey);
+        merged.add(t);
+        if (merged.length >= 25) return merged;
       }
-    } catch (_) {}
+    }
+
+    if (merged.length >= 6) return merged;
 
     final rssVn = await _fetchChart(
       'https://rss.applemarketingtools.com/api/v2/vn/music/most-played/25/songs.json',
       'https://itunes.apple.com/vn/rss/topsongs/limit=25/json',
     );
-    final strictVn = rssVn.where(_isStrictVn).toList();
-    return strictVn.length >= 6
-        ? strictVn
-        : (rssVn.isNotEmpty ? rssVn : _fallbackVPopTracks);
+    for (final t in rssVn) {
+      if (!isVietnameseVPopTrack(t)) continue;
+      if (!passesStrictOfficialFilter(t)) continue;
+      final titleKey = _normalizeSongBaseKey(t.title);
+      if (seenIds.contains(t.id) ||
+          (titleKey.isNotEmpty && seenTitles.contains(titleKey))) {
+        continue;
+      }
+      seenIds.add(t.id);
+      if (titleKey.isNotEmpty) seenTitles.add(titleKey);
+      merged.add(t);
+      if (merged.length >= 25) break;
+    }
+
+    return merged.isNotEmpty ? merged : _fallbackVPopTracks;
   }
 
   static Future<List<AlbumSummary>> fetchNewOfficialAlbums() async {
@@ -965,6 +1066,7 @@ class MusicApiService {
               'clientVersion': '1.20240724.01.00',
               'hl': 'vi',
               'gl': 'VN',
+              'location': 'VN',
             },
           },
           'query': query,
@@ -997,16 +1099,29 @@ class MusicApiService {
 
         final item = node['musicResponsiveListItemRenderer'];
         if (item is Map) {
-          String videoId = (item['playlistItemData']?['videoId'] ?? '').toString();
-          if (videoId.isEmpty) {
-            videoId = (item['overlay']?['musicItemThumbnailOverlayRenderer']
-                        ?['content']?['musicPlayButtonRenderer']
-                        ?['playNavigationEndpoint']?['watchEndpoint']
-                        ?['videoId'] ??
-                    '')
-                .toString();
+          String? videoId = extractValidVideoId(
+            item['playlistItemData']?['videoId']?.toString(),
+          );
+          videoId ??= extractValidVideoId(
+            item['overlay']?['musicItemThumbnailOverlayRenderer']?['content']
+                    ?['musicPlayButtonRenderer']?['playNavigationEndpoint']
+                    ?['watchEndpoint']?['videoId']
+                ?.toString(),
+          );
+          if (videoId == null) {
+            final flexCols = item['flexColumns'];
+            if (flexCols is List && flexCols.isNotEmpty) {
+              final runs = flexCols[0]?['musicResponsiveListItemFlexColumnRenderer']
+                  ?['text']?['runs'];
+              if (runs is List && runs.isNotEmpty && runs.first is Map) {
+                videoId = extractValidVideoId(
+                  runs.first['navigationEndpoint']?['watchEndpoint']?['videoId']
+                      ?.toString(),
+                );
+              }
+            }
           }
-          if (videoId.length == 11) {
+          if (videoId != null) {
             final cols = item['flexColumns'];
             String rawTitle = '';
             String artist = '';
@@ -1100,13 +1215,16 @@ class MusicApiService {
     }
   }
 
-  static List<Track> _dedupeRepresentativeSongs(List<_ScoredCandidate> scored) {
+  static List<Track> _dedupeRepresentativeSongs(
+    List<_ScoredCandidate> scored, {
+    required String userQuery,
+  }) {
     final grouped = <String, List<_ScoredCandidate>>{};
     final groupOrder = <String>[];
 
     for (final c in scored) {
-      final lowerTitle = c.track.title.toLowerCase();
-      if (lowerTitle.contains('cover') || lowerTitle.contains('karaoke')) {
+      if (extractValidVideoId(c.track.id) == null) continue;
+      if (!passesStrictOfficialFilter(c.track, userQuery: userQuery)) {
         continue;
       }
       final baseKey = _normalizeSongBaseKey(c.track.title);
@@ -1125,27 +1243,23 @@ class MusicApiService {
       final list = grouped[key]!..sort((a, b) => b.score.compareTo(a.score));
 
       _ScoredCandidate? original;
-      _ScoredCandidate? variant;
+      _ScoredCandidate? secondMatch;
 
       for (final c in list) {
         if (seenIds.contains(c.track.id)) continue;
         final isVariant = _variantTagRegex.hasMatch(c.track.title);
         if (!isVariant && original == null) {
           original = c;
-        } else if (isVariant && variant == null) {
-          variant = c;
+        } else {
+          secondMatch ??= c;
         }
-        if (original != null && variant != null) break;
+        if (original != null && secondMatch != null) break;
       }
 
       if (original != null) {
         seenIds.add(original.track.id);
         result.add(original.track);
-      }
-      if (variant != null) {
-        seenIds.add(variant.track.id);
-        result.add(variant.track);
-      } else if (original == null && list.isNotEmpty) {
+      } else if (list.isNotEmpty) {
         final fallback = list.first;
         if (!seenIds.contains(fallback.track.id)) {
           seenIds.add(fallback.track.id);
@@ -1174,7 +1288,7 @@ class MusicApiService {
       );
     }
 
-    final cacheKey = 'ytm:${trimmed.toLowerCase()}';
+    final cacheKey = 'ytm2:${trimmed.toLowerCase()}';
     final cached = HiveCacheService.getSearchCache(cacheKey);
     if (cached != null) {
       final cachedTracks = (cached['tracks'] as List? ?? const [])
@@ -1254,7 +1368,7 @@ class MusicApiService {
         ..sort((a, b) => b.score.compareTo(a.score));
     }
 
-    final deduped = _dedupeRepresentativeSongs(scored);
+    final deduped = _dedupeRepresentativeSongs(scored, userQuery: trimmed);
 
     final artistsMap = <String, ArtistSearchResult>{};
     for (final t in deduped) {
