@@ -1,9 +1,17 @@
 import 'dart:convert';
-import 'package:http/http.dart' as http;
+import 'package:dio/dio.dart';
 import '../models/music_models.dart';
 import 'hive_cache_service.dart';
+import 'remote_config_service.dart';
 
 class LyricsService {
+  static final Dio _dio = Dio(
+    BaseOptions(
+      connectTimeout: const Duration(seconds: 2),
+      receiveTimeout: const Duration(seconds: 2),
+    ),
+  );
+
   static final Map<String, LyricsResult> _memoryCache = {};
 
   static String _cleanQueryPart(String input) {
@@ -22,9 +30,15 @@ class LyricsService {
           ),
           '',
         )
-        .replaceAll(RegExp(r'\s+(?:feat\.?|ft\.?)\s+.*$', caseSensitive: false), '')
         .replaceAll(
-          RegExp(r'\s*[-|]\s*(?:single|ep|official.*|lyrics?.*|remix.*)$', caseSensitive: false),
+          RegExp(r'\s+(?:feat\.?|ft\.?)\s+.*$', caseSensitive: false),
+          '',
+        )
+        .replaceAll(
+          RegExp(
+            r'\s*[-|]\s*(?:single|ep|official.*|lyrics?.*|remix.*)$',
+            caseSensitive: false,
+          ),
           '',
         )
         .replaceAll(RegExp(r'\s+'), ' ')
@@ -111,6 +125,10 @@ class LyricsService {
   }
 
   static Future<LyricsResult> fetchLyrics(Track track) async {
+    if (!RemoteConfigService.current.enableLrclib) {
+      return const LyricsResult();
+    }
+
     final cleanTitle = _cleanQueryPart(track.title);
     final cleanArtist = _cleanQueryPart(track.artist.split(',').first);
     final cacheKey =
@@ -127,15 +145,22 @@ class LyricsService {
     }
 
     try {
-      final getUri = Uri.https('lrclib.net', '/api/get', {
-        'track_name': cleanTitle,
-        'artist_name': cleanArtist,
-        if (track.duration > 0) 'duration': track.duration.toString(),
-      });
-      final res = await http.get(getUri).timeout(const Duration(seconds: 7));
-      if (res.statusCode == 200) {
-        final json = jsonDecode(utf8.decode(res.bodyBytes));
-        final result = _parseLrcResponse(json);
+      final res = await _dio.get<dynamic>(
+        'https://lrclib.net/api/get',
+        queryParameters: {
+          'track_name': cleanTitle,
+          'artist_name': cleanArtist,
+          if (track.duration > 0) 'duration': track.duration.toString(),
+        },
+        options: Options(
+          receiveTimeout: const Duration(seconds: 2),
+          validateStatus: (code) => code != null && code < 500,
+        ),
+      );
+      if (res.statusCode == 200 && res.data != null) {
+        final decoded =
+            res.data is String ? jsonDecode(res.data as String) : res.data;
+        final result = _parseLrcResponse(decoded);
         if (!result.isEmpty) {
           _memoryCache[cacheKey] = result;
           await HiveCacheService.saveCachedLyrics(cacheKey, result);
@@ -145,12 +170,17 @@ class LyricsService {
     } catch (_) {}
 
     try {
-      final searchUri = Uri.https('lrclib.net', '/api/search', {
-        'q': '$cleanTitle $cleanArtist',
-      });
-      final res = await http.get(searchUri).timeout(const Duration(seconds: 7));
-      if (res.statusCode == 200) {
-        final decoded = jsonDecode(utf8.decode(res.bodyBytes));
+      final res = await _dio.get<dynamic>(
+        'https://lrclib.net/api/search',
+        queryParameters: {'q': '$cleanTitle $cleanArtist'},
+        options: Options(
+          receiveTimeout: const Duration(seconds: 2),
+          validateStatus: (code) => code != null && code < 500,
+        ),
+      );
+      if (res.statusCode == 200 && res.data != null) {
+        final decoded =
+            res.data is String ? jsonDecode(res.data as String) : res.data;
         if (decoded is List && decoded.isNotEmpty) {
           Map<String, dynamic>? best;
           for (final item in decoded.whereType<Map>()) {

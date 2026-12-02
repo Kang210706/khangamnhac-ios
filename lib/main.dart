@@ -13,6 +13,7 @@ import 'screens/search_screen.dart';
 import 'screens/settings_screen.dart';
 import 'services/audio_handler.dart';
 import 'services/hive_cache_service.dart';
+import 'services/remote_config_service.dart';
 import 'services/supabase_sync_service.dart';
 import 'theme/app_theme.dart';
 import 'widgets/glass_components.dart';
@@ -25,6 +26,7 @@ Future<void> main() async {
   MediaKit.ensureInitialized();
 
   await HiveCacheService.init();
+  RemoteConfigService.loadCachedSync();
 
   final audioHandler = await AudioService.init(
     builder: () => KhangAudioHandler(),
@@ -53,9 +55,10 @@ Future<void> _bootstrapBackgroundServices(AppState appState) async {
   await Future.wait([
     appState.initLocalLibrary(),
     dotenv.load(fileName: '.env').catchError((_) {}),
-    HiveCacheService.pruneStreamUrlCache(),
+    HiveCacheService.pruneAllCaches(maxEntries: 150),
   ]);
   await SupabaseSyncService.initialize();
+  unawaited(RemoteConfigService.refreshFromSupabase());
   appState.initCloudAuth();
 }
 

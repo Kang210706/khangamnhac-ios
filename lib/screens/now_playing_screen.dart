@@ -70,10 +70,11 @@ class _GpuNowPlayingSheetHostState extends State<_GpuNowPlayingSheetHost>
     _controller.value = (_controller.value - delta).clamp(0.0, 1.0);
   }
 
-  void _onDragEnd(DragEndDetails details) {
+  void _onDragEnd(DragEndDetails details, double screenHeight) {
     if (_closing) return;
     final velocity = details.primaryVelocity ?? 0;
-    if (velocity > 600 || _controller.value < 0.75) {
+    final draggedPixels = (1.0 - _controller.value) * screenHeight;
+    if (velocity > 500 || draggedPixels > 120.0) {
       _dismiss();
     } else {
       _controller.animateTo(
@@ -98,7 +99,7 @@ class _GpuNowPlayingSheetHostState extends State<_GpuNowPlayingSheetHost>
       child: NowPlayingScreen(
         onDismiss: _dismiss,
         onHeaderDragUpdate: (d) => _onDragUpdate(d, screenHeight),
-        onHeaderDragEnd: _onDragEnd,
+        onHeaderDragEnd: (d) => _onDragEnd(d, screenHeight),
       ),
       builder: (context, child) {
         final v = _controller.value.clamp(0.0, 1.0);
@@ -179,9 +180,13 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
         ? mediaQuery.viewPadding.top
         : 0.0;
 
-    return ClipRRect(
-      borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-      child: Stack(
+    return GestureDetector(
+      behavior: HitTestBehavior.translucent,
+      onVerticalDragUpdate: widget.onHeaderDragUpdate,
+      onVerticalDragEnd: widget.onHeaderDragEnd,
+      child: ClipRRect(
+        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        child: Stack(
         children: [
           Positioned.fill(
             child: AnimatedContainer(
@@ -500,6 +505,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
           ),
         ],
       ),
+    ),
     );
   }
 

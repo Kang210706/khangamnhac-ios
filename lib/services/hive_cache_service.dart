@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'package:hive_ce_flutter/hive_flutter.dart';
 import '../models/music_models.dart';
+import 'sponsorblock_service.dart';
 
 class CachedStreamEntry {
   final String url;
@@ -52,6 +53,9 @@ class HiveCacheService {
   static const String _lyricsBoxName = 'lyrics_cache';
   static const String _searchHistoryBoxName = 'search_history_cache';
   static const String _offlineTracksBoxName = 'offline_tracks_box';
+  static const String _sponsorBlockBoxName = 'sponsorblock_cache';
+  static const String _searchCacheBoxName = 'search_cache';
+  static const String _remoteConfigBoxName = 'remote_config_box';
 
   static Box<dynamic>? _streamUrlBox;
   static Box<dynamic>? _homeFeedBox;
@@ -59,18 +63,35 @@ class HiveCacheService {
   static Box<dynamic>? _lyricsBox;
   static Box<dynamic>? _searchHistoryBox;
   static Box<dynamic>? _offlineTracksBox;
+  static Box<dynamic>? _sponsorBlockBox;
+  static Box<dynamic>? _searchCacheBox;
+  static Box<dynamic>? _remoteConfigBox;
   static bool _initialized = false;
+
+  static Future<Box<dynamic>> _openBoxSafe(String name) async {
+    try {
+      return await Hive.openBox<dynamic>(name);
+    } catch (_) {
+      try {
+        await Hive.deleteBoxFromDisk(name);
+      } catch (_) {}
+      return Hive.openBox<dynamic>(name);
+    }
+  }
 
   static Future<void> init() async {
     if (_initialized) return;
     await Hive.initFlutter();
     final boxes = await Future.wait([
-      Hive.openBox<dynamic>(_streamUrlBoxName),
-      Hive.openBox<dynamic>(_homeFeedBoxName),
-      Hive.openBox<dynamic>(_paletteBoxName),
-      Hive.openBox<dynamic>(_lyricsBoxName),
-      Hive.openBox<dynamic>(_searchHistoryBoxName),
-      Hive.openBox<dynamic>(_offlineTracksBoxName),
+      _openBoxSafe(_streamUrlBoxName),
+      _openBoxSafe(_homeFeedBoxName),
+      _openBoxSafe(_paletteBoxName),
+      _openBoxSafe(_lyricsBoxName),
+      _openBoxSafe(_searchHistoryBoxName),
+      _openBoxSafe(_offlineTracksBoxName),
+      _openBoxSafe(_sponsorBlockBoxName),
+      _openBoxSafe(_searchCacheBoxName),
+      _openBoxSafe(_remoteConfigBoxName),
     ]);
     _streamUrlBox = boxes[0];
     _homeFeedBox = boxes[1];
@@ -78,6 +99,9 @@ class HiveCacheService {
     _lyricsBox = boxes[3];
     _searchHistoryBox = boxes[4];
     _offlineTracksBox = boxes[5];
+    _sponsorBlockBox = boxes[6];
+    _searchCacheBox = boxes[7];
+    _remoteConfigBox = boxes[8];
     _initialized = true;
   }
 
@@ -329,5 +353,145 @@ class HiveCacheService {
 
   static Future<void> deleteOfflineTrack(String trackId) async {
     await _offlineTracksBox?.delete(trackId);
+  }
+
+  static List<SponsorSegment>? getSponsorSegments(String videoId) {
+    final box = _sponsorBlockBox;
+    if (box == null || videoId.isEmpty) return null;
+    final raw = box.get(videoId);
+    if (raw is! String) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return null;
+      return decoded
+          .whereType<Map>()
+          .map((m) => SponsorSegment.fromJson(Map<String, dynamic>.from(m)))
+          .toList();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> saveSponsorSegments(
+    String videoId,
+    List<SponsorSegment> segments,
+  ) async {
+    final box = _sponsorBlockBox;
+    if (box == null || videoId.isEmpty) return;
+    await box.put(
+      videoId,
+      jsonEncode(segments.map((s) => s.toJson()).toList()),
+    );
+  }
+
+  static Map<String, dynamic>? getSearchCache(String queryKey) {
+    final box = _searchCacheBox;
+    if (box == null || queryKey.isEmpty) return null;
+    final raw = box.get(queryKey);
+    if (raw is! String) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) return null;
+      final cachedAt = (decoded['cachedAt'] as num?)?.toInt() ?? 0;
+      const ttlMs = 30 * 60 * 1000;
+      if (DateTime.now().millisecondsSinceEpoch - cachedAt > ttlMs) {
+        box.delete(queryKey);
+        return null;
+      }
+      return decoded;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> saveSearchCache(
+    String queryKey,
+    Map<String, dynamic> payload,
+  ) async {
+    final box = _searchCacheBox;
+    if (box == null || queryKey.isEmpty) return;
+    await box.put(
+      queryKey,
+      jsonEncode({
+        ...payload,
+        'cachedAt': DateTime.now().millisecondsSinceEpoch,
+      }),
+    );
+  }
+
+  static Map<String, dynamic>? getRemoteConfigSync() {
+    final box = _remoteConfigBox;
+    if (box == null) return null;
+    final raw = box.get('config');
+    if (raw is! String || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      return decoded is Map<String, dynamic> ? decoded : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<void> saveRemoteConfig(Map<String, dynamic> config) async {
+    final box = _remoteConfigBox;
+    if (box == null) return;
+    await box.put('config', jsonEncode(config));
+  }
+
+  static Future<void> pruneAllCaches({int maxEntries = 150}) async {
+    await Future.wait([
+      pruneStreamUrlCache(maxEntries: maxEntries),
+      _pruneSearchCache(maxEntries: maxEntries),
+      _pruneSponsorBlockCache(maxEntries: maxEntries),
+    ]);
+  }
+
+  static Future<void> _pruneSearchCache({int maxEntries = 150}) async {
+    final box = _searchCacheBox;
+    if (box == null) return;
+    const ttlMs = 30 * 60 * 1000;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final expiredKeys = <dynamic>[];
+    final validEntries = <({dynamic key, int cachedAt})>[];
+
+    for (final key in box.keys) {
+      final raw = box.get(key);
+      if (raw is! String) {
+        expiredKeys.add(key);
+        continue;
+      }
+      try {
+        final decoded = jsonDecode(raw);
+        final cachedAt =
+            decoded is Map ? ((decoded['cachedAt'] as num?)?.toInt() ?? 0) : 0;
+        if (now - cachedAt > ttlMs) {
+          expiredKeys.add(key);
+        } else {
+          validEntries.add((key: key, cachedAt: cachedAt));
+        }
+      } catch (_) {
+        expiredKeys.add(key);
+      }
+    }
+
+    if (expiredKeys.isNotEmpty) {
+      await box.deleteAll(expiredKeys);
+    }
+    if (validEntries.length > maxEntries) {
+      validEntries.sort((a, b) => b.cachedAt.compareTo(a.cachedAt));
+      await box.deleteAll(
+        validEntries.skip(maxEntries).map((e) => e.key).toList(),
+      );
+    }
+  }
+
+  static Future<void> _pruneSponsorBlockCache({int maxEntries = 150}) async {
+    final box = _sponsorBlockBox;
+    if (box == null || box.length <= maxEntries) return;
+    final keys = box.keys.toList();
+    final overflowCount = keys.length - maxEntries;
+    if (overflowCount > 0) {
+      await box.deleteAll(keys.take(overflowCount).toList());
+    }
   }
 }

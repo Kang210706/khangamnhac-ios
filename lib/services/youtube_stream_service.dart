@@ -2,7 +2,9 @@ import 'dart:async';
 import 'package:http/http.dart' as http;
 import 'package:youtube_explode_dart/youtube_explode_dart.dart' hide Playlist;
 import '../models/music_models.dart';
+import 'fast_stream_resolver.dart';
 import 'hive_cache_service.dart';
+import 'remote_config_service.dart';
 
 class _KeepAliveYoutubeHttpClient extends YoutubeHttpClient {
   _KeepAliveYoutubeHttpClient(super.httpClient);
@@ -21,16 +23,15 @@ class YoutubeStreamService {
 
   static final YoutubeStreamService instance = YoutubeStreamService._internal();
 
-  static const String iosUserAgent =
-      'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)';
+  static String get iosUserAgent => RemoteConfigService.current.iosUserAgent;
 
-  static const Map<String, String> iosPlaybackHeaders = {
-    'User-Agent': iosUserAgent,
-    'Referer': 'https://www.youtube.com/',
-    'Origin': 'https://www.youtube.com',
-    'Accept': '*/*',
-    'Connection': 'keep-alive',
-  };
+  static Map<String, String> get iosPlaybackHeaders => {
+        'User-Agent': RemoteConfigService.current.iosUserAgent,
+        'Referer': 'https://www.youtube.com/',
+        'Origin': 'https://www.youtube.com',
+        'Accept': '*/*',
+        'Connection': 'keep-alive',
+      };
 
   final http.Client _httpClient;
   late final YoutubeExplode _yt;
@@ -217,6 +218,24 @@ class YoutubeStreamService {
       if (cached != null) return cached.url;
     } else {
       await HiveCacheService.invalidateStreamUrl(videoId);
+    }
+
+    final fast = await FastStreamResolver.resolveFast(
+      videoId,
+      preferMuxed: preferMuxed,
+    );
+    if (fast != null && fast.url.isNotEmpty) {
+      final expire = _extractExpireEpoch(fast.url);
+      unawaited(
+        HiveCacheService.saveStreamUrl(
+          videoId: videoId,
+          url: fast.url,
+          expireEpochSeconds: expire,
+          bitrate: fast.bitrate,
+          container: fast.container,
+        ),
+      );
+      return fast.url;
     }
 
     final best = await _fetchStreamInfoSingleShot(

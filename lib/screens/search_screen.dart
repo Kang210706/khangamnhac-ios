@@ -3,7 +3,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/app_state.dart';
-import '../services/music_api_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/track_widgets.dart';
@@ -315,7 +314,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       );
     }
 
-    final suggestions = MusicApiService.getSearchSuggestions(state.searchQuery);
+    final suggestions = state.autocompleteSuggestions;
     final showSongs = _activeTab == 'Tất cả' || _activeTab == 'Bài hát';
     final showArtists = _activeTab == 'Tất cả' || _activeTab == 'Nghệ sĩ';
     final showPlaylists = _activeTab == 'Tất cả' || _activeTab == 'Playlist';
@@ -326,12 +325,12 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       ),
       padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 150),
       children: [
-        if (suggestions.length > 1) ...[
+        if (suggestions.isNotEmpty) ...[
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             clipBehavior: Clip.none,
             child: Row(
-              children: suggestions.skip(1).map((kw) {
+              children: suggestions.map((kw) {
                 return Padding(
                   padding: const EdgeInsets.only(right: 8, bottom: 12),
                   child: InteractiveFilterChip(

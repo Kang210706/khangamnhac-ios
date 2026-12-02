@@ -212,6 +212,58 @@ class SettingsScreen extends ConsumerWidget {
                             ),
                           ],
                         ),
+                        const SizedBox(height: 14),
+                        Divider(color: p.border, height: 1),
+                        const SizedBox(height: 14),
+                        Row(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Container(
+                              width: 40,
+                              height: 40,
+                              decoration: BoxDecoration(
+                                color: p.card,
+                                borderRadius: BorderRadius.circular(12),
+                                border: Border.all(color: p.border),
+                              ),
+                              child: Icon(
+                                CupertinoIcons.forward_end_alt_fill,
+                                size: 18,
+                                color: p.accent,
+                              ),
+                            ),
+                            const SizedBox(width: 12),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'Tự động bỏ qua Intro & đoạn hội thoại MV',
+                                    style: TextStyle(
+                                      fontSize: 14.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: p.textPrimary,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 3),
+                                  Text(
+                                    'Dùng SponsorBlock để tự động nhảy qua phần mở đầu, quảng cáo và hội thoại không phải nhạc.',
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: p.textSecondary,
+                                      height: 1.4,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            CupertinoSwitch(
+                              value: state.skipSponsorIntroEnabled,
+                              activeTrackColor: const Color(0xFF0284C7),
+                              onChanged: state.setSkipSponsorIntroEnabled,
+                            ),
+                          ],
+                        ),
                       ],
                     ),
                   ),

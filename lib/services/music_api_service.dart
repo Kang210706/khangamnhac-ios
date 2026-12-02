@@ -1,7 +1,9 @@
 import 'dart:convert';
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../models/music_models.dart';
+import 'hive_cache_service.dart';
 import 'youtube_stream_service.dart';
 
 class SearchResponse {
@@ -13,6 +15,22 @@ class SearchResponse {
     required this.tracks,
     required this.artists,
     this.playlists = const [],
+  });
+}
+
+class _ScoredCandidate {
+  final Track track;
+  final int viewCount;
+  final bool isOfficialChannel;
+  final bool isLive;
+  final int score;
+
+  const _ScoredCandidate({
+    required this.track,
+    required this.viewCount,
+    required this.isOfficialChannel,
+    required this.isLive,
+    required this.score,
   });
 }
 
@@ -90,40 +108,14 @@ List<Map<String, dynamic>> _parseAppleRssIsolate(String body) {
   return const [];
 }
 
-List<Map<String, dynamic>> _parseItunesSearchIsolate(String body) {
-  final decoded = jsonDecode(body);
-  if (decoded is! Map) return const [];
-  final items = decoded['results'];
-  if (items is! List) return const [];
-
-  String upgradeArt(String url) {
-    if (url.isEmpty) return kFallbackArtwork;
-    return url.replaceAllMapped(RegExp(r'/\d+x\d+bb\.'), (_) => '/600x600bb.');
-  }
-
-  return items
-      .whereType<Map>()
-      .map((item) {
-        final trackId = (item['trackId'] ?? '').toString();
-        final ms = item['trackTimeMillis'];
-        final dur = ms is num ? (ms / 1000).round() : 210;
-        return <String, dynamic>{
-          'id': 'itunes-$trackId',
-          'title': (item['trackName'] ?? '').toString(),
-          'artist': (item['artistName'] ?? 'Unknown Artist').toString(),
-          'album': (item['collectionName'] ?? 'Single').toString(),
-          'artworkUrl': upgradeArt((item['artworkUrl100'] ?? '').toString()),
-          'duration': dur,
-          if (item['primaryGenreName'] != null)
-            'genre': item['primaryGenreName'].toString(),
-          if (item['trackExplicitness'] == 'explicit') 'explicit': true,
-        };
-      })
-      .where((m) => m['id'] != 'itunes-' && (m['title'] as String).isNotEmpty)
-      .toList();
-}
-
 class MusicApiService {
+  static final Dio _dio = Dio(
+    BaseOptions(
+      connectTimeout: const Duration(seconds: 4),
+      receiveTimeout: const Duration(seconds: 4),
+    ),
+  );
+
   static final RegExp _vietnameseRegex = RegExp(
     r'[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]',
     caseSensitive: false,
@@ -149,9 +141,12 @@ class MusicApiService {
     '#shorts',
     'shorts',
     'reaction',
+    'review',
     'unboxing',
     'behind the scenes',
     'interview',
+    'phỏng vấn',
+    'livestream',
     'teaser',
     'trailer',
     'tiktok compilation',
@@ -234,69 +229,355 @@ class MusicApiService {
     ];
   }
 
-  static List<String> getSearchSuggestions(String query) {
+  static Future<List<String>> fetchAutocompleteSuggestions(
+    String query, {
+    List<String> localHistory = const [],
+    List<Track> likedSongs = const [],
+    List<Track> recentHistory = const [],
+  }) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return const [];
-    return [
-      trimmed,
-      '$trimmed official audio',
-      '$trimmed lyrics',
-      '$trimmed acoustic',
-      '$trimmed remix',
-    ];
+    final qLower = trimmed.toLowerCase();
+
+    final merged = <String>[];
+    final seen = <String>{};
+
+    void addCandidate(String s) {
+      final clean = s.trim();
+      final key = clean.toLowerCase();
+      if (clean.isEmpty || seen.contains(key)) return;
+      seen.add(key);
+      merged.add(clean);
+    }
+
+    for (final h in localHistory) {
+      if (h.toLowerCase().contains(qLower)) addCandidate(h);
+    }
+    for (final t in [...likedSongs, ...recentHistory]) {
+      if (t.title.toLowerCase().contains(qLower)) addCandidate(t.title);
+      if (t.artist.toLowerCase().contains(qLower)) addCandidate(t.artist);
+    }
+
+    try {
+      final res = await _dio.get<String>(
+        'https://suggestqueries.google.com/complete/search',
+        queryParameters: {
+          'client': 'firefox',
+          'ds': 'yt',
+          'hl': 'vi',
+          'gl': 'VN',
+          'q': trimmed,
+        },
+        options: Options(
+          responseType: ResponseType.plain,
+          receiveTimeout: const Duration(milliseconds: 1500),
+        ),
+      );
+      if (res.statusCode == 200 && res.data != null) {
+        final decoded = jsonDecode(res.data!);
+        if (decoded is List && decoded.length >= 2 && decoded[1] is List) {
+          for (final item in decoded[1] as List) {
+            addCandidate(item.toString());
+            if (merged.length >= 8) break;
+          }
+        }
+      }
+    } catch (_) {}
+
+    return merged.take(8).toList();
   }
 
-  static int _scoreTrackMatch(Track t, String queryLower) {
-    final titleLower = t.title.toLowerCase();
-    final artistLower = t.artist.toLowerCase();
-    int score = 0;
-    if (titleLower == queryLower) score += 100;
-    if (titleLower.startsWith(queryLower)) score += 60;
-    if (titleLower.contains(queryLower)) score += 40;
-    if (artistLower.contains(queryLower)) score += 30;
-    if (titleLower.contains('official audio') ||
-        titleLower.contains('official mv') ||
-        titleLower.contains('lyrics')) {
-      score += 20;
+  static int _parseDurationText(String text) {
+    final parts = text.trim().split(':').map((p) => int.tryParse(p) ?? 0).toList();
+    if (parts.length == 2) return parts[0] * 60 + parts[1];
+    if (parts.length == 3) return parts[0] * 3600 + parts[1] * 60 + parts[2];
+    return 0;
+  }
+
+  static int _parseViewCount(String text) {
+    final lower = text.toLowerCase().replaceAll(',', '.');
+    final m = RegExp(r'(\d+(?:\.\d+)?)\s*([kmb]|nghìn|ngàn|triệu|tỷ)?').firstMatch(lower);
+    if (m == null) return 0;
+    final numVal = double.tryParse(m.group(1) ?? '0') ?? 0;
+    final unit = m.group(2) ?? '';
+    if (unit == 'k' || unit == 'nghìn' || unit == 'ngàn') {
+      return (numVal * 1000).round();
     }
-    if (!t.id.startsWith('itunes-')) score += 18;
-    if (t.duration >= 90 && t.duration <= 480) score += 10;
+    if (unit == 'm' || unit == 'triệu') {
+      return (numVal * 1000000).round();
+    }
+    if (unit == 'b' || unit == 'tỷ') {
+      return (numVal * 1000000000).round();
+    }
+    return numVal.round();
+  }
+
+  static Future<List<_ScoredCandidate>> _searchInnerTubeFast(
+    String query, {
+    required Set<String> preferredArtists,
+    required bool prefersVietnamese,
+  }) async {
+    try {
+      final res = await _dio.post<dynamic>(
+        'https://www.youtube.com/youtubei/v1/search?prettyPrint=false',
+        options: Options(
+          headers: const {
+            'Content-Type': 'application/json',
+            'User-Agent':
+                'Mozilla/5.0 (iPhone; CPU iPhone OS 17_5_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1',
+          },
+        ),
+        data: {
+          'context': {
+            'client': {
+              'clientName': 'WEB',
+              'clientVersion': '2.20240726.00.00',
+              'hl': 'vi',
+              'gl': 'VN',
+            },
+          },
+          'query': query,
+        },
+      );
+
+      final root = res.data;
+      if (root is! Map) return const [];
+      final candidates = <_ScoredCandidate>[];
+      final queryLower = query.toLowerCase();
+
+      void walk(dynamic node) {
+        if (node is List) {
+          for (final child in node) {
+            walk(child);
+          }
+          return;
+        }
+        if (node is! Map) return;
+        final vr = node['videoRenderer'];
+        if (vr is Map) {
+          final videoId = (vr['videoId'] ?? '').toString();
+          if (videoId.length == 11) {
+            String title = '';
+            final titleRuns = vr['title']?['runs'];
+            if (titleRuns is List && titleRuns.isNotEmpty) {
+              title = titleRuns.map((r) => (r['text'] ?? '').toString()).join();
+            }
+            String author = '';
+            final ownerRuns = vr['ownerText']?['runs'];
+            if (ownerRuns is List && ownerRuns.isNotEmpty) {
+              author = ownerRuns.map((r) => (r['text'] ?? '').toString()).join();
+            }
+            final lengthText =
+                (vr['lengthText']?['simpleText'] ?? '').toString();
+            final duration = _parseDurationText(lengthText);
+            final isLive = lengthText.isEmpty;
+            final viewText =
+                (vr['viewCountText']?['simpleText'] ?? '').toString();
+            final viewCount = _parseViewCount(viewText);
+
+            final thumbs = vr['thumbnail']?['thumbnails'];
+            String thumbUrl = 'https://i.ytimg.com/vi/$videoId/hqdefault.jpg';
+            if (thumbs is List && thumbs.isNotEmpty && thumbs.last is Map) {
+              final rawThumb = (thumbs.last['url'] ?? '').toString();
+              if (rawThumb.startsWith('http')) thumbUrl = rawThumb;
+            }
+
+            final badges = vr['ownerBadges'];
+            bool verified = false;
+            if (badges is List) {
+              verified = badges.any(
+                (b) => b.toString().toLowerCase().contains('verified') ||
+                    b.toString().toLowerCase().contains('artist'),
+              );
+            }
+            final authorLower = author.toLowerCase();
+            final isOfficialChannel = verified ||
+                authorLower.contains('- topic') ||
+                authorLower.contains('official') ||
+                authorLower.contains('vevo');
+
+            final cleanArtist = author.replaceAll(' - Topic', '').trim();
+            final track = Track(
+              id: videoId,
+              title: title.trim(),
+              artist: cleanArtist.isNotEmpty ? cleanArtist : 'YouTube Music',
+              album: 'YouTube Music',
+              artworkUrl: thumbUrl,
+              duration: duration,
+            );
+
+            final score = _computeSmartScore(
+              track: track,
+              queryLower: queryLower,
+              viewCount: viewCount,
+              isOfficialChannel: isOfficialChannel,
+              isLive: isLive,
+              preferredArtists: preferredArtists,
+              prefersVietnamese: prefersVietnamese,
+            );
+
+            if (score > -50 && track.title.isNotEmpty) {
+              candidates.add(
+                _ScoredCandidate(
+                  track: track,
+                  viewCount: viewCount,
+                  isOfficialChannel: isOfficialChannel,
+                  isLive: isLive,
+                  score: score,
+                ),
+              );
+            }
+          }
+          return;
+        }
+        for (final v in node.values) {
+          if (v is Map || v is List) walk(v);
+        }
+      }
+
+      walk(root['contents']);
+      candidates.sort((a, b) => b.score.compareTo(a.score));
+      return candidates;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static int _computeSmartScore({
+    required Track track,
+    required String queryLower,
+    required int viewCount,
+    required bool isOfficialChannel,
+    required bool isLive,
+    required Set<String> preferredArtists,
+    required bool prefersVietnamese,
+  }) {
+    final titleLower = track.title.toLowerCase();
+    final artistLower = track.artist.toLowerCase();
+
+    if (isLive ||
+        (track.duration > 0 && track.duration < 60) ||
+        track.duration > 900 ||
+        _junkVideoMarkers.any((m) => titleLower.contains(m))) {
+      return -100;
+    }
+
+    int score = 0;
+
+    if (titleLower == queryLower) score += 60;
+    if (titleLower.startsWith(queryLower)) score += 35;
+    if (titleLower.contains(queryLower)) score += 25;
+    if (artistLower.contains(queryLower)) score += 20;
+
+    if (isOfficialChannel ||
+        titleLower.contains('official audio') ||
+        titleLower.contains('official mv') ||
+        titleLower.contains('official music video') ||
+        titleLower.contains('lyrics')) {
+      score += 50;
+    }
+
+    final primaryArtist = track.artist.split(',').first.trim().toLowerCase();
+    if (preferredArtists.contains(primaryArtist) ||
+        (prefersVietnamese && _vietnameseRegex.hasMatch(track.title))) {
+      score += 30;
+    }
+
+    if (viewCount >= 100000 && track.duration >= 90 && track.duration <= 420) {
+      score += 20;
+    } else if (track.duration >= 90 && track.duration <= 420) {
+      score += 10;
+    }
+
     return score;
   }
 
-  static Future<SearchResponse> searchMusic(String query) async {
+  static Future<SearchResponse> searchMusic(
+    String query, {
+    Set<String> preferredArtists = const {},
+    bool prefersVietnamese = true,
+  }) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) {
       return const SearchResponse(tracks: [], artists: [], playlists: []);
     }
 
-    final results = await Future.wait([
-      _searchItunes(trimmed),
-      _searchYouTube(trimmed),
-    ]);
-    final itunesTracks = results[0];
-    final ytTracks = results[1];
-
-    final deduped = <Track>[];
-    final seenKeys = <String>{};
-    for (final t in [...ytTracks, ...itunesTracks]) {
-      final key = '${t.title.toLowerCase()}|${t.artist.toLowerCase()}';
-      if (seenKeys.contains(key)) continue;
-      seenKeys.add(key);
-      deduped.add(t);
+    final cacheKey = trimmed.toLowerCase();
+    final cached = HiveCacheService.getSearchCache(cacheKey);
+    if (cached != null) {
+      final cachedTracks = (cached['tracks'] as List? ?? const [])
+          .whereType<Map>()
+          .map((e) => Track.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+      final cachedArtists = (cached['artists'] as List? ?? const [])
+          .whereType<Map>()
+          .map(
+            (e) => ArtistSearchResult(
+              id: (e['id'] ?? '').toString(),
+              name: (e['name'] ?? '').toString(),
+              avatar: (e['avatar'] ?? kFallbackArtwork).toString(),
+            ),
+          )
+          .toList();
+      final cachedPlaylists = (cached['playlists'] as List? ?? const [])
+          .whereType<Map>()
+          .map((e) => Playlist.fromJson(Map<String, dynamic>.from(e)))
+          .toList();
+      if (cachedTracks.isNotEmpty) {
+        return SearchResponse(
+          tracks: cachedTracks,
+          artists: cachedArtists,
+          playlists: cachedPlaylists,
+        );
+      }
     }
 
-    final queryLower = trimmed.toLowerCase();
-    deduped.sort(
-      (a, b) =>
-          _scoreTrackMatch(b, queryLower).compareTo(_scoreTrackMatch(a, queryLower)),
+    var scored = await _searchInnerTubeFast(
+      trimmed,
+      preferredArtists: preferredArtists,
+      prefersVietnamese: prefersVietnamese,
     );
 
-    final topTracks = deduped.take(25).toList();
-    final artistsMap = <String, ArtistSearchResult>{};
-    final albumGroups = <String, List<Track>>{};
+    if (scored.isEmpty) {
+      final fallbackYt = await _searchYouTubeExplodeFallback(trimmed);
+      scored = fallbackYt
+          .map(
+            (t) => _ScoredCandidate(
+              track: t,
+              viewCount: 0,
+              isOfficialChannel: false,
+              isLive: false,
+              score: _computeSmartScore(
+                track: t,
+                queryLower: cacheKey,
+                viewCount: 0,
+                isOfficialChannel: false,
+                isLive: false,
+                preferredArtists: preferredArtists,
+                prefersVietnamese: prefersVietnamese,
+              ),
+            ),
+          )
+          .where((c) => c.score > -50)
+          .toList()
+        ..sort((a, b) => b.score.compareTo(a.score));
+    }
 
-    for (final t in topTracks) {
+    final deduped = <Track>[];
+    final seenIds = <String>{};
+    final seenTitles = <String>{};
+    for (final c in scored) {
+      final t = c.track;
+      final tKey = '${t.title.toLowerCase()}|${t.artist.toLowerCase()}';
+      if (seenIds.contains(t.id) || seenTitles.contains(tKey)) continue;
+      seenIds.add(t.id);
+      seenTitles.add(tKey);
+      deduped.add(t);
+      if (deduped.length >= 25) break;
+    }
+
+    final artistsMap = <String, ArtistSearchResult>{};
+    for (final t in deduped) {
       final primaryArtist = t.artist.split(RegExp(r'[,&]')).first.trim();
       final artistKey = primaryArtist.toLowerCase();
       if (artistKey.isNotEmpty && !artistsMap.containsKey(artistKey)) {
@@ -306,80 +587,52 @@ class MusicApiService {
           avatar: t.artworkUrl,
         );
       }
-      final albumKey = t.album.trim();
-      if (albumKey.isNotEmpty &&
-          albumKey.toLowerCase() != 'single' &&
-          albumKey.toLowerCase() != 'youtube music') {
-        albumGroups.putIfAbsent(albumKey, () => []).add(t);
-      }
     }
 
-    final playlists = albumGroups.entries
-        .take(6)
-        .map(
-          (entry) => Playlist(
-            id: 'search-pl-${entry.key.hashCode.abs()}',
-            name: entry.key,
-            owner: entry.value.first.artist,
-            artworkUrl: entry.value.first.artworkUrl,
-            tracks: entry.value,
-            type: 'album',
-          ),
-        )
-        .toList();
-
-    return SearchResponse(
-      tracks: topTracks,
+    final response = SearchResponse(
+      tracks: deduped,
       artists: artistsMap.values.take(6).toList(),
-      playlists: playlists,
+      playlists: const [],
     );
-  }
 
-  static Future<List<Track>> _searchItunes(String query) async {
-    try {
-      final uri = Uri.https('itunes.apple.com', '/search', {
-        'term': query,
-        'entity': 'song',
-        'country': 'VN',
-        'limit': '18',
+    if (deduped.isNotEmpty) {
+      await HiveCacheService.saveSearchCache(cacheKey, {
+        'tracks': deduped.map((t) => t.toJson()).toList(),
+        'artists': response.artists
+            .map((a) => {'id': a.id, 'name': a.name, 'avatar': a.avatar})
+            .toList(),
+        'playlists': const [],
       });
-      final res = await http.get(uri).timeout(const Duration(seconds: 7));
-      if (res.statusCode != 200) return [];
-      final body = utf8.decode(res.bodyBytes);
-      final maps = await compute(_parseItunesSearchIsolate, body);
-      return maps.map(Track.fromJson).toList();
-    } catch (_) {
-      return [];
     }
+
+    return response;
   }
 
-  static Future<List<Track>> _searchYouTube(String query) async {
+  static Future<List<Track>> _searchYouTubeExplodeFallback(String query) async {
     try {
       final yt = YoutubeStreamService.instance.client;
       final searchList = await yt.search
           .search('$query official audio')
-          .timeout(const Duration(seconds: 8));
+          .timeout(const Duration(seconds: 7));
       return searchList
           .where((video) {
             final sec = video.duration?.inSeconds ?? 0;
-            if (sec < 65 || sec > 720) return false;
-            final lower = video.title.toLowerCase();
-            return !_junkVideoMarkers.any((m) => lower.contains(m));
+            return sec >= 60 && sec <= 900;
           })
           .take(15)
-          .map((video) {
-            return Track(
+          .map(
+            (video) => Track(
               id: video.id.value,
               title: video.title,
               artist: video.author.replaceAll(' - Topic', '').trim(),
               album: 'YouTube Music',
               artworkUrl: video.thumbnails.highResUrl,
               duration: video.duration?.inSeconds ?? 0,
-            );
-          })
+            ),
+          )
           .toList();
     } catch (_) {
-      return [];
+      return const [];
     }
   }
 

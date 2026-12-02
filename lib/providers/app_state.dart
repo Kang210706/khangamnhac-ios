@@ -15,6 +15,7 @@ import '../services/lyrics_service.dart';
 import '../services/music_api_service.dart';
 import '../services/offline_download_service.dart';
 import '../services/recommendation_service.dart';
+import '../services/sponsorblock_service.dart';
 import '../services/supabase_sync_service.dart';
 import '../services/youtube_stream_service.dart';
 
@@ -99,6 +100,7 @@ class AppState extends ChangeNotifier {
   static const String _kCrossfadeEnabledKey = 'khang_crossfade_enabled';
   static const String _kCrossfadeDurationKey = 'khang_crossfade_duration';
   static const String _kNormalizeVolumeKey = 'khang_normalize_volume';
+  static const String _kSkipSponsorIntroKey = 'khang_skip_sponsor_intro';
   static const String _kLikedSongsKey = 'khang_liked_songs';
   static const String _kPlaylistsKey = 'khang_custom_playlists';
   static const String _kHistoryKey = 'khang_history';
@@ -110,6 +112,7 @@ class AppState extends ChangeNotifier {
   bool _crossfadeEnabled = false;
   int _crossfadeDuration = 3;
   bool _normalizeVolume = false;
+  bool _skipSponsorIntroEnabled = true;
   int _settingsUpdatedAt = 0;
 
   AuthUserProfile? _authUser;
@@ -129,6 +132,7 @@ class AppState extends ChangeNotifier {
   List<String> _searchHistory = [];
 
   String _searchQuery = '';
+  List<String> _autocompleteSuggestions = [];
   List<Track> _searchTracks = [];
   List<ArtistSearchResult> _searchArtists = [];
   List<Playlist> _searchPlaylists = [];
@@ -163,6 +167,9 @@ class AppState extends ChangeNotifier {
   Timer? _noticeTimer;
   Timer? _prefetchTimer;
   final Set<String> _retriedTrackIds = {};
+  List<SponsorSegment> _activeSponsorSegments = const [];
+  final Set<int> _skippedSegmentHashes = {};
+  bool _autoCrossfadeTriggered = false;
   bool _applyingRemote = false;
 
   AppState({required this.audioHandler}) {
@@ -174,6 +181,7 @@ class AppState extends ChangeNotifier {
   bool get crossfadeEnabled => _crossfadeEnabled;
   int get crossfadeDuration => _crossfadeDuration;
   bool get normalizeVolume => _normalizeVolume;
+  bool get skipSponsorIntroEnabled => _skipSponsorIntroEnabled;
   AuthUserProfile? get authUser => _authUser;
   CloudSyncStatus get syncStatus => _syncStatus;
 
@@ -190,6 +198,7 @@ class AppState extends ChangeNotifier {
   List<String> get searchHistory => _searchHistory;
 
   String get searchQuery => _searchQuery;
+  List<String> get autocompleteSuggestions => _autocompleteSuggestions;
   List<Track> get searchTracks => _searchTracks;
   List<ArtistSearchResult> get searchArtists => _searchArtists;
   List<Playlist> get searchPlaylists => _searchPlaylists;
@@ -266,6 +275,7 @@ class AppState extends ChangeNotifier {
     _playerSubs.add(
       audioHandler.positionStream.listen((pos) {
         _position = pos;
+        _checkSponsorAndAutoCrossfade(pos);
       }),
     );
 
@@ -319,6 +329,7 @@ class AppState extends ChangeNotifier {
     final savedDur = prefs.getInt(_kCrossfadeDurationKey) ?? 3;
     _crossfadeDuration = [3, 5, 8, 10].contains(savedDur) ? savedDur : 3;
     _normalizeVolume = prefs.getBool(_kNormalizeVolumeKey) ?? false;
+    _skipSponsorIntroEnabled = prefs.getBool(_kSkipSponsorIntroKey) ?? true;
     _settingsUpdatedAt = prefs.getInt(_kSettingsUpdatedAtKey) ?? 0;
 
     _likedSongs = _decodeTrackList(prefs.getString(_kLikedSongsKey));
@@ -394,6 +405,7 @@ class AppState extends ChangeNotifier {
       prefs.setBool(_kCrossfadeEnabledKey, _crossfadeEnabled),
       prefs.setInt(_kCrossfadeDurationKey, _crossfadeDuration),
       prefs.setBool(_kNormalizeVolumeKey, _normalizeVolume),
+      prefs.setBool(_kSkipSponsorIntroKey, _skipSponsorIntroEnabled),
       prefs.setInt(_kSettingsUpdatedAtKey, _settingsUpdatedAt),
       prefs.setString(
         _kLikedSongsKey,
@@ -687,6 +699,13 @@ class AppState extends ChangeNotifier {
     _triggerAutoCloudSync();
   }
 
+  void setSkipSponsorIntroEnabled(bool enabled) {
+    HapticFeedback.selectionClick();
+    _skipSponsorIntroEnabled = enabled;
+    notifyListeners();
+    unawaited(_persistLocalLibrary());
+  }
+
   void toggleLike(Track track) {
     HapticFeedback.lightImpact();
     final exists = _likedSongs.any((t) => t.id == track.id);
@@ -811,10 +830,24 @@ class AppState extends ChangeNotifier {
     _triggerAutoCloudSync();
   }
 
+  Set<String> _buildPreferredArtists() {
+    final set = <String>{};
+    for (final t in _likedSongs) {
+      final a = t.artist.split(',').first.trim().toLowerCase();
+      if (a.isNotEmpty) set.add(a);
+    }
+    for (final r in _playRecords.take(40)) {
+      final a = r.artist.split(',').first.trim().toLowerCase();
+      if (a.isNotEmpty) set.add(a);
+    }
+    return set;
+  }
+
   void onSearchQueryChanged(String query) {
     _searchQuery = query;
     _searchDebounce?.cancel();
     if (query.trim().isEmpty) {
+      _autocompleteSuggestions = [];
       _searchTracks = [];
       _searchArtists = [];
       _searchPlaylists = [];
@@ -824,9 +857,25 @@ class AppState extends ChangeNotifier {
     }
     _isSearching = true;
     notifyListeners();
-    _searchDebounce = Timer(const Duration(milliseconds: 300), () {
+    _searchDebounce = Timer(const Duration(milliseconds: 180), () {
+      unawaited(_fetchAutocomplete(query));
       unawaited(performSearch(query));
     });
+  }
+
+  Future<void> _fetchAutocomplete(String query) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return;
+    final list = await MusicApiService.fetchAutocompleteSuggestions(
+      trimmed,
+      localHistory: _searchHistory,
+      likedSongs: _likedSongs,
+      recentHistory: _history,
+    );
+    if (_searchQuery.trim() == trimmed) {
+      _autocompleteSuggestions = list;
+      notifyListeners();
+    }
   }
 
   Future<void> performSearch(String query, {bool saveToHistory = false}) async {
@@ -845,11 +894,20 @@ class AppState extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final res = await MusicApiService.searchMusic(trimmed);
+      final res = await MusicApiService.searchMusic(
+        trimmed,
+        preferredArtists: _buildPreferredArtists(),
+      );
       if (_searchQuery.trim() == trimmed) {
         _searchTracks = res.tracks;
         _searchArtists = res.artists;
         _searchPlaylists = res.playlists;
+        if (res.tracks.isNotEmpty) {
+          unawaited(
+            YoutubeStreamService.instance
+                .preloadBatchStreams(res.tracks.take(3).toList()),
+          );
+        }
       }
     } finally {
       _isSearching = false;
@@ -892,6 +950,7 @@ class AppState extends ChangeNotifier {
     List<Track>? contextQueue,
     bool forceRefreshStream = false,
     bool preferMuxed = false,
+    bool isManualSwitch = true,
   }) async {
     if (!forceRefreshStream) {
       _retriedTrackIds.remove(track.id);
@@ -907,6 +966,9 @@ class AppState extends ChangeNotifier {
     _position = Duration.zero;
     _duration =
         track.duration > 0 ? Duration(seconds: track.duration) : Duration.zero;
+    _activeSponsorSegments = const [];
+    _skippedSegmentHashes.clear();
+    _autoCrossfadeTriggered = false;
     notifyListeners();
 
     if (!forceRefreshStream) {
@@ -926,6 +988,7 @@ class AppState extends ChangeNotifier {
           crossfadeEnabled: _crossfadeEnabled,
           crossfadeSeconds: _crossfadeDuration,
           normalizeVolume: _normalizeVolume,
+          isManualSwitch: isManualSwitch,
         );
       } else {
         final audioUrl = await YoutubeStreamService.instance.resolveAudioUrl(
@@ -943,7 +1006,11 @@ class AppState extends ChangeNotifier {
           crossfadeEnabled: _crossfadeEnabled,
           crossfadeSeconds: _crossfadeDuration,
           normalizeVolume: _normalizeVolume,
+          isManualSwitch: isManualSwitch,
         );
+      }
+      if (_skipSponsorIntroEnabled) {
+        unawaited(_loadSponsorSegmentsForTrack(track));
       }
       _schedulePredictivePrefetch();
     } catch (_) {
@@ -951,6 +1018,70 @@ class AppState extends ChangeNotifier {
     } finally {
       _isLoadingStream = false;
       notifyListeners();
+    }
+  }
+
+  Future<void> _loadSponsorSegmentsForTrack(Track track) async {
+    final videoId = YoutubeStreamService.instance.getCachedVideoIdSync(track);
+    if (videoId == null || videoId.isEmpty) return;
+    final segments = await SponsorBlockService.fetchSegments(videoId);
+    if (_currentTrack?.id != track.id || segments.isEmpty) return;
+    _activeSponsorSegments = segments;
+
+    for (final seg in segments) {
+      if ((seg.category == 'intro' || seg.category == 'music_offtopic') &&
+          seg.start <= 2.0 &&
+          seg.end > 3.0) {
+        final hash = Object.hash(track.id, seg.start, seg.end);
+        if (!_skippedSegmentHashes.contains(hash) && _position.inSeconds < seg.end) {
+          _skippedSegmentHashes.add(hash);
+          await seekTo(Duration(milliseconds: (seg.end * 1000).round()));
+          showNotice('Đã bỏ qua đoạn dạo/ngoài lề');
+        }
+        break;
+      }
+    }
+  }
+
+  void _checkSponsorAndAutoCrossfade(Duration pos) {
+    final track = _currentTrack;
+    if (track == null || !_isPlaying) return;
+
+    if (_skipSponsorIntroEnabled && _activeSponsorSegments.isNotEmpty) {
+      final posSec = pos.inMilliseconds / 1000.0;
+      for (final seg in _activeSponsorSegments) {
+        if (posSec >= seg.start && posSec < seg.end - 0.5) {
+          final hash = Object.hash(track.id, seg.start, seg.end);
+          if (_skippedSegmentHashes.contains(hash)) continue;
+          _skippedSegmentHashes.add(hash);
+
+          final totalSec = _duration.inSeconds > 0
+              ? _duration.inSeconds.toDouble()
+              : track.duration.toDouble();
+          if (seg.category == 'outro' &&
+              totalSec > 0 &&
+              (totalSec - seg.end) <= 4.0 &&
+              nextTrack != null) {
+            showNotice('Đã bỏ qua đoạn dạo/ngoài lề');
+            unawaited(skipNext(isManual: false));
+          } else {
+            unawaited(seekTo(Duration(milliseconds: (seg.end * 1000).round())));
+            showNotice('Đã bỏ qua đoạn dạo/ngoài lề');
+          }
+          return;
+        }
+      }
+    }
+
+    if (_crossfadeEnabled &&
+        !_autoCrossfadeTriggered &&
+        _duration.inSeconds > 15 &&
+        nextTrack != null) {
+      final remainingSec = (_duration - pos).inMilliseconds / 1000.0;
+      if (remainingSec <= _crossfadeDuration && remainingSec > 0.4) {
+        _autoCrossfadeTriggered = true;
+        unawaited(skipNext(isManual: false));
+      }
     }
   }
 
@@ -979,14 +1110,30 @@ class AppState extends ChangeNotifier {
 
   void _schedulePredictivePrefetch() {
     _prefetchTimer?.cancel();
-    _prefetchTimer = Timer(const Duration(milliseconds: 1500), () {
+    _prefetchTimer = Timer(const Duration(milliseconds: 1500), () async {
       if (!_isPlaying || _currentTrack == null || _queue.isEmpty) return;
       final idx = _queue.indexWhere((t) => t.id == _currentTrack!.id);
       if (idx < 0) return;
       if (idx + 1 < _queue.length) {
-        unawaited(
-          YoutubeStreamService.instance.prefetchTrackStream(_queue[idx + 1]),
-        );
+        final next = _queue[idx + 1];
+        final localPath = OfflineDownloadService.getLocalPathIfExists(next.id);
+        if (localPath != null) {
+          if (_crossfadeEnabled) {
+            unawaited(
+              audioHandler.preloadStandby(
+                track: next,
+                localFilePath: localPath,
+              ),
+            );
+          }
+        } else {
+          final url = await YoutubeStreamService.instance.resolveAudioUrl(next);
+          if (url != null && _crossfadeEnabled) {
+            unawaited(
+              audioHandler.preloadStandby(track: next, audioUrl: url),
+            );
+          }
+        }
       }
       if (idx + 2 < _queue.length) {
         unawaited(
@@ -1135,8 +1282,8 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  Future<void> skipNext() async {
-    HapticFeedback.lightImpact();
+  Future<void> skipNext({bool isManual = true}) async {
+    if (isManual) HapticFeedback.lightImpact();
     if (_queue.isEmpty || _currentTrack == null) return;
     final idx = _queue.indexWhere((t) => t.id == _currentTrack!.id);
     if (_isShuffle && _queue.length > 1) {
@@ -1145,13 +1292,25 @@ class AppState extends ChangeNotifier {
       while (nextIdx == idx) {
         nextIdx = rng.nextInt(_queue.length);
       }
-      await playTrack(_queue[nextIdx], contextQueue: _queue);
+      await playTrack(
+        _queue[nextIdx],
+        contextQueue: _queue,
+        isManualSwitch: isManual,
+      );
       return;
     }
     if (idx + 1 < _queue.length) {
-      await playTrack(_queue[idx + 1], contextQueue: _queue);
+      await playTrack(
+        _queue[idx + 1],
+        contextQueue: _queue,
+        isManualSwitch: isManual,
+      );
     } else if (_repeatMode == RepeatMode.all) {
-      await playTrack(_queue.first, contextQueue: _queue);
+      await playTrack(
+        _queue.first,
+        contextQueue: _queue,
+        isManualSwitch: isManual,
+      );
     }
   }
 
@@ -1164,7 +1323,11 @@ class AppState extends ChangeNotifier {
     if (_queue.isEmpty || _currentTrack == null) return;
     final idx = _queue.indexWhere((t) => t.id == _currentTrack!.id);
     if (idx > 0) {
-      await playTrack(_queue[idx - 1], contextQueue: _queue);
+      await playTrack(
+        _queue[idx - 1],
+        contextQueue: _queue,
+        isManualSwitch: true,
+      );
     } else {
       await seekTo(Duration.zero);
     }
