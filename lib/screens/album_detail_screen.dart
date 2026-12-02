@@ -252,14 +252,9 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                               ),
                               boxShadow: [
                                 BoxShadow(
-                                  color: _vibrantColor.withValues(alpha: 0.36),
-                                  blurRadius: 30,
-                                  offset: const Offset(0, 14),
-                                ),
-                                BoxShadow(
-                                  color: Colors.black.withValues(alpha: 0.35),
-                                  blurRadius: 20,
-                                  offset: const Offset(0, 10),
+                                  color: Colors.black.withValues(alpha: 0.30),
+                                  blurRadius: 12,
+                                  offset: const Offset(0, 6),
                                 ),
                               ],
                             ),
@@ -406,7 +401,8 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                 else
                   SliverPadding(
                     padding: const EdgeInsets.fromLTRB(16, 0, 16, 140),
-                    sliver: SliverList.builder(
+                    sliver: SliverFixedExtentList.builder(
+                      itemExtent: 68.0,
                       itemCount: tracks.length,
                       itemBuilder: (context, index) {
                         final track = tracks[index];

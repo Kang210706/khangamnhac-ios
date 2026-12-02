@@ -510,6 +510,7 @@ class _TrackCollectionPage extends ConsumerWidget {
                   ),
                 )
               : ListView.builder(
+                  itemExtent: 68.0,
                   physics: const BouncingScrollPhysics(
                     parent: AlwaysScrollableScrollPhysics(),
                   ),

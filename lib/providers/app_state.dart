@@ -12,6 +12,7 @@ import '../models/music_models.dart';
 import '../services/album_download_service.dart';
 import '../services/audio_handler.dart';
 import '../services/hive_cache_service.dart';
+import '../services/hybrid_music_resolver.dart';
 import '../services/lyrics_service.dart';
 import '../services/music_api_service.dart';
 import '../services/offline_download_service.dart';
@@ -339,18 +340,7 @@ class AppState extends ChangeNotifier {
     _initAuthListener();
   }
 
-  void _warmTopHomeTracks() {
-    final candidates = <Track>[];
-    if (_recommendedTracks.isNotEmpty) {
-      candidates.addAll(_recommendedTracks.take(2));
-    }
-    if (_homeShelves.isNotEmpty && _homeShelves.first.tracks.isNotEmpty) {
-      candidates.addAll(_homeShelves.first.tracks.take(2));
-    }
-    if (candidates.isNotEmpty) {
-      unawaited(YoutubeStreamService.instance.preloadBatchStreams(candidates));
-    }
-  }
+  void _warmTopHomeTracks() {}
 
   void showNotice(String message) {
     _statusNotice = message;
@@ -936,12 +926,6 @@ class AppState extends ChangeNotifier {
         _searchArtists = res.artists;
         _searchAlbums = res.albums;
         _searchPlaylists = res.playlists;
-        if (res.tracks.isNotEmpty) {
-          unawaited(
-            YoutubeStreamService.instance
-                .preloadBatchStreams(res.tracks.take(3).toList()),
-          );
-        }
       }
     } finally {
       _isSearching = false;
@@ -1045,17 +1029,20 @@ class AppState extends ChangeNotifier {
       _trackTransitionDirection = 1;
     }
 
+    final standbyHit = !forceRefreshStream &&
+        !preferMuxed &&
+        audioHandler.isStandbyReadyFor(track.id);
     final localPath = !forceRefreshStream
         ? OfflineDownloadService.getLocalPathIfExists(track.id)
         : null;
     final instantCachedUrl =
-        (!forceRefreshStream && !preferMuxed && localPath == null)
+        (!forceRefreshStream && !preferMuxed && localPath == null && !standbyHit)
             ? YoutubeStreamService.instance.getCachedAudioUrlSync(track)
             : null;
 
     _currentTrack = track;
-    _isLoadingStream = localPath == null && instantCachedUrl == null;
-    _isBuffering = localPath == null;
+    _isLoadingStream = !standbyHit && localPath == null && instantCachedUrl == null;
+    _isBuffering = !standbyHit && localPath == null;
     _position = Duration.zero;
     _duration =
         track.duration > 0 ? Duration(seconds: track.duration) : Duration.zero;
@@ -1067,7 +1054,9 @@ class AppState extends ChangeNotifier {
 
     await audioHandler.stopForSwitch(
       preserveForCrossfade: false,
-      restoreVolume: _normalizeVolume ? 85.0 : 100.0,
+      preserveStandbyForTrackId: standbyHit,
+      nextTrackId: track.id,
+      restoreVolume: _normalizeVolume ? 0.85 : 1.0,
     );
     if (currentRequestId != _playRequestId) return;
 
@@ -1077,21 +1066,23 @@ class AppState extends ChangeNotifier {
       unawaited(_extractMeshColors(track));
     }
 
-    if (queueChanged) {
-      final immediateUpcoming = _collectUpcomingTracks(count: 3);
-      if (immediateUpcoming.isNotEmpty) {
-        unawaited(
-          YoutubeStreamService.instance.prewarmQueue(immediateUpcoming),
-        );
-      }
-    }
-
     try {
-      if (localPath != null) {
+      if (standbyHit) {
+        await audioHandler.loadAndPlay(
+          track: track,
+          resolvedMs: 0,
+          crossfadeEnabled: _crossfadeEnabled,
+          crossfadeSeconds: _crossfadeDuration,
+          normalizeVolume: _normalizeVolume,
+          isManualSwitch: isManualSwitch,
+        );
+        if (currentRequestId != _playRequestId) return;
+      } else if (localPath != null) {
         if (currentRequestId != _playRequestId) return;
         await audioHandler.loadAndPlay(
           track: track,
           localFilePath: localPath,
+          resolvedMs: 0,
           crossfadeEnabled: _crossfadeEnabled,
           crossfadeSeconds: _crossfadeDuration,
           normalizeVolume: _normalizeVolume,
@@ -1099,20 +1090,29 @@ class AppState extends ChangeNotifier {
         );
         if (currentRequestId != _playRequestId) return;
       } else {
-        final audioUrl = instantCachedUrl ??
-            await YoutubeStreamService.instance.resolveAudioUrl(
-              track,
-              forceRefresh: forceRefreshStream,
-              preferMuxed: preferMuxed,
-            );
+        final resolved = instantCachedUrl != null
+            ? HybridResolvedSource(
+                url: instantCachedUrl,
+                source: 'RAM_CACHE',
+                resolvedMs: 0,
+                headers: YoutubeStreamService.iosPlaybackHeaders,
+              )
+            : await HybridMusicResolver.resolve(
+                track: track,
+                forceRefresh: forceRefreshStream,
+                preferMuxed: preferMuxed,
+              );
         if (currentRequestId != _playRequestId) return;
-        if (audioUrl == null || audioUrl.isEmpty) {
+        if (resolved == null || !resolved.isValid) {
           showNotice('Không tìm thấy luồng phát cho "${track.title}".');
           return;
         }
         await audioHandler.loadAndPlay(
           track: track,
-          audioUrl: audioUrl,
+          audioUrl: resolved.url,
+          localFilePath: resolved.localFilePath,
+          headers: resolved.headers,
+          resolvedMs: resolved.resolvedMs,
           crossfadeEnabled: _crossfadeEnabled,
           crossfadeSeconds: _crossfadeDuration,
           normalizeVolume: _normalizeVolume,
@@ -1220,21 +1220,36 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  Future<void> _preloadNextIntoStandby() async {
+    final next = nextTrack;
+    if (next == null || audioHandler.isStandbyReadyFor(next.id)) return;
+    final resolved = await HybridMusicResolver.resolve(
+      track: next,
+      allowExplodeFallback: false,
+    );
+    if (resolved == null || !resolved.isValid) return;
+    if (nextTrack?.id != next.id) return;
+    await audioHandler.preloadStandby(
+      track: next,
+      audioUrl: resolved.url,
+      localFilePath: resolved.localFilePath,
+      headers: resolved.headers,
+    );
+  }
+
   Future<void> _prebufferNextTrackForCrossfade(Track next) async {
     if (!_crossfadeEnabled || audioHandler.isStandbyReadyFor(next.id)) return;
-    final localPath = OfflineDownloadService.getLocalPathIfExists(next.id);
-    if (localPath != null) {
-      await audioHandler.preloadStandby(
-        track: next,
-        localFilePath: localPath,
-      );
-      return;
-    }
-    final url = YoutubeStreamService.instance.getCachedAudioUrlSync(next) ??
-        await YoutubeStreamService.instance.resolveAudioUrl(next);
-    if (url != null && url.isNotEmpty) {
-      await audioHandler.preloadStandby(track: next, audioUrl: url);
-    }
+    final resolved = await HybridMusicResolver.resolve(
+      track: next,
+      allowExplodeFallback: false,
+    );
+    if (resolved == null || !resolved.isValid) return;
+    await audioHandler.preloadStandby(
+      track: next,
+      audioUrl: resolved.url,
+      localFilePath: resolved.localFilePath,
+      headers: resolved.headers,
+    );
   }
 
   Future<void> _executeTrueCrossfade(
@@ -1334,37 +1349,14 @@ class AppState extends ChangeNotifier {
 
   void _schedulePredictivePrefetch() {
     _prefetchTimer?.cancel();
-    _prefetchTimer = Timer(const Duration(seconds: 1), () async {
-      if (_currentTrack == null || _queue.isEmpty) return;
-      final upcoming = _collectUpcomingTracks(count: 3);
+    _prefetchTimer = Timer(const Duration(seconds: 3), () async {
+      if (!_isPlaying || _currentTrack == null || _queue.isEmpty) return;
+      final upcoming = _collectUpcomingTracks(count: 1);
       if (upcoming.isEmpty) return;
 
-      final remoteUpcoming = upcoming
-          .where((t) => OfflineDownloadService.getLocalPathIfExists(t.id) == null)
-          .toList();
-      if (remoteUpcoming.isNotEmpty) {
-        await YoutubeStreamService.instance.prewarmQueue(remoteUpcoming);
-      }
-
       final next = upcoming.first;
-      final localPath = OfflineDownloadService.getLocalPathIfExists(next.id);
-      if (_crossfadeEnabled) {
-        if (localPath != null) {
-          unawaited(
-            audioHandler.preloadStandby(
-              track: next,
-              localFilePath: localPath,
-            ),
-          );
-        } else {
-          final url = YoutubeStreamService.instance.getCachedAudioUrlSync(next);
-          if (url != null) {
-            unawaited(
-              audioHandler.preloadStandby(track: next, audioUrl: url),
-            );
-          }
-        }
-      }
+      if (audioHandler.isStandbyReadyFor(next.id)) return;
+      await _preloadNextIntoStandby();
     });
   }
 

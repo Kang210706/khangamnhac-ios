@@ -34,6 +34,7 @@ class _GpuNowPlayingSheetHost extends StatefulWidget {
 class _GpuNowPlayingSheetHostState extends State<_GpuNowPlayingSheetHost>
     with SingleTickerProviderStateMixin {
   late final AnimationController _controller;
+  final ValueNotifier<double> _dragOffsetNotifier = ValueNotifier<double>(1.0);
   bool _closing = false;
 
   @override
@@ -41,12 +42,15 @@ class _GpuNowPlayingSheetHostState extends State<_GpuNowPlayingSheetHost>
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 280),
-      reverseDuration: const Duration(milliseconds: 260),
-    );
+      duration: const Duration(milliseconds: 260),
+      reverseDuration: const Duration(milliseconds: 240),
+      value: 1.0,
+    )..addListener(() {
+        _dragOffsetNotifier.value = _controller.value;
+      });
     _controller.animateTo(
-      1.0,
-      duration: const Duration(milliseconds: 280),
+      0.0,
+      duration: const Duration(milliseconds: 260),
       curve: Curves.easeOutQuart,
     );
   }
@@ -54,9 +58,10 @@ class _GpuNowPlayingSheetHostState extends State<_GpuNowPlayingSheetHost>
   Future<void> _dismiss() async {
     if (_closing) return;
     _closing = true;
+    _controller.value = _dragOffsetNotifier.value;
     await _controller.animateTo(
-      0.0,
-      duration: const Duration(milliseconds: 260),
+      1.0,
+      duration: const Duration(milliseconds: 240),
       curve: Curves.easeOutCubic,
     );
     if (mounted) {
@@ -67,20 +72,22 @@ class _GpuNowPlayingSheetHostState extends State<_GpuNowPlayingSheetHost>
   void _onDragUpdate(DragUpdateDetails details, double screenHeight) {
     if (_closing || screenHeight <= 0) return;
     final delta = (details.primaryDelta ?? 0) / screenHeight;
-    _controller.value = (_controller.value - delta).clamp(0.0, 1.0);
+    _dragOffsetNotifier.value =
+        (_dragOffsetNotifier.value + delta).clamp(0.0, 1.0);
   }
 
   void _onDragEnd(DragEndDetails details, double screenHeight) {
     if (_closing) return;
     final velocity = details.primaryVelocity ?? 0;
-    final draggedPixels = (1.0 - _controller.value) * screenHeight;
+    final draggedPixels = _dragOffsetNotifier.value * screenHeight;
     if (velocity > 500 || draggedPixels > 120.0) {
       _dismiss();
     } else {
+      _controller.value = _dragOffsetNotifier.value;
       _controller.animateTo(
-        1.0,
-        duration: const Duration(milliseconds: 240),
-        curve: Curves.easeOutBack,
+        0.0,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
       );
     }
   }
@@ -88,36 +95,29 @@ class _GpuNowPlayingSheetHostState extends State<_GpuNowPlayingSheetHost>
   @override
   void dispose() {
     _controller.dispose();
+    _dragOffsetNotifier.dispose();
     super.dispose();
   }
 
   @override
   Widget build(BuildContext context) {
     final screenHeight = MediaQuery.sizeOf(context).height;
-    return AnimatedBuilder(
-      animation: _controller,
+    final sheetChild = RepaintBoundary(
       child: NowPlayingScreen(
         onDismiss: _dismiss,
         onHeaderDragUpdate: (d) => _onDragUpdate(d, screenHeight),
         onHeaderDragEnd: (d) => _onDragEnd(d, screenHeight),
       ),
+    );
+    return AnimatedBuilder(
+      animation: _dragOffsetNotifier,
+      child: sheetChild,
       builder: (context, child) {
-        final v = _controller.value.clamp(0.0, 1.0);
-        final dragProgress = 1.0 - v;
+        final dragProgress = _dragOffsetNotifier.value.clamp(0.0, 1.0);
         final offsetY = dragProgress * screenHeight;
-        final depthScale = 1.0 - (dragProgress * 0.06);
-        final cornerRadius = 24.0 + (dragProgress * 14.0);
         return Transform.translate(
           offset: Offset(0, offsetY),
-          child: Transform.scale(
-            scale: depthScale,
-            alignment: Alignment.topCenter,
-            child: ClipRRect(
-              borderRadius:
-                  BorderRadius.vertical(top: Radius.circular(cornerRadius)),
-              child: child,
-            ),
-          ),
+          child: child,
         );
       },
     );
@@ -170,10 +170,6 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
     final mesh = ref.watch(
       appStateProvider.select((s) => s.meshColors),
     );
-    final transitionDirection = ref.watch(
-      appStateProvider.select((s) => s.trackTransitionDirection),
-    );
-    final isNext = transitionDirection >= 0;
 
     final dominant = mesh[0];
     final vibrant = mesh[1];
@@ -317,55 +313,28 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                         curve: Curves.easeOutCubic,
                                         child: AnimatedSwitcher(
                                           duration:
-                                              const Duration(milliseconds: 380),
-                                          reverseDuration:
                                               const Duration(milliseconds: 240),
-                                          switchInCurve: Curves.easeOutQuart,
+                                          switchInCurve: Curves.easeOutCubic,
                                           switchOutCurve: Curves.easeInCubic,
                                           transitionBuilder:
                                               (child, animation) {
-                                            final isIncoming = child.key ==
-                                                ValueKey<String>(track.id);
                                             final scaleAnim = Tween<double>(
-                                              begin: isIncoming ? 0.90 : 0.92,
+                                              begin: 0.95,
                                               end: 1.0,
                                             ).animate(animation);
-                                            final slideBegin = isIncoming
-                                                ? Offset(
-                                                    isNext ? 0.08 : -0.08,
-                                                    0.0,
-                                                  )
-                                                : Offset(
-                                                    isNext ? -0.06 : 0.06,
-                                                    0.0,
-                                                  );
-                                            final slideAnim = Tween<Offset>(
-                                              begin: slideBegin,
-                                              end: Offset.zero,
-                                            ).animate(animation);
-
                                             return FadeTransition(
                                               opacity: animation,
-                                              child: SlideTransition(
-                                                position: slideAnim,
-                                                child: ScaleTransition(
-                                                  scale: scaleAnim,
-                                                  child: child,
-                                                ),
+                                              child: ScaleTransition(
+                                                scale: scaleAnim,
+                                                child: child,
                                               ),
                                             );
                                           },
-                                          child: AnimatedContainer(
+                                          child: Container(
                                             key: ValueKey<String>(track.id),
-                                            duration: const Duration(
-                                              milliseconds: 550,
-                                            ),
-                                            curve: Curves.easeOutCubic,
                                             decoration: BoxDecoration(
                                               borderRadius:
-                                                  BorderRadius.circular(
-                                                isPlaying ? 16.0 : 18.0,
-                                              ),
+                                                  BorderRadius.circular(16.0),
                                               border: Border.all(
                                                 color: Colors.white
                                                     .withValues(alpha: 0.14),
@@ -373,30 +342,19 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                               ),
                                               boxShadow: [
                                                 BoxShadow(
-                                                  color: vibrant.withValues(
-                                                    alpha:
-                                                        isPlaying ? 0.35 : 0.20,
+                                                  color: Colors.black.withValues(
+                                                    alpha: 0.32,
                                                   ),
-                                                  blurRadius: 28,
-                                                  offset: const Offset(0, 14),
-                                                ),
-                                                BoxShadow(
-                                                  color:
-                                                      Colors.black.withValues(
-                                                    alpha:
-                                                        isPlaying ? 0.38 : 0.24,
-                                                  ),
-                                                  blurRadius: 20,
-                                                  offset: const Offset(0, 10),
+                                                  blurRadius: 12,
+                                                  offset: const Offset(0, 6),
                                                 ),
                                               ],
                                             ),
                                             child: ArtworkImage(
                                               url: track.artworkUrl,
                                               size: maxArtSize,
-                                              borderRadius:
-                                                  isPlaying ? 15.0 : 17.0,
-                                              memCacheSize: 600,
+                                              borderRadius: 15.0,
+                                              memCacheSize: 500,
                                             ),
                                           ),
                                         ),

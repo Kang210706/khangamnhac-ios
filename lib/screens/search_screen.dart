@@ -617,7 +617,7 @@ class _AlbumSearchCard extends StatelessWidget {
                     url: album.artworkUrl,
                     size: fullWidth ? 180 : 140,
                     borderRadius: 12,
-                    memCacheSize: 320,
+                    memCacheSize: 280,
                   ),
                 ),
               ),

@@ -397,8 +397,8 @@ class _ShimmerGradientTitleState extends State<ShimmerGradientTitle>
     super.initState();
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(seconds: 4),
-    )..repeat(reverse: true);
+      duration: const Duration(milliseconds: 1200),
+    )..forward();
   }
 
   @override
@@ -412,28 +412,26 @@ class _ShimmerGradientTitleState extends State<ShimmerGradientTitle>
     final isLight = context.palette.isLight;
     final colors = isLight
         ? const [
-            Color(0xFF0F172A),
             Color(0xFF0284C7),
             Color(0xFF38BDF8),
-            Color(0xFF1E293B),
+            Color(0xFF0F172A),
           ]
         : const [
-            Color(0xFFF4F4F5),
-            Color(0xFF94A3B8),
             Color(0xFF38BDF8),
-            Color(0xFFF4F4F5),
+            Color(0xFF7DD3FC),
+            Color(0xFFFFFFFF),
           ];
 
     return RepaintBoundary(
       child: AnimatedBuilder(
         animation: _controller,
         builder: (_, child) {
-          final shift = (_controller.value * 2.0) - 1.0;
+          final shift = (_controller.value * 1.4) - 0.7;
           return ShaderMask(
             blendMode: BlendMode.srcIn,
             shaderCallback: (bounds) => LinearGradient(
-              begin: Alignment(-1.2 + shift, -0.3),
-              end: Alignment(1.2 + shift, 0.3),
+              begin: Alignment(-1.0 + shift, -0.2),
+              end: Alignment(1.0 + shift, 0.2),
               colors: colors,
             ).createShader(bounds),
             child: child,

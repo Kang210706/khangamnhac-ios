@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:youtube_explode_dart/youtube_explode_dart.dart' hide Playlist;
@@ -17,9 +18,34 @@ class _KeepAliveYoutubeHttpClient extends YoutubeHttpClient {
       };
 }
 
+class _SingleFlightLock {
+  final Queue<Completer<void>> _waiters = Queue<Completer<void>>();
+  bool _locked = false;
+
+  Future<T> run<T>(Future<T> Function() action) async {
+    if (_locked) {
+      final completer = Completer<void>();
+      _waiters.addLast(completer);
+      await completer.future;
+    }
+    _locked = true;
+    try {
+      return await action();
+    } finally {
+      if (_waiters.isNotEmpty) {
+        _waiters.removeFirst().complete();
+      } else {
+        _locked = false;
+      }
+    }
+  }
+}
+
 class YoutubeStreamService {
   YoutubeStreamService._internal() : _httpClient = http.Client() {
-    _yt = YoutubeExplode(_KeepAliveYoutubeHttpClient(_httpClient));
+    _yt = YoutubeExplode(
+      httpClient: _KeepAliveYoutubeHttpClient(_httpClient),
+    );
   }
 
   static final YoutubeStreamService instance = YoutubeStreamService._internal();
@@ -36,6 +62,7 @@ class YoutubeStreamService {
 
   final http.Client _httpClient;
   late final YoutubeExplode _yt;
+  final _SingleFlightLock _manifestLock = _SingleFlightLock();
   final Map<String, String> _videoIdCache = {};
   final Map<String, CachedStreamEntry> _memoryUrlCache = {};
   final Map<String, Future<String?>> _inflightResolves = {};
@@ -138,7 +165,7 @@ class YoutubeStreamService {
     return (DateTime.now().millisecondsSinceEpoch ~/ 1000) + 18000;
   }
 
-  StreamInfo? _pickStreamFromManifest(
+  StreamInfo? _pickAudioStream(
     StreamManifest manifest, {
     bool preferMuxed = false,
   }) {
@@ -164,74 +191,81 @@ class YoutubeStreamService {
     return null;
   }
 
-  Future<ResolvedFastStream?> _raceExplodeClient(
+  Future<ResolvedFastStream?> _extractUnthrottledStream(
     String videoId, {
     bool preferMuxed = false,
   }) async {
-    try {
-      final manifest = await _yt.videos.streamsClient
-          .getManifest(
-            videoId,
-            ytClients: [
-              YoutubeApiClient.ios,
-              YoutubeApiClient.androidVr,
-            ],
-            requireWatchPage: false,
-          )
-          .timeout(const Duration(seconds: 4));
-      final picked = _pickStreamFromManifest(
-        manifest,
-        preferMuxed: preferMuxed,
-      );
-      if (picked == null) return null;
-      return ResolvedFastStream(
-        url: picked.url.toString(),
-        bitrate: picked.bitrate.bitsPerSecond,
-        container: picked.container.name.toLowerCase(),
-        source: 'EXPLODE',
-      );
-    } catch (_) {
-      return null;
-    }
-  }
+    return _manifestLock.run(() async {
+      final sw = Stopwatch()..start();
+      ResolvedFastStream? slowFallback;
 
-  Future<StreamInfo?> _fetchStreamInfoFallback(
-    String videoId, {
-    bool preferMuxed = false,
-  }) async {
-    try {
-      final manifest = await _yt.videos.streamsClient
-          .getManifest(
-            videoId,
-            ytClients: [
-              YoutubeApiClient.tvSimplyEmbedded,
-              YoutubeApiClient.mweb,
-              YoutubeApiClient.tv,
-            ],
-            requireWatchPage: true,
-          )
-          .timeout(const Duration(seconds: 6));
-      final picked = _pickStreamFromManifest(
-        manifest,
-        preferMuxed: preferMuxed,
-      );
-      if (picked != null) return picked;
-    } catch (_) {}
+      final clients = <(String, YoutubeApiClient, bool)>[
+        ('ANDROID', YoutubeApiClient.android, false),
+        ('SAFARI', YoutubeApiClient.safari, false),
+        ('IOS', YoutubeApiClient.ios, false),
+        ('ANDROID_VR', YoutubeApiClient.androidVr, false),
+      ];
 
-    try {
-      final manifest = await _yt.videos.streamsClient
-          .getManifest(videoId)
-          .timeout(const Duration(seconds: 6));
-      return _pickStreamFromManifest(manifest, preferMuxed: preferMuxed);
-    } catch (_) {
-      return null;
-    }
+      for (final (name, client, requireWatch) in clients) {
+        if (_disposed) return null;
+        try {
+          final manifest = await _yt.videos.streamsClient
+              .getManifest(
+                videoId,
+                ytClients: [client],
+                requireWatchPage: requireWatch,
+              )
+              .timeout(const Duration(seconds: 4));
+
+          final picked = _pickAudioStream(
+            manifest,
+            preferMuxed: preferMuxed,
+          );
+          if (picked == null) continue;
+
+          final url = picked.url.toString();
+          if (url.isEmpty) continue;
+
+          final probeMs = await FastStreamResolver.probeFirst64KbMs(
+            url,
+            headers: iosPlaybackHeaders,
+          );
+
+          final candidate = ResolvedFastStream(
+            url: url,
+            bitrate: picked.bitrate.bitsPerSecond,
+            container: picked.container.name.toLowerCase(),
+            source: name,
+            probeMs: probeMs ?? 9999,
+          );
+
+          if (probeMs != null && probeMs < 1000) {
+            sw.stop();
+            debugPrint(
+              '[StreamProbe] $videoId via $name -> 64KB in ${probeMs}ms (resolved ${sw.elapsedMilliseconds}ms)',
+            );
+            return candidate;
+          }
+
+          debugPrint(
+            '[StreamProbe] $videoId via $name throttled (${probeMs ?? -1}ms for 64KB), trying next client',
+          );
+          slowFallback ??= candidate;
+        } catch (_) {}
+      }
+
+      final proxy = await FastStreamResolver.resolveProxyFallback(videoId);
+      if (proxy != null) return proxy;
+
+      return slowFallback;
+    });
   }
 
   Future<String?> resolveAudioUrl(
     Track track, {
     bool forceRefresh = false,
     bool preferMuxed = false,
+    bool allowExplodeFallback = true,
   }) async {
     if (!forceRefresh && !preferMuxed) {
       final instant = getCachedAudioUrlSync(track);
@@ -283,62 +317,47 @@ class YoutubeStreamService {
       await HiveCacheService.invalidateStreamUrl(videoId);
     }
 
-    final fast = await FastStreamResolver.resolveStreamFast(
-      videoId,
-      preferMuxed: preferMuxed,
-      explodeRacer: () => _raceExplodeClient(
-        videoId,
-        preferMuxed: preferMuxed,
-      ),
-    );
-    if (fast != null && fast.url.isNotEmpty) {
-      final expire = _extractExpireEpoch(fast.url);
-      _storeStreamInCaches(
-        videoId: videoId,
-        url: fast.url,
-        expireEpochSeconds: expire,
-        bitrate: fast.bitrate,
-        container: fast.container,
-      );
-      return fast.url;
-    }
-
-    final best = await _fetchStreamInfoFallback(
+    final resolved = await _extractUnthrottledStream(
       videoId,
       preferMuxed: preferMuxed,
     );
-    if (best == null) return null;
+    if (resolved == null || resolved.url.isEmpty) return null;
 
-    final url = best.url.toString();
-    final expire = _extractExpireEpoch(url);
+    final expire = _extractExpireEpoch(resolved.url);
     _storeStreamInCaches(
       videoId: videoId,
-      url: url,
+      url: resolved.url,
       expireEpochSeconds: expire,
-      bitrate: best.bitrate.bitsPerSecond,
-      container: best.container.name.toLowerCase(),
+      bitrate: resolved.bitrate,
+      container: resolved.container,
     );
-    return url;
+    return resolved.url;
   }
 
   Future<StreamInfo?> resolveAudioStreamInfo(Track track) async {
     final videoId = await resolveVideoId(track);
     if (videoId == null) return null;
-    try {
-      final manifest = await _yt.videos.streamsClient
-          .getManifest(
-            videoId,
-            ytClients: [
-              YoutubeApiClient.ios,
-              YoutubeApiClient.androidVr,
-            ],
-            requireWatchPage: false,
-          )
-          .timeout(const Duration(seconds: 5));
-      final picked = _pickStreamFromManifest(manifest);
-      if (picked != null) return picked;
-    } catch (_) {}
-    return _fetchStreamInfoFallback(videoId);
+    return _manifestLock.run(() async {
+      for (final client in [
+        YoutubeApiClient.android,
+        YoutubeApiClient.safari,
+        YoutubeApiClient.ios,
+        YoutubeApiClient.androidVr,
+      ]) {
+        try {
+          final manifest = await _yt.videos.streamsClient
+              .getManifest(
+                videoId,
+                ytClients: [client],
+                requireWatchPage: false,
+              )
+              .timeout(const Duration(seconds: 4));
+          final picked = _pickAudioStream(manifest);
+          if (picked != null) return picked;
+        } catch (_) {}
+      }
+      return null;
+    });
   }
 
   Stream<List<int>> openAudioByteStream(StreamInfo info) {
@@ -355,12 +374,9 @@ class YoutubeStreamService {
 
   Future<void> prewarmQueue(List<Track> upcomingTracks) async {
     if (_disposed || upcomingTracks.isEmpty) return;
-    final targets = upcomingTracks
-        .where((t) => getCachedAudioUrlSync(t) == null)
-        .take(3)
-        .toList();
-    if (targets.isEmpty) return;
-    await Future.wait(targets.map((t) => prefetchTrackStream(t)));
+    final next = upcomingTracks.first;
+    if (getCachedAudioUrlSync(next) != null) return;
+    await prefetchTrackStream(next);
   }
 
   Future<void> preloadBatchStreams(List<Track> tracks) => prewarmQueue(tracks);

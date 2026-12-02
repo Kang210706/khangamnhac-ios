@@ -35,16 +35,16 @@ class ArtworkImage extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     final resolved = url.trim().isNotEmpty ? url : kFallbackArtwork;
-    final dpr = MediaQuery.devicePixelRatioOf(context);
     final computedCache = memCacheSize ??
         (size <= 64
             ? 120
-            : (size * dpr).round().clamp(120, 600));
+            : (size <= 180 ? 280 : 500));
     final img = CachedNetworkImage(
       imageUrl: resolved,
       width: size,
       height: size,
       fit: BoxFit.cover,
+      filterQuality: FilterQuality.low,
       memCacheWidth: computedCache,
       memCacheHeight: computedCache,
       fadeInDuration: const Duration(milliseconds: 120),

@@ -1,11 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:audio_service/audio_service.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:media_kit/media_kit.dart';
 import 'providers/app_state.dart';
 import 'screens/home_screen.dart';
 import 'screens/library_screen.dart';
@@ -23,19 +23,20 @@ Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   PaintingBinding.instance.imageCache.maximumSize = 80;
   PaintingBinding.instance.imageCache.maximumSizeBytes = 40 << 20;
-  MediaKit.ensureInitialized();
 
   await HiveCacheService.init();
   RemoteConfigService.loadCachedSync();
 
-  final audioHandler = await AudioService.init(
-    builder: () => KhangAudioHandler(),
-    config: const AudioServiceConfig(
-      androidNotificationChannelId: 'com.khangmusic.audio',
-      androidNotificationChannelName: 'Khang Music',
-      androidNotificationOngoing: true,
-    ),
-  );
+  final KhangAudioHandler audioHandler = Platform.isWindows
+      ? KhangAudioHandler()
+      : await AudioService.init(
+          builder: () => KhangAudioHandler(),
+          config: const AudioServiceConfig(
+            androidNotificationChannelId: 'com.khangmusic.audio',
+            androidNotificationChannelName: 'Khang Music',
+            androidNotificationOngoing: true,
+          ),
+        );
 
   final appState = AppState(audioHandler: audioHandler);
 

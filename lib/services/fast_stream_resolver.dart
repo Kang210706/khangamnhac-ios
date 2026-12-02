@@ -8,161 +8,155 @@ class ResolvedFastStream {
   final int bitrate;
   final String container;
   final String source;
+  final int probeMs;
 
   const ResolvedFastStream({
     required this.url,
     required this.bitrate,
     required this.container,
-    this.source = 'innertube',
+    required this.source,
+    this.probeMs = 0,
   });
 }
 
 class FastStreamResolver {
   static final Dio _dio = Dio(
     BaseOptions(
-      connectTimeout: const Duration(seconds: 4),
-      receiveTimeout: const Duration(seconds: 4),
-      responseType: ResponseType.json,
+      connectTimeout: const Duration(seconds: 3),
+      receiveTimeout: const Duration(seconds: 3),
+      followRedirects: true,
     ),
   );
 
-  static const String _playerEndpoint =
-      'https://www.youtube.com/youtubei/v1/player?prettyPrint=false';
+  static const List<String> _pipedInstances = [
+    'https://pipedapi.kavin.rocks',
+    'https://api.piped.private.coffee',
+  ];
 
-  static Future<ResolvedFastStream?> resolveStreamFast(
-    String videoId, {
-    bool preferMuxed = false,
-    Future<ResolvedFastStream?> Function()? explodeRacer,
+  static Future<int?> probeFirst64KbMs(
+    String url, {
+    Map<String, String>? headers,
   }) async {
     final sw = Stopwatch()..start();
-    final cfg = RemoteConfigService.current;
-
-    final racers = <Future<ResolvedFastStream?>>[
-      _queryInnerTubeClient(
-        videoId: videoId,
-        preferMuxed: preferMuxed,
-        source: 'IOS',
-        clientPayload: {
-          'clientName': 'IOS',
-          'clientVersion': cfg.iosClientVersion,
-          'deviceMake': 'Apple',
-          'deviceModel': 'iPhone16,2',
-          'osName': 'iOS',
-          'osVersion': '17.5.1.21F90',
-          'hl': 'vi',
-          'gl': 'VN',
-        },
-        headers: {
-          'User-Agent': cfg.iosUserAgent,
-          'X-YouTube-Client-Name': '5',
-          'X-YouTube-Client-Version': cfg.iosClientVersion,
-          'Content-Type': 'application/json',
-        },
-      ),
-      _queryInnerTubeClient(
-        videoId: videoId,
-        preferMuxed: preferMuxed,
-        source: 'ANDROID_VR',
-        clientPayload: {
-          'clientName': 'ANDROID_VR',
-          'clientVersion': cfg.androidVrClientVersion,
-          'deviceMake': 'Oculus',
-          'deviceModel': 'Quest 3',
-          'osName': 'Android',
-          'osVersion': '12L',
-          'androidSdkVersion': 32,
-          'hl': 'vi',
-          'gl': 'VN',
-        },
-        headers: {
-          'User-Agent':
-              'com.google.android.apps.youtube.vr.oculus/${cfg.androidVrClientVersion} (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip',
-          'X-YouTube-Client-Name': '28',
-          'X-YouTube-Client-Version': cfg.androidVrClientVersion,
-          'Content-Type': 'application/json',
-        },
-      ),
-      if (explodeRacer != null) explodeRacer(),
-    ];
-
-    final winner = await _raceFirstValid(
-      racers,
-      timeout: const Duration(seconds: 4),
-    );
-    if (winner != null) {
+    try {
+      final res = await _dio.get<List<int>>(
+        url,
+        options: Options(
+          responseType: ResponseType.bytes,
+          receiveTimeout: const Duration(milliseconds: 1500),
+          sendTimeout: const Duration(milliseconds: 1500),
+          headers: {
+            if (headers != null) ...headers,
+            'Range': 'bytes=0-65535',
+          },
+          validateStatus: (code) => code != null && code >= 200 && code < 400,
+        ),
+      );
       sw.stop();
-      debugPrint(
-        '[FastStream] Resolved $videoId in ${sw.elapsedMilliseconds}ms via ${winner.source}',
-      );
-      return winner;
+      final bytes = res.data?.length ?? 0;
+      if (bytes >= 1024) {
+        return sw.elapsedMilliseconds;
+      }
+      return null;
+    } catch (_) {
+      return null;
     }
+  }
 
-    if (cfg.fallbackInvidiousInstances.isNotEmpty) {
-      final invRacers = cfg.fallbackInvidiousInstances
-          .map((baseUrl) => _queryInvidiousInstance(baseUrl, videoId))
-          .toList();
-      final invWinner = await _raceFirstValid(
-        invRacers,
-        timeout: const Duration(seconds: 3),
-      );
-      if (invWinner != null) {
-        sw.stop();
-        debugPrint(
-          '[FastStream] Resolved $videoId in ${sw.elapsedMilliseconds}ms via ${invWinner.source}',
-        );
-        return invWinner;
+  static Future<ResolvedFastStream?> resolveProxyFallback(
+    String videoId,
+  ) async {
+    final cfg = RemoteConfigService.current;
+    final sw = Stopwatch()..start();
+
+    for (final base in _pipedInstances) {
+      final piped = await _queryPiped(base, videoId);
+      if (piped != null) {
+        final probe = await probeFirst64KbMs(piped.url);
+        if (probe != null && probe < 1000) {
+          sw.stop();
+          debugPrint(
+            '[StreamProbe] $videoId via PIPED -> 64KB in ${probe}ms (total ${sw.elapsedMilliseconds}ms)',
+          );
+          return ResolvedFastStream(
+            url: piped.url,
+            bitrate: piped.bitrate,
+            container: piped.container,
+            source: 'PIPED',
+            probeMs: probe,
+          );
+        }
       }
     }
 
-    sw.stop();
-    debugPrint(
-      '[FastStream] All parallel racers failed for $videoId after ${sw.elapsedMilliseconds}ms',
-    );
+    for (final base in cfg.fallbackInvidiousInstances) {
+      final inv = await _queryInvidiousInstance(base, videoId);
+      if (inv != null) {
+        final probe = await probeFirst64KbMs(inv.url);
+        if (probe != null && probe < 1000) {
+          sw.stop();
+          debugPrint(
+            '[StreamProbe] $videoId via INVIDIOUS -> 64KB in ${probe}ms (total ${sw.elapsedMilliseconds}ms)',
+          );
+          return ResolvedFastStream(
+            url: inv.url,
+            bitrate: inv.bitrate,
+            container: inv.container,
+            source: 'INVIDIOUS',
+            probeMs: probe,
+          );
+        }
+      }
+    }
+
     return null;
   }
 
-  static Future<ResolvedFastStream?> resolveFast(
-    String videoId, {
-    bool preferMuxed = false,
-  }) =>
-      resolveStreamFast(videoId, preferMuxed: preferMuxed);
+  static Future<ResolvedFastStream?> _queryPiped(
+    String baseUrl,
+    String videoId,
+  ) async {
+    try {
+      final cleanBase = baseUrl.endsWith('/')
+          ? baseUrl.substring(0, baseUrl.length - 1)
+          : baseUrl;
+      final res = await _dio.get<dynamic>(
+        '$cleanBase/streams/$videoId',
+        options: Options(
+          responseType: ResponseType.json,
+          receiveTimeout: const Duration(seconds: 3),
+        ),
+      );
+      final data = res.data;
+      if (data is! Map) return null;
+      final streams = data['audioStreams'];
+      if (streams is! List) return null;
 
-  static Future<ResolvedFastStream?> _raceFirstValid(
-    List<Future<ResolvedFastStream?>> futures, {
-    required Duration timeout,
-  }) {
-    if (futures.isEmpty) return Future.value(null);
-    final completer = Completer<ResolvedFastStream?>();
-    int remaining = futures.length;
-
-    final timer = Timer(timeout, () {
-      if (!completer.isCompleted) {
-        completer.complete(null);
+      ResolvedFastStream? bestMp4;
+      ResolvedFastStream? bestAny;
+      for (final raw in streams) {
+        if (raw is! Map) continue;
+        final url = raw['url']?.toString() ?? '';
+        if (!url.startsWith('http')) continue;
+        final mime = (raw['mimeType'] ?? '').toString().toLowerCase();
+        final bitrate = raw['bitrate'] is num ? (raw['bitrate'] as num).toInt() : 0;
+        final isMp4 = mime.contains('mp4') || mime.contains('m4a');
+        final cand = ResolvedFastStream(
+          url: url,
+          bitrate: bitrate,
+          container: isMp4 ? 'mp4' : 'webm',
+          source: 'PIPED',
+        );
+        if (isMp4) {
+          if (bestMp4 == null || bitrate > bestMp4.bitrate) bestMp4 = cand;
+        } else {
+          if (bestAny == null || bitrate > bestAny.bitrate) bestAny = cand;
+        }
       }
-    });
-
-    for (final f in futures) {
-      f.then((value) {
-        if (value != null && value.url.isNotEmpty && !completer.isCompleted) {
-          timer.cancel();
-          completer.complete(value);
-          return;
-        }
-        remaining--;
-        if (remaining == 0 && !completer.isCompleted) {
-          timer.cancel();
-          completer.complete(null);
-        }
-      }).catchError((_) {
-        remaining--;
-        if (remaining == 0 && !completer.isCompleted) {
-          timer.cancel();
-          completer.complete(null);
-        }
-      });
+      return bestMp4 ?? bestAny;
+    } catch (_) {
+      return null;
     }
-
-    return completer.future;
   }
 
   static Future<ResolvedFastStream?> _queryInvidiousInstance(
@@ -175,143 +169,44 @@ class FastStreamResolver {
           : baseUrl;
       final res = await _dio.get<dynamic>(
         '$cleanBase/api/v1/videos/$videoId',
-        options: Options(receiveTimeout: const Duration(seconds: 3)),
+        options: Options(
+          responseType: ResponseType.json,
+          receiveTimeout: const Duration(seconds: 3),
+        ),
       );
       final data = res.data;
       if (data is! Map) return null;
       final adaptive = data['adaptiveFormats'];
-      if (adaptive is List) {
-        final mp4 = _pickBestFormat(
-          adaptive,
-          requireAudioOnly: true,
-          preferMp4: true,
-          source: 'INVIDIOUS',
-        );
-        if (mp4 != null) return mp4;
-        final any = _pickBestFormat(
-          adaptive,
-          requireAudioOnly: true,
-          source: 'INVIDIOUS',
-        );
-        if (any != null) return any;
-      }
-      final streams = data['formatStreams'];
-      if (streams is List) {
-        return _pickBestFormat(
-          streams,
-          requireAudioOnly: false,
-          source: 'INVIDIOUS',
-        );
-      }
-      return null;
-    } catch (_) {
-      return null;
-    }
-  }
+      if (adaptive is! List) return null;
 
-  static Future<ResolvedFastStream?> _queryInnerTubeClient({
-    required String videoId,
-    required bool preferMuxed,
-    required String source,
-    required Map<String, dynamic> clientPayload,
-    required Map<String, String> headers,
-  }) async {
-    try {
-      final response = await _dio.post<dynamic>(
-        _playerEndpoint,
-        options: Options(
-          headers: headers,
-          sendTimeout: const Duration(seconds: 4),
-          receiveTimeout: const Duration(seconds: 4),
-        ),
-        data: {
-          'context': {'client': clientPayload},
-          'videoId': videoId,
-          'contentCheckOk': true,
-          'racyCheckOk': true,
-        },
-      );
-
-      final data = response.data;
-      if (data is! Map) return null;
-      final streamingData = data['streamingData'];
-      if (streamingData is! Map) return null;
-
-      final adaptive = streamingData['adaptiveFormats'];
-      final muxed = streamingData['formats'];
-
-      if (preferMuxed && muxed is List) {
-        final bestMuxed = _pickBestFormat(
-          muxed,
-          requireAudioOnly: false,
-          source: source,
-        );
-        if (bestMuxed != null) return bestMuxed;
-      }
-
-      if (adaptive is List) {
-        final bestMp4Audio = _pickBestFormat(
-          adaptive,
-          requireAudioOnly: true,
-          preferMp4: true,
-          source: source,
-        );
-        if (bestMp4Audio != null) return bestMp4Audio;
-
-        final anyAudio = _pickBestFormat(
-          adaptive,
-          requireAudioOnly: true,
-          preferMp4: false,
-          source: source,
-        );
-        if (anyAudio != null) return anyAudio;
-      }
-
-      if (muxed is List) {
-        return _pickBestFormat(
-          muxed,
-          requireAudioOnly: false,
-          source: source,
-        );
-      }
-      return null;
-    } catch (_) {
-      return null;
-    }
-  }
-
-  static ResolvedFastStream? _pickBestFormat(
-    List<dynamic> formats, {
-    required bool requireAudioOnly,
-    bool preferMp4 = false,
-    String source = 'innertube',
-  }) {
-    ResolvedFastStream? best;
-    for (final raw in formats) {
-      if (raw is! Map) continue;
-      final url = raw['url']?.toString() ?? '';
-      if (url.isEmpty) continue;
-      final mime = (raw['mimeType'] ?? raw['type'] ?? '')
-          .toString()
-          .toLowerCase();
-      if (requireAudioOnly && !mime.startsWith('audio/')) continue;
-      if (preferMp4 && !(mime.contains('audio/mp4') || mime.contains('mp4a'))) {
-        continue;
-      }
-      final rawBitrate = raw['bitrate'] ?? raw['averageBitrate'];
-      final bitrate = rawBitrate is num
-          ? rawBitrate.toInt()
-          : (int.tryParse(rawBitrate?.toString() ?? '') ?? 0);
-      final container = mime.contains('mp4') ? 'mp4' : 'webm';
-      if (best == null || bitrate > best.bitrate) {
-        best = ResolvedFastStream(
+      ResolvedFastStream? bestMp4;
+      ResolvedFastStream? bestAny;
+      for (final raw in adaptive) {
+        if (raw is! Map) continue;
+        final url = raw['url']?.toString() ?? '';
+        if (!url.startsWith('http')) continue;
+        final mime = (raw['type'] ?? raw['mimeType'] ?? '').toString().toLowerCase();
+        if (!mime.startsWith('audio/')) continue;
+        final rawBitrate = raw['bitrate'];
+        final bitrate = rawBitrate is num
+            ? rawBitrate.toInt()
+            : (int.tryParse(rawBitrate?.toString() ?? '') ?? 0);
+        final isMp4 = mime.contains('mp4') || mime.contains('m4a');
+        final cand = ResolvedFastStream(
           url: url,
           bitrate: bitrate,
-          container: container,
-          source: source,
+          container: isMp4 ? 'mp4' : 'webm',
+          source: 'INVIDIOUS',
         );
+        if (isMp4) {
+          if (bestMp4 == null || bitrate > bestMp4.bitrate) bestMp4 = cand;
+        } else {
+          if (bestAny == null || bitrate > bestAny.bitrate) bestAny = cand;
+        }
       }
+      return bestMp4 ?? bestAny;
+    } catch (_) {
+      return null;
     }
-    return best;
   }
 }
