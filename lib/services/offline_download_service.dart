@@ -3,6 +3,7 @@ import 'package:dio/dio.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/music_models.dart';
 import 'hive_cache_service.dart';
+import 'progressive_audio_cache_service.dart';
 import 'youtube_stream_service.dart';
 
 class OfflineDownloadService {
@@ -35,10 +36,11 @@ class OfflineDownloadService {
   static String? getLocalPathIfExists(String trackId) {
     final records = HiveCacheService.getOfflineTracksSync();
     for (final rec in records) {
-      if (rec.track.id == trackId &&
-          rec.filePath.isNotEmpty &&
-          File(rec.filePath).existsSync()) {
-        return rec.filePath;
+      if (rec.track.id == trackId && rec.filePath.isNotEmpty) {
+        final f = File(rec.filePath);
+        if (f.existsSync() && f.lengthSync() > 0) {
+          return rec.filePath;
+        }
       }
     }
     return null;
@@ -57,9 +59,6 @@ class OfflineDownloadService {
   }) async {
     if (_activeTokens.containsKey(track.id)) return null;
 
-    final audioUrl = await YoutubeStreamService.instance.resolveAudioUrl(track);
-    if (audioUrl == null || audioUrl.isEmpty) return null;
-
     final dir = await getApplicationDocumentsDirectory();
     final folder = Directory('${dir.path}/offline_music');
     if (!await folder.exists()) {
@@ -74,45 +73,72 @@ class OfflineDownloadService {
     final cancelToken = CancelToken();
     _activeTokens[track.id] = cancelToken;
 
-    DateTime lastEmit = DateTime.fromMillisecondsSinceEpoch(0);
-    int lastPercent = -1;
-
     try {
-      await _dio.download(
-        audioUrl,
-        tmpPath,
-        cancelToken: cancelToken,
-        deleteOnError: true,
-        options: Options(
-          headers: YoutubeStreamService.iosPlaybackHeaders,
-          receiveTimeout: const Duration(seconds: 30),
-        ),
-        onReceiveProgress: (received, total) {
-          if (total <= 0) return;
-          final pct = ((received / total) * 100).clamp(1, 99).round();
-          final now = DateTime.now();
-          if (pct != lastPercent &&
-              (pct == 99 || now.difference(lastEmit).inMilliseconds >= 200)) {
-            lastEmit = now;
-            lastPercent = pct;
-            onProgress(pct);
-          }
-        },
-      );
+      onProgress(10);
+      final cachedFile =
+          await ProgressiveAudioCacheService.instance.prefetchTrack(track);
+      if (cancelToken.isCancelled) return null;
 
-      final tmpFile = File(tmpPath);
-      if (!await tmpFile.exists()) return null;
-      final fileSize = await tmpFile.length();
-      if (fileSize <= 0) {
-        await tmpFile.delete().catchError((_) => tmpFile);
-        return null;
+      int fileSize = 0;
+      if (cachedFile != null &&
+          await cachedFile.exists() &&
+          await cachedFile.length() > 0) {
+        onProgress(75);
+        final finalFile = File(finalPath);
+        if (await finalFile.exists()) {
+          await finalFile.delete().catchError((_) => finalFile);
+        }
+        await cachedFile.copy(finalPath);
+        fileSize = await File(finalPath).length();
+      } else {
+        final audioUrl =
+            await YoutubeStreamService.instance.resolveAudioUrl(track);
+        if (audioUrl == null || audioUrl.isEmpty || cancelToken.isCancelled) {
+          return null;
+        }
+
+        DateTime lastEmit = DateTime.fromMillisecondsSinceEpoch(0);
+        int lastPercent = -1;
+
+        await _dio.download(
+          audioUrl,
+          tmpPath,
+          cancelToken: cancelToken,
+          deleteOnError: true,
+          options: Options(
+            headers: YoutubeStreamService.iosPlaybackHeaders,
+            receiveTimeout: const Duration(seconds: 30),
+          ),
+          onReceiveProgress: (received, total) {
+            if (total <= 0) return;
+            final pct = ((received / total) * 100).clamp(1, 99).round();
+            final now = DateTime.now();
+            if (pct != lastPercent &&
+                (pct == 99 ||
+                    now.difference(lastEmit).inMilliseconds >= 200)) {
+              lastEmit = now;
+              lastPercent = pct;
+              onProgress(pct);
+            }
+          },
+        );
+
+        final tmpFile = File(tmpPath);
+        if (!await tmpFile.exists()) return null;
+        fileSize = await tmpFile.length();
+        if (fileSize <= 0) {
+          await tmpFile.delete().catchError((_) => tmpFile);
+          return null;
+        }
+
+        final finalFile = File(finalPath);
+        if (await finalFile.exists()) {
+          await finalFile.delete().catchError((_) => finalFile);
+        }
+        await tmpFile.rename(finalPath);
       }
 
-      final finalFile = File(finalPath);
-      if (await finalFile.exists()) {
-        await finalFile.delete().catchError((_) => finalFile);
-      }
-      await tmpFile.rename(finalPath);
+      if (fileSize <= 0) return null;
 
       String? savedArtPath;
       if (track.artworkUrl.startsWith('http')) {

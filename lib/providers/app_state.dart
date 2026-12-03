@@ -2032,8 +2032,56 @@ class AppState extends ChangeNotifier {
     showNotice('Đã hủy tải album');
   }
 
+  void _upsertDownloadedAlbumPlaylist(
+    AlbumSummary album,
+    List<Track> downloadedTracks,
+  ) {
+    if (downloadedTracks.isEmpty) return;
+    final playlistId = 'album_pl_${album.id}';
+    final targetNameLower = album.title.trim().toLowerCase();
+
+    final existingIdx = _customPlaylists.indexWhere(
+      (pl) =>
+          pl.id == playlistId ||
+          pl.name.trim().toLowerCase() == targetNameLower,
+    );
+
+    if (existingIdx >= 0) {
+      final existing = _customPlaylists[existingIdx];
+      final merged = <Track>[];
+      final seen = <String>{};
+      for (final t in [...downloadedTracks, ...existing.tracks]) {
+        if (seen.add(t.id)) merged.add(t);
+      }
+      final updated = existing.copyWith(
+        artworkUrl: existing.artworkUrl?.isNotEmpty == true
+            ? existing.artworkUrl
+            : album.artworkUrl,
+        tracks: merged,
+      );
+      _customPlaylists = [
+        updated,
+        ..._customPlaylists.where((pl) => pl.id != existing.id),
+      ];
+    } else {
+      final created = Playlist(
+        id: playlistId,
+        name: album.title.trim().isNotEmpty ? album.title.trim() : 'Album đã tải',
+        description: 'Album đã tải ngoại tuyến • ${album.artist}',
+        owner: 'Album đã tải',
+        artworkUrl: album.artworkUrl,
+        tracks: downloadedTracks,
+        type: 'album',
+      );
+      _customPlaylists = [created, ..._customPlaylists];
+    }
+
+    unawaited(_persistLocalLibrary());
+    _triggerAutoCloudSync();
+  }
+
   Future<void> downloadAlbum(AlbumSummary album) async {
-    HapticFeedback.lightImpact();
+    HapticFeedback.mediumImpact();
     if (album.tracks.isEmpty) {
       showNotice('Album chưa có danh sách bài hát.');
       return;
@@ -2074,12 +2122,19 @@ class AppState extends ChangeNotifier {
         record,
         ..._offlineAlbums.where((a) => a.albumId != record.albumId),
       ];
+      final downloadedIdSet = record.trackIds.toSet();
+      final orderedDownloadedTracks = album.tracks
+          .where((t) => downloadedIdSet.contains(t.id))
+          .toList();
+      _upsertDownloadedAlbumPlaylist(album, orderedDownloadedTracks);
       notifyListeners();
       if (record.trackIds.length >= album.tracks.length) {
-        showNotice('Đã tải đủ album "${album.title}" (${record.trackIds.length} bài)');
+        showNotice(
+          'Đã tải xong album "${album.title}" và lưu vào Playlist',
+        );
       } else {
         showNotice(
-          'Đã lưu ${record.trackIds.length}/${album.tracks.length} bài của "${album.title}"',
+          'Đã tải ${record.trackIds.length}/${album.tracks.length} bài của "${album.title}" và lưu vào Playlist',
         );
       }
     } else {

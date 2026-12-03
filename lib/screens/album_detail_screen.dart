@@ -368,14 +368,14 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                             width: double.infinity,
                             child: _AlbumActionPill(
                               icon: isDownloadingAlbum
-                                  ? CupertinoIcons.xmark_circle_fill
+                                  ? Icons.downloading_rounded
                                   : (isFullyDownloaded
-                                      ? CupertinoIcons.checkmark_circle_fill
+                                      ? Icons.download_done_rounded
                                       : CupertinoIcons.arrow_down_circle_fill),
                               label: isDownloadingAlbum
-                                  ? 'Đang tải ${dlProgress.completed}/${dlProgress.total} bài (${((dlProgress.completed / (dlProgress.total == 0 ? 1 : dlProgress.total)) * 100).round()}%)'
+                                  ? 'Đang tải ${dlProgress.completed}/${dlProgress.total} (${((dlProgress.completed / (dlProgress.total == 0 ? 1 : dlProgress.total)) * 100).round()}%)'
                                   : (isFullyDownloaded
-                                      ? 'Đã tải đủ album'
+                                      ? 'Đã tải album & lưu Playlist'
                                       : 'Tải Album'),
                               filled: false,
                               accent: isFullyDownloaded
@@ -384,13 +384,15 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                               foreground: isFullyDownloaded
                                   ? const Color(0xFF34D399)
                                   : p.textPrimary,
-                              onTap: tracks.isEmpty
+                              onTap: tracks.isEmpty || isDownloadingAlbum
                                   ? null
                                   : () {
-                                      if (isDownloadingAlbum) {
-                                        state.cancelAlbumDownload(_albumId);
-                                      } else if (!isFullyDownloaded) {
+                                      if (!isFullyDownloaded) {
                                         state.downloadAlbum(effectiveAlbum);
+                                      } else {
+                                        state.showNotice(
+                                          'Album "$title" đã được lưu sẵn trong Playlist ngoại tuyến',
+                                        );
                                       }
                                     },
                             ),
