@@ -2080,19 +2080,59 @@ class AppState extends ChangeNotifier {
     _triggerAutoCloudSync();
   }
 
-  Future<void> downloadAlbum(AlbumSummary album) async {
+  Future<void> downloadFullAlbum({
+    required String albumId,
+    required String albumTitle,
+    String? coverUrl,
+    String artist = '',
+    required List<Track> tracks,
+  }) async {
     HapticFeedback.mediumImpact();
-    if (album.tracks.isEmpty) {
+    if (AlbumDownloadManager.isDownloadingAlbum(albumId)) return;
+
+    var tracksToDownload = List<Track>.from(tracks);
+    String resolvedCover = coverUrl ?? '';
+
+    if (tracksToDownload.isEmpty && albumId.isNotEmpty) {
+      showNotice('Đang lấy danh sách bài hát của "$albumTitle"...');
+      try {
+        final full = await MusicApiService.fetchAlbumDetail(
+          AlbumSummary(
+            id: albumId,
+            title: albumTitle,
+            artist: artist,
+            artworkUrl: resolvedCover,
+          ),
+        );
+        tracksToDownload = List<Track>.from(full.tracks);
+        if (resolvedCover.isEmpty) resolvedCover = full.artworkUrl;
+      } catch (_) {}
+    }
+
+    if (tracksToDownload.isEmpty) {
       showNotice('Album chưa có danh sách bài hát.');
       return;
     }
-    if (AlbumDownloadManager.isDownloadingAlbum(album.id)) return;
 
-    _albumDownloadProgress[album.id] = (completed: 0, total: album.tracks.length);
+    final effectiveAlbum = AlbumSummary(
+      id: albumId,
+      title: albumTitle,
+      artist: artist,
+      artworkUrl: resolvedCover.isNotEmpty
+          ? resolvedCover
+          : tracksToDownload.first.artworkUrl,
+      trackCount: tracksToDownload.length,
+      tracks: tracksToDownload,
+    );
+
+    _albumDownloadProgress[albumId] = (
+      completed: 0,
+      total: tracksToDownload.length,
+    );
     notifyListeners();
 
     final record = await AlbumDownloadManager.downloadAlbum(
-      album,
+      effectiveAlbum,
       onTrackProgress: (trackId, pct) {
         if (pct == null) {
           _downloadProgress.remove(trackId);
@@ -2111,35 +2151,40 @@ class AppState extends ChangeNotifier {
         notifyListeners();
       },
       onAlbumProgress: (completed, total) {
-        _albumDownloadProgress[album.id] = (completed: completed, total: total);
+        _albumDownloadProgress[albumId] = (completed: completed, total: total);
         notifyListeners();
       },
     );
 
-    _albumDownloadProgress.remove(album.id);
+    _albumDownloadProgress.remove(albumId);
     if (record != null) {
       _offlineAlbums = [
         record,
         ..._offlineAlbums.where((a) => a.albumId != record.albumId),
       ];
       final downloadedIdSet = record.trackIds.toSet();
-      final orderedDownloadedTracks = album.tracks
+      final orderedDownloadedTracks = tracksToDownload
           .where((t) => downloadedIdSet.contains(t.id))
           .toList();
-      _upsertDownloadedAlbumPlaylist(album, orderedDownloadedTracks);
+      _upsertDownloadedAlbumPlaylist(effectiveAlbum, orderedDownloadedTracks);
       notifyListeners();
-      if (record.trackIds.length >= album.tracks.length) {
-        showNotice(
-          'Đã tải xong album "${album.title}" và lưu vào Playlist',
-        );
-      } else {
-        showNotice(
-          'Đã tải ${record.trackIds.length}/${album.tracks.length} bài của "${album.title}" và lưu vào Playlist',
-        );
-      }
+      showNotice(
+        'Đã tải xong ${orderedDownloadedTracks.length} bài và tạo Playlist "$albumTitle"',
+      );
     } else {
       notifyListeners();
+      showNotice('Không thể tải album "$albumTitle". Vui lòng thử lại.');
     }
+  }
+
+  Future<void> downloadAlbum(AlbumSummary album) {
+    return downloadFullAlbum(
+      albumId: album.id,
+      albumTitle: album.title,
+      coverUrl: album.artworkUrl,
+      artist: album.artist,
+      tracks: album.tracks,
+    );
   }
 
   Future<void> deleteOfflineAlbum(String albumId) async {

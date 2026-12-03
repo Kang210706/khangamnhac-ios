@@ -87,13 +87,10 @@ class AlbumDownloadManager {
 
     final artFuture = _downloadAlbumArtwork(album);
 
-    int cursor = 0;
-
-    Future<void> worker() async {
-      while (true) {
-        if (_cancelledAlbums.contains(album.id)) return;
-        if (cursor >= pendingTracks.length) return;
-        final track = pendingTracks[cursor++];
+    try {
+      for (int i = 0; i < pendingTracks.length; i++) {
+        if (_cancelledAlbums.contains(album.id)) break;
+        final track = pendingTracks[i];
 
         if (OfflineDownloadService.getLocalPathIfExists(track.id) != null) {
           completed++;
@@ -107,17 +104,22 @@ class AlbumDownloadManager {
         _activeAlbumTrackIds[album.id]?.add(track.id);
         onTrackProgress(track.id, 1);
 
-        final record = await OfflineDownloadService.downloadTrack(
-          track,
-          onProgress: (pct) {
-            if (!_cancelledAlbums.contains(album.id)) {
-              onTrackProgress(track.id, pct);
-            }
-          },
-        );
-
-        _activeAlbumTrackIds[album.id]?.remove(track.id);
-        onTrackProgress(track.id, null);
+        DownloadRecord? record;
+        try {
+          record = await OfflineDownloadService.downloadTrack(
+            track,
+            onProgress: (pct) {
+              if (!_cancelledAlbums.contains(album.id)) {
+                onTrackProgress(track.id, pct);
+              }
+            },
+          );
+        } catch (_) {
+          record = null;
+        } finally {
+          _activeAlbumTrackIds[album.id]?.remove(track.id);
+          onTrackProgress(track.id, null);
+        }
 
         if (record != null) {
           completed++;
@@ -127,15 +129,6 @@ class AlbumDownloadManager {
           onTrackDownloaded(record);
           onAlbumProgress(completed, total);
         }
-      }
-    }
-
-    try {
-      final workerCount = pendingTracks.length < maxConcurrency
-          ? pendingTracks.length
-          : maxConcurrency;
-      if (workerCount > 0) {
-        await Future.wait(List.generate(workerCount, (_) => worker()));
       }
 
       final artLocalPath = await artFuture;

@@ -182,16 +182,6 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
       if (durationLabel.isNotEmpty) durationLabel,
     ];
 
-    final effectiveAlbum = AlbumSummary(
-      id: _albumId,
-      title: title,
-      artist: artist,
-      artworkUrl: artworkUrl,
-      year: year,
-      trackCount: tracks.length,
-      tracks: tracks,
-    );
-
     return Scaffold(
       backgroundColor: p.canvas,
       body: Stack(
@@ -373,7 +363,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                       ? Icons.download_done_rounded
                                       : CupertinoIcons.arrow_down_circle_fill),
                               label: isDownloadingAlbum
-                                  ? 'Đang tải ${dlProgress.completed}/${dlProgress.total} (${((dlProgress.completed / (dlProgress.total == 0 ? 1 : dlProgress.total)) * 100).round()}%)'
+                                  ? 'Đang tải ${dlProgress.completed}/${dlProgress.total} bài...'
                                   : (isFullyDownloaded
                                       ? 'Đã tải album & lưu Playlist'
                                       : 'Tải Album'),
@@ -384,11 +374,17 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                               foreground: isFullyDownloaded
                                   ? const Color(0xFF34D399)
                                   : p.textPrimary,
-                              onTap: tracks.isEmpty || isDownloadingAlbum
+                              onTap: isDownloadingAlbum
                                   ? null
                                   : () {
                                       if (!isFullyDownloaded) {
-                                        state.downloadAlbum(effectiveAlbum);
+                                        state.downloadFullAlbum(
+                                          albumId: _albumId,
+                                          albumTitle: title,
+                                          coverUrl: artworkUrl,
+                                          artist: artist,
+                                          tracks: tracks,
+                                        );
                                       } else {
                                         state.showNotice(
                                           'Album "$title" đã được lưu sẵn trong Playlist ngoại tuyến',
