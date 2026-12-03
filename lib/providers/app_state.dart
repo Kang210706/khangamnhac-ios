@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dio/dio.dart';
@@ -175,6 +176,8 @@ class AppState extends ChangeNotifier {
 
   Track? _currentTrack;
   List<Track> _queue = [];
+  int _hardwareQueuePrefetchGen = 0;
+  bool _isAppInBackground = false;
   bool _isPlaying = false;
   bool _isBuffering = false;
   bool _isLoadingStream = false;
@@ -376,8 +379,8 @@ class AppState extends ChangeNotifier {
     audioHandler.onSkipNextCallback = () => skipNext();
     audioHandler.onSkipPreviousCallback = () => skipPrevious();
     audioHandler.onTrackCompletedCallback = () => _handleTrackCompleted();
-    audioHandler.onNativeQueueIndexChangedCallback =
-        (track) => _handleNativeQueueIndexChanged(track);
+    audioHandler.onNativeQueueAdvancedCallback =
+        (track) => _handleNativeQueueAdvanced(track);
     audioHandler.onPlaybackFailureCallback =
         (track, reason) => unawaited(_handlePlaybackFailure(track, reason));
 
@@ -1532,7 +1535,7 @@ class AppState extends ChangeNotifier {
       }
     }
 
-    if (!audioHandler.useNativeQueue &&
+    if (!_isAppInBackground &&
         _crossfadeEnabled &&
         _crossfadeDuration > 0 &&
         _duration.inSeconds > 15 &&
@@ -1547,39 +1550,7 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  bool _nativeQueuePrefetchRunning = false;
-
   Future<void> _preloadNextIntoStandby() async {
-    if (audioHandler.useNativeQueue) {
-      if (_nativeQueuePrefetchRunning) return;
-      _nativeQueuePrefetchRunning = true;
-      try {
-        final upcoming = _collectUpcomingTracks(count: 2);
-        for (final t in upcoming) {
-          if (audioHandler.isInNativeQueue(t.id)) continue;
-          final offlinePath = OfflineDownloadService.getLocalPathIfExists(t.id);
-          if (offlinePath != null) {
-            await audioHandler.appendToNativeQueue(
-              track: t,
-              localFilePath: offlinePath,
-            );
-            continue;
-          }
-          final file =
-              await ProgressiveAudioCacheService.instance.prefetchTrack(t);
-          if (file != null && file.existsSync()) {
-            await audioHandler.appendToNativeQueue(
-              track: t,
-              localFilePath: file.path,
-            );
-          }
-        }
-      } finally {
-        _nativeQueuePrefetchRunning = false;
-      }
-      return;
-    }
-
     final next = nextTrack;
     if (next == null || audioHandler.isStandbyReadyFor(next.id)) return;
     final file = await ProgressiveAudioCacheService.instance.prefetchTrack(next);
@@ -1589,34 +1560,6 @@ class AppState extends ChangeNotifier {
       track: next,
       localFilePath: file.path,
     );
-  }
-
-  void _handleNativeQueueIndexChanged(Track newTrack) {
-    if (_sleepTimer.handleTrackCompleted()) {
-      unawaited(audioHandler.pause());
-      return;
-    }
-    _currentTrack = newTrack;
-    _sessionPlayedIds.add(newTrack.id);
-    _position = Duration.zero;
-    _duration = newTrack.duration > 0
-        ? Duration(seconds: newTrack.duration)
-        : Duration.zero;
-    _isLoadingStream = false;
-    _isBuffering = false;
-    _activeSponsorSegments = const [];
-    _skippedSegmentHashes.clear();
-    _autoCrossfadeTriggered = false;
-    _prebufferTriggeredForCurrentTrack = false;
-    notifyListeners();
-
-    _recordHistory(newTrack);
-    unawaited(_loadLyricsForTrack(newTrack));
-    unawaited(_extractMeshColors(newTrack));
-    if (_autoplayRadioEnabled && _collectUpcomingTracks(count: 2).length < 2) {
-      unawaited(_ensureInfiniteQueue(newTrack));
-    }
-    unawaited(_preloadNextIntoStandby());
   }
 
   Future<void> _executeTrueCrossfade(
@@ -1708,13 +1651,85 @@ class AppState extends ChangeNotifier {
     showNotice('Không thể phát "${track.title}". Vui lòng thử bài khác.');
   }
 
+  Future<void> _prebufferNextThreeIntoHardwareQueue() async {
+    final int gen = ++_hardwareQueuePrefetchGen;
+    final upcoming = _collectUpcomingTracks(count: 3);
+    if (upcoming.isEmpty) return;
+
+    for (final track in upcoming) {
+      if (gen != _hardwareQueuePrefetchGen) return;
+      if (audioHandler.isTrackInHardwareQueue(track.id)) continue;
+      try {
+        final localOffline = OfflineDownloadService.getLocalPathIfExists(
+          track.id,
+        );
+        String? path = localOffline;
+        if (path == null || !File(path).existsSync()) {
+          final file = await ProgressiveAudioCacheService.instance
+              .prefetchTrack(track);
+          if (file != null && file.existsSync()) {
+            path = file.path;
+          }
+        }
+        if (gen != _hardwareQueuePrefetchGen) return;
+        if (path != null && File(path).existsSync()) {
+          await audioHandler.appendTrackToHardwareQueue(
+            track: track,
+            localFilePath: path,
+          );
+        }
+      } catch (_) {}
+    }
+  }
+
+  void _handleNativeQueueAdvanced(Track track) {
+    if (_sleepTimer.handleTrackCompleted()) {
+      unawaited(audioHandler.pause());
+      return;
+    }
+    _currentTrack = track;
+    _sessionPlayedIds.add(track.id);
+    _position = Duration.zero;
+    _duration = track.duration > 0
+        ? Duration(seconds: track.duration)
+        : audioHandler.currentDuration;
+    _activeSponsorSegments = const [];
+    _skippedSegmentHashes.clear();
+    _autoCrossfadeTriggered = false;
+    _prebufferTriggeredForCurrentTrack = false;
+    _isLoadingStream = false;
+    _isBuffering = false;
+    _isPlaying = true;
+    notifyListeners();
+
+    _recordHistory(track);
+    unawaited(_loadLyricsForTrack(track));
+    unawaited(_extractMeshColors(track));
+    if (_autoplayRadioEnabled && _collectUpcomingTracks(count: 3).length < 3) {
+      unawaited(
+        _ensureInfiniteQueue(track).then((_) {
+          unawaited(_prebufferNextThreeIntoHardwareQueue());
+        }),
+      );
+    } else {
+      unawaited(_prebufferNextThreeIntoHardwareQueue());
+    }
+  }
+
+  void onAppLifecycleResumed() {
+    _isAppInBackground = false;
+  }
+
   void onAppLifecyclePaused() {
+    _isAppInBackground = true;
     if (_isPlaying && _currentTrack != null) {
-      if (nextTrack != null && !audioHandler.isStandbyReadyFor(nextTrack!.id)) {
-        unawaited(_preloadNextIntoStandby());
-      }
-      if (_autoplayRadioEnabled && _collectUpcomingTracks(count: 2).length < 2) {
-        unawaited(_ensureInfiniteQueue(_currentTrack!));
+      unawaited(_prebufferNextThreeIntoHardwareQueue());
+      if (_autoplayRadioEnabled && _collectUpcomingTracks(count: 3).length < 3) {
+        unawaited(
+          _ensureInfiniteQueue(_currentTrack!).then((_) {
+            unawaited(_prebufferNextThreeIntoHardwareQueue());
+          }),
+        );
       }
       return;
     }
@@ -1724,11 +1739,13 @@ class AppState extends ChangeNotifier {
 
   void _schedulePredictivePrefetch() {
     _prefetchTimer?.cancel();
-    _prefetchTimer = Timer(const Duration(seconds: 2), () async {
+    unawaited(_prebufferNextThreeIntoHardwareQueue());
+    _prefetchTimer = Timer(const Duration(seconds: 3), () async {
       if (!_isPlaying || _currentTrack == null || _queue.isEmpty) return;
-      final upcoming = _collectUpcomingTracks(count: 2);
-      if (upcoming.isEmpty) return;
-      await _preloadNextIntoStandby();
+      unawaited(_prebufferNextThreeIntoHardwareQueue());
+      if (!_isAppInBackground && _crossfadeEnabled && _crossfadeDuration > 0) {
+        await _preloadNextIntoStandby();
+      }
     });
   }
 
@@ -1901,16 +1918,7 @@ class AppState extends ChangeNotifier {
     }
 
     if (target == null) return;
-    if (audioHandler.useNativeQueue && audioHandler.isInNativeQueue(target.id)) {
-      final jumped = await audioHandler.seekToNativeQueueTrack(target);
-      if (jumped) {
-        _handleNativeQueueIndexChanged(target);
-        return;
-      }
-    }
-    if (!audioHandler.useNativeQueue &&
-        _isPlaying &&
-        audioHandler.isStandbyReadyFor(target.id)) {
+    if (_isPlaying && audioHandler.isStandbyReadyFor(target.id)) {
       await _executeTrueCrossfade(target, isManual: isManual);
       return;
     }

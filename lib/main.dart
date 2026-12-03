@@ -122,6 +122,8 @@ class _MainShellState extends ConsumerState<MainShell>
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
       ref.read(appStateProvider).onAppLifecyclePaused();
+    } else if (state == AppLifecycleState.resumed) {
+      ref.read(appStateProvider).onAppLifecycleResumed();
     }
   }
 
