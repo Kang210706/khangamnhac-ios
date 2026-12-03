@@ -39,6 +39,44 @@ private final class PhotoSaveHandler: NSObject {
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var activePhotoSaver: PhotoSaveHandler?
   private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
+  private var audioRouteChannel: FlutterMethodChannel?
+  private var routeObserver: NSObjectProtocol?
+
+  private func currentAudioRouteMap() -> [String: Any] {
+    if let output = AVAudioSession.sharedInstance().currentRoute.outputs.first {
+      let port = output.portType
+      if port != .builtInSpeaker && port != .builtInReceiver {
+        return [
+          "isExternal": true,
+          "name": output.portName,
+          "portType": port.rawValue,
+        ]
+      }
+    }
+    return [
+      "isExternal": false,
+      "name": "iPhone",
+      "portType": "builtInSpeaker",
+    ]
+  }
+
+  private func startRouteChangeObserver() {
+    if let obs = routeObserver {
+      NotificationCenter.default.removeObserver(obs)
+      routeObserver = nil
+    }
+    routeObserver = NotificationCenter.default.addObserver(
+      forName: AVAudioSession.routeChangeNotification,
+      object: nil,
+      queue: .main
+    ) { [weak self] _ in
+      guard let self = self else { return }
+      self.audioRouteChannel?.invokeMethod(
+        "onRouteChanged",
+        arguments: self.currentAudioRouteMap()
+      )
+    }
+  }
 
   override func application(
     _ application: UIApplication,
@@ -122,13 +160,18 @@ private final class PhotoSaveHandler: NSObject {
         name: "khang_music/audio_route",
         binaryMessenger: registrar.messenger()
       )
+      self.audioRouteChannel = routeChannel
       routeChannel.setMethodCallHandler { [weak self] call, result in
-        if call.method == "showRoutePicker" {
+        switch call.method {
+        case "showRoutePicker":
           self?.presentNativeRoutePicker(result: result)
-        } else {
+        case "getCurrentRoute":
+          result(self?.currentAudioRouteMap())
+        default:
           result(FlutterMethodNotImplemented)
         }
       }
+      self.startRouteChangeObserver()
 
       let bgChannel = FlutterMethodChannel(
         name: "khang_music/bg_task",

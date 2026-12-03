@@ -1533,13 +1533,76 @@ class _ArtworkMeshPainter extends CustomPainter {
   }
 }
 
-class _AirPlayButtonPill extends StatelessWidget {
-  static const MethodChannel _routeChannel =
-      MethodChannel('khang_music/audio_route');
-
+class _AirPlayButtonPill extends StatefulWidget {
   final Color accentColor;
 
   const _AirPlayButtonPill({required this.accentColor});
+
+  @override
+  State<_AirPlayButtonPill> createState() => _AirPlayButtonPillState();
+}
+
+class _AirPlayButtonPillState extends State<_AirPlayButtonPill> {
+  static const MethodChannel _routeChannel =
+      MethodChannel('khang_music/audio_route');
+
+  bool _isExternal = false;
+  String _deviceName = 'iPhone';
+  String _portType = 'builtInSpeaker';
+
+  @override
+  void initState() {
+    super.initState();
+    if (Platform.isIOS) {
+      _routeChannel.setMethodCallHandler(_handleNativeRouteCall);
+      unawaited(_fetchCurrentRoute());
+    }
+  }
+
+  @override
+  void dispose() {
+    if (Platform.isIOS) {
+      _routeChannel.setMethodCallHandler(null);
+    }
+    super.dispose();
+  }
+
+  Future<dynamic> _handleNativeRouteCall(MethodCall call) async {
+    if (call.method == 'onRouteChanged' && call.arguments is Map) {
+      _applyRouteMap(Map<dynamic, dynamic>.from(call.arguments as Map));
+    }
+  }
+
+  Future<void> _fetchCurrentRoute() async {
+    try {
+      final raw = await _routeChannel.invokeMethod<dynamic>('getCurrentRoute');
+      if (raw is Map) {
+        _applyRouteMap(Map<dynamic, dynamic>.from(raw));
+      }
+    } catch (_) {}
+  }
+
+  void _applyRouteMap(Map<dynamic, dynamic> map) {
+    if (!mounted) return;
+    final external = map['isExternal'] == true;
+    final name = (map['name'] ?? 'iPhone').toString().trim();
+    final port = (map['portType'] ?? 'builtInSpeaker').toString();
+    if (external != _isExternal || name != _deviceName || port != _portType) {
+      setState(() {
+        _isExternal = external;
+        _deviceName = name.isNotEmpty ? name : 'Thiết bị ngoài';
+        _portType = port;
+      });
+    }
+  }
+
+  bool get _isHeadphonePort {
+    final lower = _portType.toLowerCase();
+    return lower.contains('bluetooth') ||
+        lower.contains('headphone') ||
+        lower.contains('headset') ||
+        lower.contains('usb');
+  }
 
   Future<void> _openAudioRoutePicker() async {
     HapticFeedback.lightImpact();
@@ -1551,35 +1614,80 @@ class _AirPlayButtonPill extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final accent = widget.accentColor;
+    final iconData = _isExternal && _isHeadphonePort
+        ? CupertinoIcons.headphones
+        : Icons.airplay_rounded;
+
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onTap: _openAudioRoutePicker,
       child: ConstrainedBox(
         constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
         child: Center(
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOutCubic,
+            padding: EdgeInsets.symmetric(
+              horizontal: _isExternal ? 12 : 11,
+              vertical: 8,
+            ),
             decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.10),
+              color: _isExternal
+                  ? accent.withValues(alpha: 0.22)
+                  : Colors.transparent,
               borderRadius: BorderRadius.circular(999),
               border: Border.all(
-                color: Colors.white.withValues(alpha: 0.14),
-                width: 0.6,
+                color: _isExternal
+                    ? accent.withValues(alpha: 0.65)
+                    : Colors.white.withValues(alpha: 0.14),
+                width: _isExternal ? 0.9 : 0.6,
               ),
+              boxShadow: _isExternal
+                  ? [
+                      BoxShadow(
+                        color: accent.withValues(alpha: 0.28),
+                        blurRadius: 12,
+                        spreadRadius: -2,
+                      ),
+                    ]
+                  : null,
             ),
-            child: const Row(
+            child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(Icons.airplay_rounded, size: 17, color: Colors.white),
-                SizedBox(width: 6),
-                Text(
-                  'Loa',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: Colors.white,
+                if (_isExternal) ...[
+                  Container(
+                    width: 6,
+                    height: 6,
+                    decoration: BoxDecoration(
+                      shape: BoxShape.circle,
+                      color: accent,
+                    ),
                   ),
+                  const SizedBox(width: 6),
+                ],
+                Icon(
+                  iconData,
+                  size: 16,
+                  color: _isExternal ? accent : Colors.white70,
                 ),
+                if (_isExternal) ...[
+                  const SizedBox(width: 6),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 108),
+                    child: Text(
+                      _deviceName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w700,
+                        color: Colors.white,
+                      ),
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
