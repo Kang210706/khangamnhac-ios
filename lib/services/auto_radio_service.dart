@@ -18,14 +18,26 @@ class DuplicateTrackGuard {
   static String normalizeTitle(String raw) =>
       MusicApiService.normalizeTitleForDedupe(raw);
 
+  bool _isTitleBlocked(String normTitle) {
+    if (normTitle.isEmpty) return true;
+    if (blockedNormalizedTitles.contains(normTitle)) return true;
+    if (normTitle.length >= 4) {
+      for (final existing in blockedNormalizedTitles) {
+        if (existing.length >= 4 &&
+            (normTitle.contains(existing) || existing.contains(normTitle))) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   bool acceptAndRecord(Track track) {
     final validId = MusicApiService.extractValidVideoId(track.id);
     if (validId == null || blockedVideoIds.contains(validId)) return false;
 
     final normTitle = normalizeTitle(track.title);
-    if (normTitle.isEmpty || blockedNormalizedTitles.contains(normTitle)) {
-      return false;
-    }
+    if (_isTitleBlocked(normTitle)) return false;
 
     blockedVideoIds.add(validId);
     blockedNormalizedTitles.add(normTitle);
@@ -33,23 +45,48 @@ class DuplicateTrackGuard {
   }
 }
 
+class ListeningHabitTracker {
+  static bool shouldBlendLanguages(List<Track> recentHistory) {
+    final window = recentHistory.take(20).toList();
+    if (window.length < 6) return false;
+    int vnCount = 0;
+    int nonVnCount = 0;
+    for (final t in window) {
+      if (MusicApiService.isVietnameseVPopTrack(t)) {
+        vnCount++;
+      } else {
+        nonVnCount++;
+      }
+    }
+    final vnRatio = vnCount / window.length;
+    final nonVnRatio = nonVnCount / window.length;
+    return vnRatio >= 0.30 && nonVnRatio >= 0.30;
+  }
+}
+
 class GenreAndArtistRadioEngine {
   static const Map<String, List<String>> _vibeClusters = {
-    'vpop_contemporary': [
-      'Sơn Tùng M-TP',
+    'vpop_genz': [
       'HIEUTHUHAI',
+      'hngle',
+      'Sơn Tùng M-TP',
       'SOOBIN',
+      'RPT MCK',
+      'tlinh',
       'Wren Evans',
-      'GREY D',
-      'Quang Hùng MasterD',
       'Dương Domic',
+      'Quang Hùng MasterD',
+      'Rhyder',
+      'Dangrangto',
+      'Obito',
+      'Low G',
+      'GREY D',
       'AMEE',
       'MONO',
-      'Phương Mỹ Chi',
-      'Tăng Duy Tân',
-      'Bích Phương',
-      'Hòa Minzy',
-      'Trúc Nhân',
+      'wxrdie',
+      'buitruonglinh',
+      'Vũ.',
+      'Kai Đinh',
     ],
     'rap_rnb_viet': [
       'RPT MCK',
@@ -57,9 +94,10 @@ class GenreAndArtistRadioEngine {
       'Low G',
       'Obito',
       'HIEUTHUHAI',
+      'hngle',
       'Dangrangto',
       'Rhyder',
-      'Wxrdie',
+      'wxrdie',
       '24k.Right',
       'Double2T',
       'Gill',
@@ -73,8 +111,11 @@ class GenreAndArtistRadioEngine {
     ],
     'indie_ballad_viet': [
       'Vũ.',
+      'buitruonglinh',
+      'Kai Đinh',
       'Hoàng Dũng',
       'Thái Đinh',
+      'GREY D',
       'Chillies',
       'Ngọt',
       'Cá Hồi Hoang',
@@ -87,20 +128,23 @@ class GenreAndArtistRadioEngine {
       'Vũ Cát Tường',
       'ERIK',
       'Đức Phúc',
-      'Mỹ Tâm',
-      'Noo Phước Thịnh',
     ],
-    'usuk_pop': [
+    'usuk_genz': [
       'The Weeknd',
-      'Taylor Swift',
+      'Sabrina Carpenter',
       'Billie Eilish',
-      'Bruno Mars',
+      'Kendrick Lamar',
+      'SZA',
+      'Post Malone',
+      'Charlie Puth',
       'Ariana Grande',
       'Justin Bieber',
-      'Dua Lipa',
-      'SZA',
-      'Charlie Puth',
-      'Ed Sheeran',
+      'Travis Scott',
+      'Bruno Mars',
+      'Taylor Swift',
+      'Troye Sivan',
+      'Lauv',
+      'Keshi',
     ],
     'kpop': [
       'BLACKPINK',
@@ -126,14 +170,14 @@ class GenreAndArtistRadioEngine {
       }
     }
     if (MusicApiService.isVietnameseVPopTrack(track)) {
-      return 'vpop_contemporary';
+      return 'vpop_genz';
     }
-    return 'usuk_pop';
+    return 'usuk_genz';
   }
 
   static List<String> getPeersForVibe(String vibeKey, String excludeArtist) {
     final base = List<String>.from(
-      _vibeClusters[vibeKey] ?? _vibeClusters['vpop_contemporary']!,
+      _vibeClusters[vibeKey] ?? _vibeClusters['vpop_genz']!,
     );
     final excludeLower = excludeArtist.trim().toLowerCase();
     base.removeWhere(
@@ -279,11 +323,15 @@ class AutoRadioService {
     required Track seedTrack,
     required Set<String> excludedIds,
     Set<String> excludedNormalizedTitles = const {},
+    List<Track> listeningHistory = const [],
     List<Track> trendingFallbackPool = const [],
     int count = 20,
   }) async {
     final videoId = await YoutubeStreamService.instance.resolveVideoId(seedTrack);
-    final requireVn = MusicApiService.isVietnameseVPopTrack(seedTrack);
+    final seedIsVn = MusicApiService.isVietnameseVPopTrack(seedTrack);
+    final allowBilingual =
+        ListeningHabitTracker.shouldBlendLanguages(listeningHistory);
+
     final primaryArtist = seedTrack.artist
         .split(RegExp(r'[,&]|feat\.|ft\.', caseSensitive: false))
         .first
@@ -291,6 +339,12 @@ class AutoRadioService {
     final vibeKey = GenreAndArtistRadioEngine.detectVibeCluster(seedTrack);
     final peerArtists =
         GenreAndArtistRadioEngine.getPeersForVibe(vibeKey, primaryArtist);
+    final secondaryPeers = allowBilingual
+        ? GenreAndArtistRadioEngine.getPeersForVibe(
+            seedIsVn ? 'usuk_genz' : 'vpop_genz',
+            '',
+          )
+        : const <String>[];
 
     final results = await Future.wait<List<Track>>([
       if (videoId != null)
@@ -315,11 +369,18 @@ class AutoRadioService {
             .catchError((_) => const <Track>[])
       else
         Future.value(const []),
+      if (allowBilingual && secondaryPeers.isNotEmpty)
+        MusicApiService.searchMusic(secondaryPeers.first)
+            .then((r) => r.tracks)
+            .catchError((_) => const <Track>[])
+      else
+        Future.value(const []),
     ]);
 
     final sourceARadio = results[0];
     final sourceBSameArtist = results[1];
     final sourceCPeers = [...results[2], ...results[3]];
+    final secondaryPool = results[4];
 
     final guard = DuplicateTrackGuard(
       blockedVideoIds: {...excludedIds, seedTrack.id},
@@ -329,10 +390,17 @@ class AutoRadioService {
       },
     );
 
-    bool isValidCandidate(Track t) {
+    bool matchesPrimaryLanguage(Track t) {
+      final isVn = MusicApiService.isVietnameseVPopTrack(t);
+      return seedIsVn ? isVn : !isVn;
+    }
+
+    bool isCleanOfficial(Track t) {
       if (!MusicApiService.passesStrictOfficialFilter(t)) return false;
-      if (requireVn && !MusicApiService.isVietnameseVPopTrack(t)) return false;
-      return guard.acceptAndRecord(t);
+      if (seedIsVn && !MusicApiService.passesEraFreshnessFilter(t)) {
+        return false;
+      }
+      return true;
     }
 
     bool isSameArtist(Track t) {
@@ -341,51 +409,62 @@ class AutoRadioService {
     }
 
     final sameArtistBucket = <Track>[];
-    final radioAndPeerBucket = <Track>[];
-    final trendingBucket = <Track>[];
+    final primaryPeerBucket = <Track>[];
+    final secondaryLangBucket = <Track>[];
 
     for (final t in [...sourceBSameArtist, ...sourceARadio]) {
       if (!isSameArtist(t)) continue;
       if (sameArtistBucket.length >= 5) break;
-      if (isValidCandidate(t)) {
+      if (isCleanOfficial(t) &&
+          matchesPrimaryLanguage(t) &&
+          guard.acceptAndRecord(t)) {
         sameArtistBucket.add(t);
       }
     }
 
-    for (final t in [...sourceARadio, ...sourceCPeers]) {
+    for (final t in [...sourceARadio, ...sourceCPeers, ...trendingFallbackPool]) {
       if (isSameArtist(t)) continue;
-      if (isValidCandidate(t)) {
-        radioAndPeerBucket.add(t);
+      if (isCleanOfficial(t) &&
+          matchesPrimaryLanguage(t) &&
+          guard.acceptAndRecord(t)) {
+        primaryPeerBucket.add(t);
       }
     }
 
-    for (final t in trendingFallbackPool) {
-      if (isValidCandidate(t)) {
-        trendingBucket.add(t);
+    if (allowBilingual) {
+      for (final t in [...secondaryPool, ...trendingFallbackPool]) {
+        if (matchesPrimaryLanguage(t)) continue;
+        if (MusicApiService.passesStrictOfficialFilter(t) &&
+            MusicApiService.passesEraFreshnessFilter(t) &&
+            guard.acceptAndRecord(t)) {
+          secondaryLangBucket.add(t);
+          if (secondaryLangBucket.length >= 2) break;
+        }
       }
     }
 
-    final targetSame = min(5, (count * 0.25).round());
-    final targetPeers = (count * 0.55).round();
-    final targetTrending = max(1, count - targetSame - targetPeers);
+    final primaryCombined = _interleaveNoBackToBackArtist([
+      ...sameArtistBucket.take(4),
+      ...primaryPeerBucket,
+      ...sameArtistBucket.skip(4),
+    ]);
 
-    final selected = <Track>[
-      ...sameArtistBucket.take(targetSame),
-      ...radioAndPeerBucket.take(targetPeers),
-      ...trendingBucket.take(targetTrending),
-    ];
-
-    final overflow = <Track>[
-      ...radioAndPeerBucket.skip(targetPeers),
-      ...trendingBucket.skip(targetTrending),
-      ...sameArtistBucket.skip(targetSame),
-    ];
-    for (final t in overflow) {
-      if (selected.length >= count) break;
-      selected.add(t);
+    if (!allowBilingual || secondaryLangBucket.isEmpty) {
+      return primaryCombined.take(count).toList();
     }
 
-    return _interleaveNoBackToBackArtist(selected).take(count).toList();
+    final finalQueue = <Track>[];
+    int secIdx = 0;
+    for (int i = 0; i < primaryCombined.length && finalQueue.length < count; i++) {
+      finalQueue.add(primaryCombined[i]);
+      if ((i + 1) % 9 == 0 &&
+          secIdx < secondaryLangBucket.length &&
+          finalQueue.length < count) {
+        finalQueue.add(secondaryLangBucket[secIdx++]);
+      }
+    }
+
+    return finalQueue.take(count).toList();
   }
 
   static List<Track> _interleaveNoBackToBackArtist(List<Track> input) {

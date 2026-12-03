@@ -143,6 +143,7 @@ class MusicApiService {
     'sơn tùng m-tp',
     'son tung',
     'hieuthuhai',
+    'hngle',
     'soobin',
     'rpt mck',
     'mck',
@@ -158,6 +159,9 @@ class MusicApiService {
     'obito',
     'low g',
     'vũ.',
+    'buitruonglinh',
+    'kai đinh',
+    'kai dinh',
     'hoàng dũng',
     'hoang dung',
     'amee',
@@ -317,6 +321,27 @@ class MusicApiService {
     return true;
   }
 
+  static const List<String> _oldEraBannedKeywords = [
+    'bolero',
+    'trữ tình',
+    'nhạc vàng',
+    'nhạc xưa',
+    '8x',
+    '9x',
+    '2000',
+    '2010',
+    'cải lương',
+    'liên khúc',
+    'quê hương',
+    'nhạc sến',
+    'tình khúc vượt thời gian',
+  ];
+
+  static bool passesEraFreshnessFilter(Track track) {
+    final text = '${track.title} ${track.artist} ${track.album}'.toLowerCase();
+    return !_oldEraBannedKeywords.any((kw) => text.contains(kw));
+  }
+
   static String normalizeTitleForDedupe(String raw) =>
       _normalizeSongBaseKey(raw);
 
@@ -422,9 +447,11 @@ class MusicApiService {
 
   static Future<List<Track>> fetchVietnamTrendingVPop() async {
     const queries = [
-      'nhạc trẻ việt nam hot nhất hiện nay',
-      'V-Pop hits 2026',
-      'top ca khúc nhạc việt thịnh hành',
+      'HIEUTHUHAI hit mới nhất',
+      'V-Pop Gen Z trending 2025 2026',
+      'nhạc trẻ việt nam hot nhất tik tok 2026',
+      'hngle SOOBIN Dương Domic RPT MCK Wren Evans',
+      'Quang Hùng MasterD Rhyder Dangrangto tlinh Obito',
     ];
 
     final results = await Future.wait(
@@ -446,6 +473,7 @@ class MusicApiService {
         final t = c.track;
         if (!isVietnameseVPopTrack(t)) continue;
         if (!passesStrictOfficialFilter(t)) continue;
+        if (!passesEraFreshnessFilter(t)) continue;
         final titleKey = _normalizeSongBaseKey(t.title);
         if (seenIds.contains(t.id) ||
             (titleKey.isNotEmpty && seenTitles.contains(titleKey))) {
@@ -467,6 +495,7 @@ class MusicApiService {
     for (final t in rssVn) {
       if (!isVietnameseVPopTrack(t)) continue;
       if (!passesStrictOfficialFilter(t)) continue;
+      if (!passesEraFreshnessFilter(t)) continue;
       final titleKey = _normalizeSongBaseKey(t.title);
       if (seenIds.contains(t.id) ||
           (titleKey.isNotEmpty && seenTitles.contains(titleKey))) {

@@ -599,10 +599,12 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
 
   void _showQueueSheet(BuildContext context) {
     final p = context.palette;
+    final topInset = MediaQuery.viewPaddingOf(context).top;
     showModalBottomSheet<void>(
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
+      useSafeArea: true,
       builder: (_) => Consumer(
         builder: (ctx, ref, __) {
           final queue = ref.watch(appStateProvider.select((s) => s.queue));
@@ -612,150 +614,189 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
           final isLoadingRadio = ref.watch(
             appStateProvider.select((s) => s.isLoadingRadioQueue),
           );
-          return ResponsiveCenter(
-            maxWidth: 640,
-            child: Container(
-              height: MediaQuery.of(context).size.height * 0.68,
-              decoration: BoxDecoration(
-                color: p.isLight
-                    ? const Color(0xFAFFFFFF)
-                    : const Color(0xF7141416),
-                borderRadius:
-                    const BorderRadius.vertical(top: Radius.circular(24)),
-                border: Border.all(
+          return Padding(
+            padding: EdgeInsets.only(top: topInset > 0 ? 16 : 24),
+            child: ResponsiveCenter(
+              maxWidth: 640,
+              child: Container(
+                height: MediaQuery.of(context).size.height * 0.72,
+                decoration: BoxDecoration(
                   color: p.isLight
-                      ? Colors.black.withValues(alpha: 0.08)
-                      : Colors.white12,
-                  width: 0.5,
+                      ? const Color(0xFAFFFFFF)
+                      : const Color(0xF7141416),
+                  borderRadius:
+                      const BorderRadius.vertical(top: Radius.circular(24)),
+                  border: Border.all(
+                    color: p.isLight
+                        ? Colors.black.withValues(alpha: 0.08)
+                        : Colors.white12,
+                    width: 0.5,
+                  ),
                 ),
-              ),
-              child: SafeArea(
-                child: Column(
-                  children: [
-                    const SizedBox(height: 12),
-                    Container(
-                      width: 36,
-                      height: 5,
-                      decoration: BoxDecoration(
-                        color: p.textSecondary.withValues(alpha: 0.35),
-                        borderRadius: BorderRadius.circular(2.5),
-                      ),
-                    ),
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(18, 12, 14, 8),
-                      child: Row(
-                        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                        children: [
-                          Text(
-                            'Danh sách chờ (${queue.length})',
-                            style: TextStyle(
-                              fontSize: 16,
-                              fontWeight: FontWeight.w700,
-                              color: p.textPrimary,
-                            ),
-                          ),
-                          Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                'Tự động gợi ý vô tận',
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w600,
-                                  color: p.textSecondary,
-                                ),
-                              ),
-                              const SizedBox(width: 6),
-                              Transform.scale(
-                                scale: 0.82,
-                                child: CupertinoSwitch(
-                                  value: autoplayRadio,
-                                  activeTrackColor: p.accent,
-                                  onChanged: (v) => ref
-                                      .read(appStateProvider)
-                                      .setAutoplayRadioEnabled(v),
-                                ),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                    Divider(color: p.border, height: 0.5),
-                    Expanded(
-                      child: NotificationListener<ScrollNotification>(
-                        onNotification: (n) {
-                          if (autoplayRadio &&
-                              !isLoadingRadio &&
-                              n.metrics.pixels >=
-                                  n.metrics.maxScrollExtent - 220) {
-                            ref.read(appStateProvider).loadMoreRadioTracks();
-                          }
-                          return false;
-                        },
-                        child: ListView.builder(
-                          physics: const BouncingScrollPhysics(
-                            parent: AlwaysScrollableScrollPhysics(),
-                          ),
-                          padding: const EdgeInsets.all(10),
-                          itemCount: queue.length + 1,
-                          itemBuilder: (_, idx) {
-                            if (idx == queue.length) {
-                              return Padding(
-                                padding: const EdgeInsets.symmetric(
-                                  vertical: 14,
-                                ),
-                                child: Center(
-                                  child: isLoadingRadio
-                                      ? SizedBox(
-                                          width: 22,
-                                          height: 22,
-                                          child: CircularProgressIndicator(
-                                            strokeWidth: 2,
-                                            color: p.accent,
-                                          ),
-                                        )
-                                      : TextButton.icon(
-                                          onPressed: () => ref
-                                              .read(appStateProvider)
-                                              .loadMoreRadioTracks(),
-                                          icon: Icon(
-                                            CupertinoIcons.sparkles,
-                                            size: 15,
-                                            color: p.accent,
-                                          ),
-                                          label: Text(
-                                            'Gợi ý thêm bài tương tự',
-                                            style: TextStyle(
-                                              fontSize: 13,
-                                              fontWeight: FontWeight.w700,
-                                              color: p.accent,
-                                            ),
-                                          ),
-                                        ),
-                                ),
-                              );
-                            }
-                            final t = queue[idx];
-                            return TrackTile(
-                              track: t,
-                              contextQueue: queue,
-                              trailing: IconButton(
-                                icon: Icon(
-                                  CupertinoIcons.xmark,
-                                  size: 16,
-                                  color: p.textSecondary,
-                                ),
-                                onPressed: () => ref
-                                    .read(appStateProvider)
-                                    .removeFromQueue(t.id),
-                              ),
-                            );
-                          },
+                child: SafeArea(
+                  top: true,
+                  bottom: true,
+                  child: Column(
+                    children: [
+                      const SizedBox(height: 12),
+                      Container(
+                        width: 36,
+                        height: 5,
+                        decoration: BoxDecoration(
+                          color: p.textSecondary.withValues(alpha: 0.35),
+                          borderRadius: BorderRadius.circular(2.5),
                         ),
                       ),
-                    ),
-                  ],
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(18, 12, 12, 6),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Text(
+                                'Danh sách chờ (${queue.length})',
+                                style: TextStyle(
+                                  fontSize: 16.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: p.textPrimary,
+                                ),
+                              ),
+                            ),
+                            if (queue.length > 1)
+                              TextButton(
+                                onPressed: () => ref
+                                    .read(appStateProvider)
+                                    .clearUpcomingQueue(),
+                                style: TextButton.styleFrom(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 10,
+                                    vertical: 4,
+                                  ),
+                                  minimumSize: Size.zero,
+                                  tapTargetSize:
+                                      MaterialTapTargetSize.shrinkWrap,
+                                ),
+                                child: Text(
+                                  'Xóa',
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: p.textSecondary,
+                                  ),
+                                ),
+                              ),
+                            IconButton(
+                              icon: Icon(
+                                CupertinoIcons.xmark_circle_fill,
+                                size: 22,
+                                color: p.textSecondary.withValues(alpha: 0.75),
+                              ),
+                              onPressed: () => Navigator.of(ctx).pop(),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(18, 0, 14, 10),
+                        child: Row(
+                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                          children: [
+                            Text(
+                              'Tự động gợi ý vô tận',
+                              style: TextStyle(
+                                fontSize: 13,
+                                fontWeight: FontWeight.w600,
+                                color: p.textSecondary,
+                              ),
+                            ),
+                            Transform.scale(
+                              scale: 0.85,
+                              child: CupertinoSwitch(
+                                value: autoplayRadio,
+                                activeTrackColor: p.accent,
+                                onChanged: (v) => ref
+                                    .read(appStateProvider)
+                                    .setAutoplayRadioEnabled(v),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                      Divider(color: p.border, height: 0.5),
+                      Expanded(
+                        child: NotificationListener<ScrollNotification>(
+                          onNotification: (n) {
+                            if (autoplayRadio &&
+                                !isLoadingRadio &&
+                                n.metrics.pixels >=
+                                    n.metrics.maxScrollExtent - 220) {
+                              ref.read(appStateProvider).loadMoreRadioTracks();
+                            }
+                            return false;
+                          },
+                          child: ListView.builder(
+                            physics: const BouncingScrollPhysics(
+                              parent: AlwaysScrollableScrollPhysics(),
+                            ),
+                            padding: const EdgeInsets.all(10),
+                            itemCount: queue.length + 1,
+                            itemBuilder: (_, idx) {
+                              if (idx == queue.length) {
+                                return Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    vertical: 14,
+                                  ),
+                                  child: Center(
+                                    child: isLoadingRadio
+                                        ? SizedBox(
+                                            width: 22,
+                                            height: 22,
+                                            child: CircularProgressIndicator(
+                                              strokeWidth: 2,
+                                              color: p.accent,
+                                            ),
+                                          )
+                                        : TextButton.icon(
+                                            onPressed: () => ref
+                                                .read(appStateProvider)
+                                                .loadMoreRadioTracks(),
+                                            icon: Icon(
+                                              CupertinoIcons.sparkles,
+                                              size: 15,
+                                              color: p.accent,
+                                            ),
+                                            label: Text(
+                                              'Gợi ý thêm bài tương tự',
+                                              style: TextStyle(
+                                                fontSize: 13,
+                                                fontWeight: FontWeight.w700,
+                                                color: p.accent,
+                                              ),
+                                            ),
+                                          ),
+                                  ),
+                                );
+                              }
+                              final t = queue[idx];
+                              return TrackTile(
+                                track: t,
+                                contextQueue: queue,
+                                trailing: IconButton(
+                                  icon: Icon(
+                                    CupertinoIcons.xmark,
+                                    size: 16,
+                                    color: p.textSecondary,
+                                  ),
+                                  onPressed: () => ref
+                                      .read(appStateProvider)
+                                      .removeFromQueue(t.id),
+                                ),
+                              );
+                            },
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
               ),
             ),

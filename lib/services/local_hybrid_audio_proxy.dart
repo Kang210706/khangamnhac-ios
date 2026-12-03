@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 import '../models/music_models.dart';
 import 'head_cache_service.dart';
 import 'hive_cache_service.dart';
@@ -27,6 +28,16 @@ class LocalHybridAudioProxy {
   static final LocalHybridAudioProxy instance =
       LocalHybridAudioProxy._internal();
 
+  static const int _chunkSizeBytes = 524288;
+  static const String androidYoutubeUserAgent =
+      'com.google.android.youtube/19.45.38 (Linux; U; Android 14; vi_VN) gzip';
+
+  static Map<String, String> get upstreamHeaders => const {
+        'User-Agent': androidYoutubeUserAgent,
+        'Accept': '*/*',
+        'Connection': 'keep-alive',
+      };
+
   final HttpClient _httpClient = HttpClient()
     ..idleTimeout = const Duration(seconds: 30)
     ..connectionTimeout = const Duration(seconds: 8)
@@ -35,6 +46,8 @@ class LocalHybridAudioProxy {
   HttpServer? _server;
   int _port = 0;
   final Map<String, _RegisteredStreamMeta> _registry = {};
+  final Map<String, Set<HttpClientRequest>> _activeRequests = {};
+  final Map<String, int> _cancelledStreamEpoch = {};
 
   int get port => _port;
 
@@ -45,6 +58,23 @@ class LocalHybridAudioProxy {
     _port = server.port;
     server.listen(_handleRequest);
     return _port;
+  }
+
+  void cancelAllExcept(String? keepStreamKey) {
+    final keysToCancel = _activeRequests.keys
+        .where((k) => keepStreamKey == null || k != keepStreamKey)
+        .toList();
+    for (final key in keysToCancel) {
+      _cancelledStreamEpoch[key] = (_cancelledStreamEpoch[key] ?? 0) + 1;
+      final reqs = _activeRequests.remove(key);
+      if (reqs != null) {
+        for (final r in reqs) {
+          try {
+            r.abort();
+          } catch (_) {}
+        }
+      }
+    }
   }
 
   void registerStream({
@@ -60,7 +90,11 @@ class LocalHybridAudioProxy {
       url: url,
       contentLength: contentLength,
       mimeType: mimeType,
-      headers: headers ?? YoutubeStreamService.iosPlaybackHeaders,
+      headers: {
+        ...upstreamHeaders,
+        if (headers != null) ...headers,
+        'User-Agent': androidYoutubeUserAgent,
+      },
     );
   }
 
@@ -81,8 +115,9 @@ class LocalHybridAudioProxy {
       mimeType: mimeType,
       headers: headers,
     );
+    final ext = mimeType.contains('webm') ? 'webm' : 'm4a';
     return Uri.parse(
-      'http://127.0.0.1:$port/stream?id=${Uri.encodeQueryComponent(streamKey)}',
+      'http://127.0.0.1:$port/audio/${Uri.encodeComponent(streamKey)}.$ext',
     );
   }
 
@@ -107,6 +142,41 @@ class LocalHybridAudioProxy {
     return int.tryParse(m.group(1) ?? '') ?? 0;
   }
 
+  String _extractStreamKey(Uri uri) {
+    if (uri.path == '/stream') {
+      return uri.queryParameters['id'] ?? '';
+    }
+    if (uri.path.startsWith('/audio/')) {
+      var seg = Uri.decodeComponent(uri.path.substring('/audio/'.length));
+      if (seg.endsWith('.m4a')) {
+        seg = seg.substring(0, seg.length - 4);
+      } else if (seg.endsWith('.webm')) {
+        seg = seg.substring(0, seg.length - 5);
+      }
+      return seg;
+    }
+    return '';
+  }
+
+  Future<int> _probeContentLength(
+    String upstreamUrl,
+    Map<String, String> headers,
+  ) async {
+    try {
+      final req = await _httpClient.getUrl(Uri.parse(upstreamUrl));
+      headers.forEach((k, v) => req.headers.set(k, v));
+      req.headers.set('User-Agent', androidYoutubeUserAgent);
+      req.headers.set('Range', 'bytes=0-1');
+      final res = await req.close();
+      final total =
+          _parseTotalFromContentRange(res.headers.value('content-range'));
+      await res.drain<void>();
+      return total;
+    } catch (_) {
+      return 0;
+    }
+  }
+
   Future<void> _handleRequest(HttpRequest req) async {
     final res = req.response;
     try {
@@ -119,21 +189,17 @@ class LocalHybridAudioProxy {
         return;
       }
 
-      if (req.uri.path != '/stream') {
+      final streamKey = _extractStreamKey(req.uri);
+      if (streamKey.isEmpty) {
         res.statusCode = HttpStatus.notFound;
         await res.close();
         return;
       }
 
-      final streamKey = req.uri.queryParameters['id'] ?? '';
-      if (streamKey.isEmpty) {
-        res.statusCode = HttpStatus.badRequest;
-        await res.close();
-        return;
-      }
-
-      final range = _parseRange(req.headers.value(HttpHeaders.rangeHeader));
-      final hasRangeHeader = req.headers.value(HttpHeaders.rangeHeader) != null;
+      final int requestEpoch = _cancelledStreamEpoch[streamKey] ?? 0;
+      final rangeHeader = req.headers.value(HttpHeaders.rangeHeader);
+      final hasRangeHeader = rangeHeader != null;
+      final range = _parseRange(rangeHeader);
 
       _RegisteredStreamMeta? meta = _registry[streamKey];
       final head = await HeadCacheService.getHeadEntry(streamKey);
@@ -141,8 +207,11 @@ class LocalHybridAudioProxy {
       String upstreamUrl = meta?.url ?? '';
       int totalLen = meta?.contentLength ?? 0;
       String mimeType = meta?.mimeType ?? 'audio/mp4';
-      Map<String, String> upstreamHeaders =
-          meta?.headers ?? YoutubeStreamService.iosPlaybackHeaders;
+      final Map<String, String> reqHeaders = {
+        ...upstreamHeaders,
+        if (meta != null) ...meta.headers,
+        'User-Agent': androidYoutubeUserAgent,
+      };
 
       if (upstreamUrl.isEmpty && head != null && head.isUrlValid) {
         upstreamUrl = head.upstreamUrl;
@@ -170,58 +239,129 @@ class LocalHybridAudioProxy {
         mimeType = resolved.container == 'webm' ? 'audio/webm' : 'audio/mp4';
       }
 
-      if (head != null && range.start < head.bytes.length) {
-        final headBytes = head.bytes;
-        if (totalLen <= 0 && head.contentLength > 0) {
-          totalLen = head.contentLength;
-        }
-        if (range.end != null && range.end! < headBytes.length) {
-          final actualEnd = range.end!.clamp(range.start, headBytes.length - 1);
-          final slice = headBytes.sublist(range.start, actualEnd + 1);
-          res.statusCode = HttpStatus.partialContent;
-          res.headers.set('Content-Type', mimeType);
-          res.headers.set('Accept-Ranges', 'bytes');
-          res.headers.set('Cache-Control', 'no-transform');
-          res.headers.set('Access-Control-Allow-Origin', '*');
-          final totalLabel = totalLen > 0 ? '$totalLen' : '*';
-          res.headers.set(
-            'Content-Range',
-            'bytes ${range.start}-$actualEnd/$totalLabel',
-          );
-          res.headers.set('Content-Length', '${slice.length}');
-          if (req.method != 'HEAD') {
-            res.add(slice);
-          }
-          await res.close();
-          return;
-        }
+      if (totalLen <= 0 && head != null && head.contentLength > 0) {
+        totalLen = head.contentLength;
+      }
 
-        await _serveHeadPlusUpstreamTail(
-          req: req,
-          res: res,
-          headBytes: headBytes,
-          start: range.start,
-          requestedEnd: range.end,
-          hasRangeHeader: hasRangeHeader,
-          totalLen: totalLen,
-          mimeType: mimeType,
-          upstreamUrl: upstreamUrl,
-          upstreamHeaders: upstreamHeaders,
-        );
+      if (totalLen <= 0) {
+        final clenParam = Uri.tryParse(upstreamUrl)?.queryParameters['clen'];
+        totalLen = int.tryParse(clenParam ?? '') ?? 0;
+      }
+
+      if (totalLen <= 0) {
+        totalLen = await _probeContentLength(upstreamUrl, reqHeaders);
+      }
+
+      final int start = range.start;
+      final int? requestedEnd = range.end;
+      final int targetEnd = requestedEnd != null
+          ? (totalLen > 0 ? min(requestedEnd, totalLen - 1) : requestedEnd)
+          : (totalLen > 0 ? totalLen - 1 : -1);
+
+      if (totalLen > 0 && start >= totalLen) {
+        res.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+        res.headers.set('Content-Range', 'bytes */$totalLen');
+        await res.close();
         return;
       }
 
-      await _proxyDirectRange(
-        req: req,
-        res: res,
-        start: range.start,
-        requestedEnd: range.end,
-        hasRangeHeader: hasRangeHeader,
-        knownTotalLen: totalLen,
-        mimeType: mimeType,
-        upstreamUrl: upstreamUrl,
-        upstreamHeaders: upstreamHeaders,
-      );
+      res.statusCode =
+          hasRangeHeader ? HttpStatus.partialContent : HttpStatus.ok;
+      res.headers.set('Content-Type', mimeType);
+      res.headers.set('Accept-Ranges', 'bytes');
+      res.headers.set('Cache-Control', 'no-transform');
+      res.headers.set('Access-Control-Allow-Origin', '*');
+
+      if (targetEnd >= start) {
+        final contentLength = targetEnd - start + 1;
+        res.headers.set('Content-Length', '$contentLength');
+        if (hasRangeHeader) {
+          final totalStr = totalLen > 0 ? '$totalLen' : '*';
+          res.headers.set('Content-Range', 'bytes $start-$targetEnd/$totalStr');
+        }
+      }
+
+      if (req.method == 'HEAD') {
+        await res.close();
+        return;
+      }
+
+      bool clientClosed = false;
+      unawaited(res.done.whenComplete(() => clientClosed = true).catchError((_) {
+        clientClosed = true;
+      }));
+
+      int cursor = start;
+
+      if (head != null && cursor < head.bytes.length) {
+        final headEnd = targetEnd >= 0
+            ? min(targetEnd, head.bytes.length - 1)
+            : head.bytes.length - 1;
+        if (headEnd >= cursor) {
+          res.add(head.bytes.sublist(cursor, headEnd + 1));
+          await res.flush();
+          cursor = headEnd + 1;
+        }
+      }
+
+      while (!clientClosed &&
+          (_cancelledStreamEpoch[streamKey] ?? 0) == requestEpoch &&
+          (targetEnd < 0 || cursor <= targetEnd)) {
+        final int chunkEnd = targetEnd >= 0
+            ? min(cursor + _chunkSizeBytes - 1, targetEnd)
+            : cursor + _chunkSizeBytes - 1;
+
+        HttpClientRequest? upstreamReq;
+        try {
+          upstreamReq = await _httpClient.getUrl(Uri.parse(upstreamUrl));
+          reqHeaders.forEach((k, v) => upstreamReq!.headers.set(k, v));
+          upstreamReq.headers.set('User-Agent', androidYoutubeUserAgent);
+          upstreamReq.headers.set('Connection', 'keep-alive');
+          upstreamReq.headers.set('Range', 'bytes=$cursor-$chunkEnd');
+
+          _activeRequests
+              .putIfAbsent(streamKey, () => <HttpClientRequest>{})
+              .add(upstreamReq);
+
+          final upstreamRes = await upstreamReq.close();
+          if (upstreamRes.statusCode >= 400) {
+            await upstreamRes.drain<void>();
+            break;
+          }
+
+          int receivedInChunk = 0;
+          await for (final data in upstreamRes) {
+            if (clientClosed ||
+                (_cancelledStreamEpoch[streamKey] ?? 0) != requestEpoch) {
+              break;
+            }
+            res.add(data);
+            receivedInChunk += data.length;
+          }
+
+          if (!clientClosed &&
+              (_cancelledStreamEpoch[streamKey] ?? 0) == requestEpoch) {
+            await res.flush();
+          }
+
+          if (receivedInChunk <= 0) break;
+          cursor += receivedInChunk;
+
+          if (targetEnd < 0 && receivedInChunk < (chunkEnd - (cursor - receivedInChunk) + 1)) {
+            break;
+          }
+        } catch (_) {
+          break;
+        } finally {
+          if (upstreamReq != null) {
+            _activeRequests[streamKey]?.remove(upstreamReq);
+          }
+        }
+      }
+
+      if (!clientClosed) {
+        await res.close();
+      }
     } catch (_) {
       try {
         await res.close();
@@ -229,147 +369,8 @@ class LocalHybridAudioProxy {
     }
   }
 
-  Future<void> _serveHeadPlusUpstreamTail({
-    required HttpRequest req,
-    required HttpResponse res,
-    required List<int> headBytes,
-    required int start,
-    required int? requestedEnd,
-    required bool hasRangeHeader,
-    required int totalLen,
-    required String mimeType,
-    required String upstreamUrl,
-    required Map<String, String> upstreamHeaders,
-  }) async {
-    final headSlice = headBytes.sublist(start);
-    final tailStart = headBytes.length;
-
-    if (totalLen > 0 && tailStart >= totalLen) {
-      final actualEnd = totalLen - 1;
-      res.statusCode =
-          hasRangeHeader ? HttpStatus.partialContent : HttpStatus.ok;
-      res.headers.set('Content-Type', mimeType);
-      res.headers.set('Accept-Ranges', 'bytes');
-      res.headers.set('Cache-Control', 'no-transform');
-      res.headers.set('Access-Control-Allow-Origin', '*');
-      if (hasRangeHeader) {
-        res.headers.set('Content-Range', 'bytes $start-$actualEnd/$totalLen');
-      }
-      res.headers.set('Content-Length', '${headSlice.length}');
-      if (req.method != 'HEAD') {
-        res.add(headSlice);
-      }
-      await res.close();
-      return;
-    }
-
-    final upstreamReq = await _httpClient.getUrl(Uri.parse(upstreamUrl));
-    upstreamHeaders.forEach((k, v) => upstreamReq.headers.set(k, v));
-    final tailEndStr = requestedEnd != null ? '$requestedEnd' : '';
-    upstreamReq.headers.set('Range', 'bytes=$tailStart-$tailEndStr');
-    if (req.method == 'HEAD') {
-      final upstreamRes = await upstreamReq.close();
-      final parsedTotal = _parseTotalFromContentRange(
-        upstreamRes.headers.value('content-range'),
-      );
-      final finalTotal = parsedTotal > 0 ? parsedTotal : totalLen;
-      await upstreamRes.drain<void>();
-
-      res.statusCode =
-          hasRangeHeader ? HttpStatus.partialContent : HttpStatus.ok;
-      res.headers.set('Content-Type', mimeType);
-      res.headers.set('Accept-Ranges', 'bytes');
-      res.headers.set('Access-Control-Allow-Origin', '*');
-      if (finalTotal > 0) {
-        final end = requestedEnd ?? (finalTotal - 1);
-        if (hasRangeHeader) {
-          res.headers.set('Content-Range', 'bytes $start-$end/$finalTotal');
-        }
-        res.headers.set('Content-Length', '${end - start + 1}');
-      }
-      await res.close();
-      return;
-    }
-
-    final upstreamRes = await upstreamReq.close();
-    final parsedTotal = _parseTotalFromContentRange(
-      upstreamRes.headers.value('content-range'),
-    );
-    final finalTotal = parsedTotal > 0 ? parsedTotal : totalLen;
-    final actualEnd = requestedEnd ?? (finalTotal > 0 ? finalTotal - 1 : null);
-
-    res.statusCode = hasRangeHeader ? HttpStatus.partialContent : HttpStatus.ok;
-    res.headers.set('Content-Type', mimeType);
-    res.headers.set('Accept-Ranges', 'bytes');
-    res.headers.set('Cache-Control', 'no-transform');
-    res.headers.set('Access-Control-Allow-Origin', '*');
-    if (hasRangeHeader && actualEnd != null && finalTotal > 0) {
-      res.headers.set('Content-Range', 'bytes $start-$actualEnd/$finalTotal');
-    }
-    if (actualEnd != null) {
-      res.headers.set('Content-Length', '${actualEnd - start + 1}');
-    } else if (finalTotal > 0) {
-      res.headers.set('Content-Length', '${finalTotal - start}');
-    }
-
-    res.add(headSlice);
-    await res.flush();
-    await upstreamRes.pipe(res);
-  }
-
-  Future<void> _proxyDirectRange({
-    required HttpRequest req,
-    required HttpResponse res,
-    required int start,
-    required int? requestedEnd,
-    required bool hasRangeHeader,
-    required int knownTotalLen,
-    required String mimeType,
-    required String upstreamUrl,
-    required Map<String, String> upstreamHeaders,
-  }) async {
-    final upstreamReq = req.method == 'HEAD'
-        ? await _httpClient.headUrl(Uri.parse(upstreamUrl))
-        : await _httpClient.getUrl(Uri.parse(upstreamUrl));
-    upstreamHeaders.forEach((k, v) => upstreamReq.headers.set(k, v));
-    if (hasRangeHeader) {
-      final endStr = requestedEnd != null ? '$requestedEnd' : '';
-      upstreamReq.headers.set('Range', 'bytes=$start-$endStr');
-    }
-
-    final upstreamRes = await upstreamReq.close();
-    final contentRange = upstreamRes.headers.value('content-range');
-    final parsedTotal = _parseTotalFromContentRange(contentRange);
-    final finalTotal = parsedTotal > 0 ? parsedTotal : knownTotalLen;
-    final contentLen = upstreamRes.contentLength;
-
-    res.statusCode = upstreamRes.statusCode;
-    res.headers.set('Content-Type', mimeType);
-    res.headers.set('Accept-Ranges', 'bytes');
-    res.headers.set('Cache-Control', 'no-transform');
-    res.headers.set('Access-Control-Allow-Origin', '*');
-
-    if (contentRange != null) {
-      res.headers.set('Content-Range', contentRange);
-    } else if (hasRangeHeader && finalTotal > 0) {
-      final end = requestedEnd ?? (finalTotal - 1);
-      res.headers.set('Content-Range', 'bytes $start-$end/$finalTotal');
-    }
-
-    if (contentLen > 0) {
-      res.headers.set('Content-Length', '$contentLen');
-    }
-
-    if (req.method == 'HEAD') {
-      await upstreamRes.drain<void>();
-      await res.close();
-      return;
-    }
-
-    await upstreamRes.pipe(res);
-  }
-
   Future<void> dispose() async {
+    cancelAllExcept(null);
     _httpClient.close(force: true);
     await _server?.close(force: true);
     _server = null;

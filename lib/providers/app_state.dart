@@ -171,6 +171,9 @@ class AppState extends ChangeNotifier {
   bool _isBuffering = false;
   bool _isLoadingStream = false;
   int _playRequestId = 0;
+  int _playbackSessionId = 0;
+  Timer? _rapidSwitchDebounce;
+  DateTime _lastManualSwitchAt = DateTime.fromMillisecondsSinceEpoch(0);
   int _trackTransitionDirection = 1;
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
@@ -1122,6 +1125,7 @@ class AppState extends ChangeNotifier {
         seedTrack: seedTrack,
         excludedIds: excluded,
         excludedNormalizedTitles: excludedTitles,
+        listeningHistory: _history.take(20).toList(),
         trendingFallbackPool: trendingPool,
         count: targetCount,
       );
@@ -1170,6 +1174,10 @@ class AppState extends ChangeNotifier {
     int? transitionDirection,
   }) async {
     final int currentRequestId = ++_playRequestId;
+    final int currentSession = ++_playbackSessionId;
+    _rapidSwitchDebounce?.cancel();
+    _rapidSwitchDebounce = null;
+
     if (!forceRefreshStream) {
       _retriedTrackIds.remove(track.id);
     }
@@ -1199,14 +1207,17 @@ class AppState extends ChangeNotifier {
     final localPath = !forceRefreshStream
         ? OfflineDownloadService.getLocalPathIfExists(track.id)
         : null;
-    final instantCachedUrl =
-        (!forceRefreshStream && !preferMuxed && localPath == null && !standbyHit)
-            ? YoutubeStreamService.instance.getCachedAudioUrlSync(track)
-            : null;
+    final instantCachedUrl = (!forceRefreshStream &&
+            !preferMuxed &&
+            localPath == null &&
+            !standbyHit)
+        ? YoutubeStreamService.instance.getCachedAudioUrlSync(track)
+        : null;
 
     _currentTrack = track;
     _sessionPlayedIds.add(track.id);
-    _isLoadingStream = !standbyHit && localPath == null && instantCachedUrl == null;
+    _isLoadingStream =
+        !standbyHit && localPath == null && instantCachedUrl == null;
     _isBuffering = !standbyHit && localPath == null;
     _position = Duration.zero;
     _duration =
@@ -1217,13 +1228,81 @@ class AppState extends ChangeNotifier {
     _prebufferTriggeredForCurrentTrack = false;
     notifyListeners();
 
+    final now = DateTime.now();
+    final isRapidTap = isManualSwitch &&
+        !forceRefreshStream &&
+        now.difference(_lastManualSwitchAt).inMilliseconds < 250;
+    if (isManualSwitch) {
+      _lastManualSwitchAt = now;
+    }
+
+    if (isRapidTap) {
+      unawaited(
+        audioHandler.stopForSwitch(
+          preserveForCrossfade: false,
+          preserveStandbyForTrackId: false,
+          quickFadeOut: false,
+          restoreVolume: _normalizeVolume ? 0.85 : 1.0,
+        ),
+      );
+      final completer = Completer<void>();
+      _rapidSwitchDebounce = Timer(const Duration(milliseconds: 250), () async {
+        if (currentSession != _playbackSessionId ||
+            currentRequestId != _playRequestId) {
+          if (!completer.isCompleted) completer.complete();
+          return;
+        }
+        await _executePlaySession(
+          track: track,
+          currentRequestId: currentRequestId,
+          currentSession: currentSession,
+          standbyHit: standbyHit,
+          localPath: localPath,
+          forceRefreshStream: forceRefreshStream,
+          preferMuxed: preferMuxed,
+          isManualSwitch: isManualSwitch,
+          quickFadeOut: false,
+        );
+        if (!completer.isCompleted) completer.complete();
+      });
+      return completer.future;
+    }
+
+    await _executePlaySession(
+      track: track,
+      currentRequestId: currentRequestId,
+      currentSession: currentSession,
+      standbyHit: standbyHit,
+      localPath: localPath,
+      forceRefreshStream: forceRefreshStream,
+      preferMuxed: preferMuxed,
+      isManualSwitch: isManualSwitch,
+      quickFadeOut: isManualSwitch && !forceRefreshStream && !standbyHit,
+    );
+  }
+
+  Future<void> _executePlaySession({
+    required Track track,
+    required int currentRequestId,
+    required int currentSession,
+    required bool standbyHit,
+    required String? localPath,
+    required bool forceRefreshStream,
+    required bool preferMuxed,
+    required bool isManualSwitch,
+    required bool quickFadeOut,
+  }) async {
     await audioHandler.stopForSwitch(
       preserveForCrossfade: false,
       preserveStandbyForTrackId: standbyHit,
+      quickFadeOut: quickFadeOut,
       nextTrackId: track.id,
       restoreVolume: _normalizeVolume ? 0.85 : 1.0,
     );
-    if (currentRequestId != _playRequestId) return;
+    if (currentRequestId != _playRequestId ||
+        currentSession != _playbackSessionId) {
+      return;
+    }
 
     if (!forceRefreshStream) {
       _recordHistory(track);
@@ -1242,9 +1321,15 @@ class AppState extends ChangeNotifier {
           normalizeVolume: _normalizeVolume,
           isManualSwitch: isManualSwitch,
         );
-        if (currentRequestId != _playRequestId) return;
+        if (currentRequestId != _playRequestId ||
+            currentSession != _playbackSessionId) {
+          return;
+        }
       } else if (localPath != null) {
-        if (currentRequestId != _playRequestId) return;
+        if (currentRequestId != _playRequestId ||
+            currentSession != _playbackSessionId) {
+          return;
+        }
         await audioHandler.loadAndPlay(
           track: track,
           localFilePath: localPath,
@@ -1255,14 +1340,20 @@ class AppState extends ChangeNotifier {
           normalizeVolume: _normalizeVolume,
           isManualSwitch: isManualSwitch,
         );
-        if (currentRequestId != _playRequestId) return;
+        if (currentRequestId != _playRequestId ||
+            currentSession != _playbackSessionId) {
+          return;
+        }
       } else {
         final resolved = await HybridMusicResolver.resolve(
           track: track,
           forceRefresh: forceRefreshStream,
           preferMuxed: preferMuxed,
         );
-        if (currentRequestId != _playRequestId) return;
+        if (currentRequestId != _playRequestId ||
+            currentSession != _playbackSessionId) {
+          return;
+        }
         if (resolved == null || !resolved.isValid) {
           _isLoadingStream = false;
           _isBuffering = false;
@@ -1284,7 +1375,10 @@ class AppState extends ChangeNotifier {
           normalizeVolume: _normalizeVolume,
           isManualSwitch: isManualSwitch,
         );
-        if (currentRequestId != _playRequestId) return;
+        if (currentRequestId != _playRequestId ||
+            currentSession != _playbackSessionId) {
+          return;
+        }
       }
 
       if (_skipSponsorIntroEnabled) {
@@ -1293,11 +1387,13 @@ class AppState extends ChangeNotifier {
       unawaited(_ensureInfiniteQueue(track));
       _schedulePredictivePrefetch();
     } catch (_) {
-      if (currentRequestId == _playRequestId) {
+      if (currentRequestId == _playRequestId &&
+          currentSession == _playbackSessionId) {
         await _handlePlaybackFailure(track, 'open_exception');
       }
     } finally {
-      if (currentRequestId == _playRequestId) {
+      if (currentRequestId == _playRequestId &&
+          currentSession == _playbackSessionId) {
         _isLoadingStream = false;
         notifyListeners();
       }
@@ -1370,13 +1466,12 @@ class AppState extends ChangeNotifier {
         _crossfadeDuration > 0 &&
         _duration.inSeconds > 15 &&
         nextTrack != null) {
-      final halfMs = _duration.inMilliseconds ~/ 2;
-      if (!_prebufferTriggeredForCurrentTrack && pos.inMilliseconds >= halfMs) {
+      final remainingSec = (_duration - pos).inMilliseconds / 1000.0;
+      if (!_prebufferTriggeredForCurrentTrack && remainingSec <= 15.0) {
         _prebufferTriggeredForCurrentTrack = true;
         unawaited(_prebufferNextTrackForCrossfade(nextTrack!));
       }
 
-      final remainingSec = (_duration - pos).inMilliseconds / 1000.0;
       if (!_autoCrossfadeTriggered &&
           remainingSec <= _crossfadeDuration &&
           remainingSec > 0.4) {
@@ -1660,6 +1755,17 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
+  void clearUpcomingQueue() {
+    HapticFeedback.lightImpact();
+    if (_currentTrack != null) {
+      _queue = [_currentTrack!];
+    } else {
+      _queue = [];
+    }
+    notifyListeners();
+    showNotice('Đã xóa danh sách chờ');
+  }
+
   Future<void> skipNext({bool isManual = true}) async {
     if (isManual) HapticFeedback.lightImpact();
     if (_queue.isEmpty || _currentTrack == null) return;
@@ -1864,6 +1970,7 @@ class AppState extends ChangeNotifier {
     }
     _playerSubs.clear();
     _searchDebounce?.cancel();
+    _rapidSwitchDebounce?.cancel();
     _noticeTimer?.cancel();
     _prefetchTimer?.cancel();
     _sleepTimer.dispose();
