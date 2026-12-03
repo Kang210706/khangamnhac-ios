@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -12,12 +13,12 @@ import '../models/music_models.dart';
 import '../services/album_download_service.dart';
 import '../services/audio_handler.dart';
 import '../services/auto_radio_service.dart';
-import '../services/head_cache_service.dart';
 import '../services/hive_cache_service.dart';
 import '../services/hybrid_music_resolver.dart';
 import '../services/lyrics_service.dart';
 import '../services/music_api_service.dart';
 import '../services/offline_download_service.dart';
+import '../services/progressive_audio_cache_service.dart';
 import '../services/recommendation_service.dart';
 import '../services/sleep_timer_service.dart';
 import '../services/sponsorblock_service.dart';
@@ -172,6 +173,7 @@ class AppState extends ChangeNotifier {
   bool _isLoadingStream = false;
   int _playRequestId = 0;
   int _playbackSessionId = 0;
+  CancelToken? _activeResolveCancelToken;
   Timer? _rapidSwitchDebounce;
   DateTime _lastManualSwitchAt = DateTime.fromMillisecondsSinceEpoch(0);
   int _trackTransitionDirection = 1;
@@ -424,19 +426,7 @@ class AppState extends ChangeNotifier {
     _initAuthListener();
   }
 
-  void _warmTopHomeTracks() {
-    if (_recommendedTracks.isNotEmpty) {
-      unawaited(
-        HeadCacheService.prewarmHeadBatch(_recommendedTracks.take(3).toList()),
-      );
-    } else if (_homeShelves.isNotEmpty && _homeShelves.first.tracks.isNotEmpty) {
-      unawaited(
-        HeadCacheService.prewarmHeadBatch(
-          _homeShelves.first.tracks.take(3).toList(),
-        ),
-      );
-    }
-  }
+  void _warmTopHomeTracks() {}
 
   void showNotice(String message) {
     _statusNotice = message;
@@ -1039,11 +1029,6 @@ class AppState extends ChangeNotifier {
         _searchArtists = res.artists;
         _searchAlbums = res.albums;
         _searchPlaylists = res.playlists;
-        if (res.tracks.isNotEmpty) {
-          unawaited(
-            HeadCacheService.prewarmHeadBatch(res.tracks.take(3).toList()),
-          );
-        }
       }
     } finally {
       _isSearching = false;
@@ -1177,6 +1162,13 @@ class AppState extends ChangeNotifier {
     final int currentSession = ++_playbackSessionId;
     _rapidSwitchDebounce?.cancel();
     _rapidSwitchDebounce = null;
+    if (_activeResolveCancelToken != null &&
+        !_activeResolveCancelToken!.isCancelled) {
+      _activeResolveCancelToken!.cancel('track_switched');
+    }
+    final cancelToken = CancelToken();
+    _activeResolveCancelToken = cancelToken;
+    ProgressiveAudioCacheService.instance.cancelAllExcept(track.id);
 
     if (!forceRefreshStream) {
       _retriedTrackIds.remove(track.id);
@@ -1349,6 +1341,7 @@ class AppState extends ChangeNotifier {
           track: track,
           forceRefresh: forceRefreshStream,
           preferMuxed: preferMuxed,
+          cancelToken: _activeResolveCancelToken,
         );
         if (currentRequestId != _playRequestId ||
             currentSession != _playbackSessionId) {
@@ -1484,28 +1477,22 @@ class AppState extends ChangeNotifier {
   Future<void> _preloadNextIntoStandby() async {
     final next = nextTrack;
     if (next == null || audioHandler.isStandbyReadyFor(next.id)) return;
-    final resolved = await HybridMusicResolver.resolve(track: next);
-    if (resolved == null || !resolved.isValid) return;
+    final file = await ProgressiveAudioCacheService.instance.prefetchTrack(next);
+    if (file == null || !file.existsSync()) return;
     if (nextTrack?.id != next.id) return;
     await audioHandler.preloadStandby(
       track: next,
-      audioUrl: resolved.url,
-      proxyUri: resolved.proxyUri,
-      localFilePath: resolved.localFilePath,
-      headers: resolved.headers,
+      localFilePath: file.path,
     );
   }
 
   Future<void> _prebufferNextTrackForCrossfade(Track next) async {
     if (!_crossfadeEnabled || audioHandler.isStandbyReadyFor(next.id)) return;
-    final resolved = await HybridMusicResolver.resolve(track: next);
-    if (resolved == null || !resolved.isValid) return;
+    final file = await ProgressiveAudioCacheService.instance.prefetchTrack(next);
+    if (file == null || !file.existsSync()) return;
     await audioHandler.preloadStandby(
       track: next,
-      audioUrl: resolved.url,
-      proxyUri: resolved.proxyUri,
-      localFilePath: resolved.localFilePath,
-      headers: resolved.headers,
+      localFilePath: file.path,
     );
   }
 
@@ -1605,7 +1592,7 @@ class AppState extends ChangeNotifier {
 
   void _schedulePredictivePrefetch() {
     _prefetchTimer?.cancel();
-    _prefetchTimer = Timer(const Duration(milliseconds: 1500), () async {
+    _prefetchTimer = Timer(const Duration(seconds: 3), () async {
       if (!_isPlaying || _currentTrack == null || _queue.isEmpty) return;
       final upcoming = _collectUpcomingTracks(count: 1);
       if (upcoming.isEmpty) return;

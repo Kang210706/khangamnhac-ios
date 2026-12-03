@@ -1,8 +1,8 @@
 import 'dart:async';
+import 'package:dio/dio.dart';
 import '../models/music_models.dart';
-import 'head_cache_service.dart';
-import 'local_hybrid_audio_proxy.dart';
 import 'offline_download_service.dart';
+import 'progressive_audio_cache_service.dart';
 import 'youtube_stream_service.dart';
 
 class HybridResolvedSource {
@@ -34,49 +34,88 @@ class HybridMusicResolver {
     bool forceRefresh = false,
     bool preferMuxed = false,
     bool allowExplodeFallback = true,
+    CancelToken? cancelToken,
   }) async {
     final sw = Stopwatch()..start();
 
     if (!forceRefresh) {
-      final localPath = OfflineDownloadService.getLocalPathIfExists(track.id);
-      if (localPath != null) {
+      final offlinePath = OfflineDownloadService.getLocalPathIfExists(track.id);
+      if (offlinePath != null) {
         sw.stop();
         return HybridResolvedSource(
-          localFilePath: localPath,
+          localFilePath: offlinePath,
           source: 'OFFLINE',
           resolvedMs: sw.elapsedMilliseconds,
         );
       }
+
+      final cachedVid = YoutubeStreamService.instance.getCachedVideoIdSync(track);
+      if (cachedVid != null) {
+        final cachedFile =
+            ProgressiveAudioCacheService.instance.getCachedFileSync(cachedVid);
+        if (cachedFile != null) {
+          sw.stop();
+          return HybridResolvedSource(
+            localFilePath: cachedFile.path,
+            source: 'FILE_CACHE',
+            resolvedMs: sw.elapsedMilliseconds,
+          );
+        }
+      }
     }
 
     final vid = await YoutubeStreamService.instance.resolveVideoId(track);
+    if (cancelToken?.isCancelled ?? false) return null;
     final streamKey = vid ?? track.id;
-    final hasHead = !forceRefresh && HeadCacheService.hasHeadSync(streamKey);
+
+    if (!forceRefresh) {
+      final cachedFile =
+          ProgressiveAudioCacheService.instance.getCachedFileSync(streamKey);
+      if (cachedFile != null) {
+        sw.stop();
+        return HybridResolvedSource(
+          localFilePath: cachedFile.path,
+          source: 'FILE_CACHE',
+          resolvedMs: sw.elapsedMilliseconds,
+        );
+      }
+    }
 
     final entry = await YoutubeStreamService.instance.resolveStreamEntry(
       track,
       forceRefresh: forceRefresh,
       preferMuxed: preferMuxed,
     );
-    if (entry == null || entry.url.isEmpty) return null;
+    if (entry == null || entry.url.isEmpty || (cancelToken?.isCancelled ?? false)) {
+      return null;
+    }
 
-    final mimeType = entry.container == 'webm' ? 'audio/webm' : 'audio/mp4';
-    final proxyUri = await LocalHybridAudioProxy.instance.buildStreamUri(
-      streamKey: streamKey,
-      track: track,
-      upstreamUrl: entry.url,
-      contentLength: entry.contentLength,
-      mimeType: mimeType,
-      headers: YoutubeStreamService.iosPlaybackHeaders,
+    final downloadedFile =
+        await ProgressiveAudioCacheService.instance.getOrDownloadTrack(
+      streamKey,
+      entry.url,
+      entry.contentLength,
+      cancelToken: cancelToken,
     );
+    if (cancelToken?.isCancelled ?? false) return null;
 
     sw.stop();
+    if (downloadedFile != null && downloadedFile.existsSync()) {
+      return HybridResolvedSource(
+        localFilePath: downloadedFile.path,
+        source: 'PROGRESSIVE_FILE',
+        resolvedMs: sw.elapsedMilliseconds,
+      );
+    }
+
     return HybridResolvedSource(
       url: entry.url,
-      proxyUri: proxyUri,
-      source: hasHead ? 'HEAD_CACHE' : 'NETWORK',
+      source: 'NETWORK_FALLBACK',
       resolvedMs: sw.elapsedMilliseconds,
-      headers: YoutubeStreamService.iosPlaybackHeaders,
+      headers: const {
+        'User-Agent': ProgressiveAudioCacheService.androidYoutubeUserAgent,
+        'Accept': '*/*',
+      },
     );
   }
 }

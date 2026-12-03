@@ -8,7 +8,6 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:palette_generator/palette_generator.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
-import '../services/head_cache_service.dart';
 import '../services/hive_cache_service.dart';
 import '../services/music_api_service.dart';
 import '../theme/app_theme.dart';
@@ -62,12 +61,6 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
       _loadedAlbum = cached ?? widget.album;
       if (_loadedAlbum!.tracks.isEmpty) {
         _fetchOnlineDetail(widget.album!);
-      } else {
-        unawaited(
-          HeadCacheService.prewarmHeadBatch(
-            _loadedAlbum!.tracks.take(3).toList(),
-          ),
-        );
       }
       _extractPalette(_loadedAlbum!.artworkUrl, null);
     } else if (widget.offlineAlbum != null) {
@@ -87,11 +80,6 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
           _loadedAlbum = full;
           _isLoading = false;
         });
-        if (full.tracks.isNotEmpty) {
-          unawaited(
-            HeadCacheService.prewarmHeadBatch(full.tracks.take(3).toList()),
-          );
-        }
       }
     } catch (_) {
       if (mounted) setState(() => _isLoading = false);
