@@ -20,6 +20,10 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   bool _standbyReady = false;
   AudioPlayer? _fadingOutPlayer;
 
+  ConcatenatingAudioSource? _iosPlaylist;
+  final List<Track> _iosQueueTracks = [];
+  bool get useNativeQueue => Platform.isIOS;
+
   final StreamController<bool> _playingCtrl =
       StreamController<bool>.broadcast();
   final StreamController<Duration> _positionCtrl =
@@ -33,6 +37,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   void Function()? onSkipPreviousCallback;
   void Function()? onTrackCompletedCallback;
   void Function(Track track)? onReadyForPreloadCallback;
+  void Function(Track track)? onNativeQueueIndexChangedCallback;
   void Function(Track track, String reason)? onPlaybackFailureCallback;
 
   final List<StreamSubscription<dynamic>> _sessionSubs = [];
@@ -73,7 +78,63 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   bool get isBuffering => _isBuffering;
   bool get isCrossfading => _crossfadeTimer != null;
 
+  bool isInNativeQueue(String trackId) {
+    return useNativeQueue &&
+        _iosPlaylist != null &&
+        _iosQueueTracks.any((t) => t.id == trackId);
+  }
+
+  Future<bool> seekToNativeQueueTrack(Track track) async {
+    if (!useNativeQueue || _iosPlaylist == null) return false;
+    final idx = _iosQueueTracks.indexWhere((t) => t.id == track.id);
+    if (idx < 0) return false;
+    _activeTrack = track;
+    _position = Duration.zero;
+    mediaItem.add(_buildMediaItem(track));
+    _broadcastState();
+    await _playerA.seek(Duration.zero, index: idx);
+    if (!_playerA.playing) {
+      unawaited(_playerA.play());
+    }
+    return true;
+  }
+
+  Future<bool> appendToNativeQueue({
+    required Track track,
+    required String localFilePath,
+  }) async {
+    if (!useNativeQueue || _iosPlaylist == null || _disposed) return false;
+    if (!File(localFilePath).existsSync()) return false;
+    if (_iosQueueTracks.any((t) => t.id == track.id)) return true;
+    try {
+      final source = AudioSource.file(
+        localFilePath,
+        tag: _buildMediaItem(track),
+      );
+      _iosQueueTracks.add(track);
+      await _iosPlaylist!.add(source);
+      return true;
+    } catch (_) {
+      _iosQueueTracks.removeWhere((t) => t.id == track.id);
+      return false;
+    }
+  }
+
+  MediaItem _buildMediaItem(Track track) {
+    return MediaItem(
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      duration: track.duration > 0 ? Duration(seconds: track.duration) : null,
+      artUri: Uri.tryParse(track.artworkUrl),
+    );
+  }
+
   bool isStandbyReadyFor(String trackId) {
+    if (useNativeQueue) {
+      return isInNativeQueue(trackId);
+    }
     return _standbyTrackId == trackId &&
         _standbyReady &&
         (_standbyPlayer.processingState == ProcessingState.ready ||
@@ -267,6 +328,25 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
         }
       }),
     );
+
+    if (isDeckA) {
+      deckSubs.add(
+        deck.currentIndexStream.listen((idx) {
+          if (_disposed || !useNativeQueue || idx == null) return;
+          if (idx < 0 || idx >= _iosQueueTracks.length) return;
+          final next = _iosQueueTracks[idx];
+          if (_activeTrack?.id == next.id) return;
+          _activeTrack = next;
+          _position = Duration.zero;
+          _duration = next.duration > 0
+              ? Duration(seconds: next.duration)
+              : Duration.zero;
+          mediaItem.add(_buildMediaItem(next));
+          _broadcastState();
+          onNativeQueueIndexChangedCallback?.call(next);
+        }),
+      );
+    }
   }
 
   void _startStallWatchdog(Track track) {
@@ -307,16 +387,18 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     Uri? proxyUri,
     String? localFilePath,
     Map<String, String>? headers,
+    MediaItem? tag,
   }) {
     if (localFilePath != null && File(localFilePath).existsSync()) {
-      return AudioSource.file(localFilePath);
+      return AudioSource.file(localFilePath, tag: tag);
     }
     if (proxyUri != null) {
-      return AudioSource.uri(proxyUri);
+      return AudioSource.uri(proxyUri, tag: tag);
     }
     return AudioSource.uri(
       Uri.parse(audioUrl!),
       headers: headers ?? YoutubeStreamService.iosPlaybackHeaders,
+      tag: tag,
     );
   }
 
@@ -374,6 +456,9 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     final int gen = ++_openGeneration;
     _cancelStallWatchdog();
     await _cancelActiveCrossfade(restoreActiveVolume: restoreVolume);
+    if (useNativeQueue) {
+      return;
+    }
     if (preserveForCrossfade && _activeDeckHasActiveAudio()) {
       return;
     }
@@ -574,18 +659,64 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
       unawaited(session.setActive(true));
     }
 
-    mediaItem.add(
-      MediaItem(
-        id: track.id,
-        title: track.title,
-        artist: track.artist,
-        album: track.album,
-        duration:
-            track.duration > 0 ? Duration(seconds: track.duration) : null,
-        artUri: Uri.tryParse(track.artworkUrl),
-      ),
-    );
+    mediaItem.add(_buildMediaItem(track));
     _broadcastState();
+
+    if (useNativeQueue) {
+      final existingIdx = _iosQueueTracks.indexWhere((t) => t.id == track.id);
+      if (existingIdx >= 0 && _iosPlaylist != null) {
+        await _playerA.setVolume(targetVolume);
+        if (openGen != _openGeneration || _disposed) return;
+        await _playerA.seek(Duration.zero, index: existingIdx);
+        if (!_playerA.playing) {
+          unawaited(_playerA.play());
+        }
+        return;
+      }
+
+      if (!isLocal && proxyUri == null && (audioUrl == null || audioUrl.isEmpty)) {
+        return;
+      }
+
+      try {
+        final source = _buildAudioSource(
+          audioUrl: audioUrl,
+          proxyUri: proxyUri,
+          localFilePath: localFilePath,
+          headers: headers,
+          tag: _buildMediaItem(track),
+        );
+        _iosQueueTracks
+          ..clear()
+          ..add(track);
+        _iosPlaylist = ConcatenatingAudioSource(
+          useLazyPreparation: true,
+          children: [source],
+        );
+        await _playerA.setVolume(targetVolume);
+        if (openGen != _openGeneration || _disposed) return;
+        await _playerA.setAudioSource(
+          _iosPlaylist!,
+          initialIndex: 0,
+          preload: true,
+        );
+        if (openGen != _openGeneration || _disposed) return;
+        unawaited(_playerA.play());
+        if (!isLocal && openGen == _openGeneration) {
+          _startStallWatchdog(track);
+        }
+      } on PlayerException catch (e) {
+        await recoverPlayerInstance(recoverActive: true);
+        if (openGen == _openGeneration && !_disposed) {
+          onPlaybackFailureCallback?.call(track, e.message ?? e.toString());
+        }
+      } catch (e) {
+        if (openGen == _openGeneration && !_disposed) {
+          onPlaybackFailureCallback?.call(track, e.toString());
+        }
+      }
+      return;
+    }
 
     if (standbyHit) {
       final outgoing = _activePlayer;
