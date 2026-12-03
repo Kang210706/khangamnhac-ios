@@ -8,3 +8,4 @@ analyzer:
     - ios/**
     - windows/**
     - web/**
+    - android/**
