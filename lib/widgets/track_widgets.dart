@@ -35,10 +35,10 @@ class ArtworkImage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final computedCache = memCacheSize ??
+    final int? computedCache = memCacheSize ??
         (size <= 64
-            ? 120
-            : (size <= 180 ? 280 : 500));
+            ? 160
+            : (size <= 200 ? 420 : null));
     final upgradeSize = size >= 180 ? 1080 : 600;
     final resolved = HighResArtworkHelper.upgrade(url, size: upgradeSize);
     final fallbackUrl = HighResArtworkHelper.fallbackYoutubeThumb(resolved);

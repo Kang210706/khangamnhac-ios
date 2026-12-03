@@ -1243,11 +1243,24 @@ class _AnimatedArtworkMeshBackgroundState
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final enabled = TickerMode.of(context);
+    if (!enabled && _controller.isAnimating) {
+      _controller.stop();
+    } else if (enabled && !_controller.isAnimating) {
+      _controller.repeat();
+    }
+  }
+
+  @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
       _controller.stop();
-    } else if (state == AppLifecycleState.resumed && !_controller.isAnimating) {
+    } else if (state == AppLifecycleState.resumed &&
+        TickerMode.of(context) &&
+        !_controller.isAnimating) {
       _controller.repeat();
     }
   }

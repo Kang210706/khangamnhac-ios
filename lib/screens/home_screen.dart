@@ -84,14 +84,39 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
       }
     }
 
-    final featuredTrack = _selectedFilter == 'Podcast / Chill' &&
-            globalTracks.isNotEmpty
-        ? globalTracks.first
-        : (recommendedTracks.isNotEmpty
-            ? recommendedTracks.first
-            : (history.isNotEmpty
-                ? history.first
-                : (trendingTracks.isNotEmpty ? trendingTracks.first : null)));
+    final isPodcastOnly = _selectedFilter == 'Podcast / Chill';
+    final isMusicOnly = _selectedFilter == 'Âm nhạc';
+
+    final featuredTrack = recommendedTracks.isNotEmpty
+        ? recommendedTracks.first
+        : (history.isNotEmpty
+            ? history.first
+            : (trendingTracks.isNotEmpty ? trendingTracks.first : null));
+
+    final healingKeywords = const [
+      'tri kỷ',
+      'chữa lành',
+      'tâm lý',
+      'tâm sự',
+      'tun',
+      'sunhuyn',
+      'mây',
+      'present writer',
+      'giang ơi',
+      'cảm xúc',
+      'ngủ',
+    ];
+    final healingPodcasts = podcastTracks.where((t) {
+      final haystack = '${t.title} ${t.artist}'.toLowerCase();
+      return healingKeywords.any((k) => haystack.contains(k));
+    }).toList();
+    final podcastFeatured = podcastTracks.take(8).toList();
+    final podcastLatest = podcastTracks.length > 4
+        ? podcastTracks.skip(2).take(10).toList()
+        : podcastTracks;
+    final podcastHealing = healingPodcasts.length >= 3
+        ? healingPodcasts.take(10).toList()
+        : podcastTracks.reversed.take(8).toList();
 
     final showInitialSkeleton =
         homeShelves.isEmpty && recommendedTracks.isEmpty;
@@ -183,7 +208,131 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         child: _HomeShimmerSkeleton(isWide: isWide),
                       ),
                     )
-                  else ...[
+                  else if (isPodcastOnly) ...[
+                    if (podcastTracks.isEmpty)
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(hPad, 16, hPad, 24),
+                        sliver: SliverToBoxAdapter(
+                          child: Container(
+                            padding: const EdgeInsets.all(24),
+                            decoration: BoxDecoration(
+                              color: p.card,
+                              borderRadius: BorderRadius.circular(18),
+                              border: Border.all(color: p.border),
+                            ),
+                            child: Column(
+                              children: [
+                                Icon(
+                                  CupertinoIcons.mic_fill,
+                                  size: 32,
+                                  color: p.accent,
+                                ),
+                                const SizedBox(height: 10),
+                                Text(
+                                  'Đang tải danh sách Podcast...',
+                                  style: TextStyle(
+                                    fontSize: 15,
+                                    fontWeight: FontWeight.w700,
+                                    color: p.textPrimary,
+                                  ),
+                                ),
+                                const SizedBox(height: 12),
+                                InteractiveFilterChip(
+                                  label: 'Tải lại Podcast',
+                                  selected: true,
+                                  onTap: () => ref
+                                      .read(appStateProvider)
+                                      .refreshHomeFeed(silent: false),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      )
+                    else ...[
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
+                        sliver: SliverToBoxAdapter(
+                          child: _ShelfSection(
+                            title: 'Podcast Nổi Bật',
+                            tracks: podcastFeatured,
+                            isWide: isWide,
+                          ),
+                        ),
+                      ),
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 10),
+                        sliver: SliverToBoxAdapter(
+                          child: Row(
+                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                            children: [
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    'PODCAST VIỆT NAM',
+                                    style: TextStyle(
+                                      fontSize: 10.5,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: 1.4,
+                                      color: p.accent,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    'Tập Mới Nhất',
+                                    style: AppleTypography.sectionTitle(
+                                      p.textPrimary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                              InteractiveFilterChip(
+                                label: 'Phát tất cả',
+                                selected: false,
+                                onTap: () {
+                                  HapticFeedback.lightImpact();
+                                  ref.read(appStateProvider).playTrack(
+                                        podcastLatest.first,
+                                        contextQueue: podcastLatest,
+                                      );
+                                },
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
+                        sliver: SliverList.separated(
+                          itemCount: podcastLatest.length,
+                          separatorBuilder: (_, __) => Divider(
+                            height: 0.5,
+                            thickness: 0.5,
+                            indent: 74,
+                            endIndent: 12,
+                            color: dividerColor,
+                          ),
+                          itemBuilder: (_, idx) => TrackTile(
+                            track: podcastLatest[idx],
+                            contextQueue: podcastLatest,
+                            appleMusicStyle: true,
+                          ),
+                        ),
+                      ),
+                      if (podcastHealing.isNotEmpty)
+                        SliverPadding(
+                          padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
+                          sliver: SliverToBoxAdapter(
+                            child: _ShelfSection(
+                              title: 'Tâm Lý & Chữa Lành',
+                              tracks: podcastHealing,
+                              isWide: isWide,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ] else ...[
                     if (quickSix.isNotEmpty)
                       SliverPadding(
                         padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
@@ -376,7 +525,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           ),
                         ),
                       ),
-                    if (podcastTracks.isNotEmpty)
+                    if (!isMusicOnly && podcastTracks.isNotEmpty)
                       SliverPadding(
                         padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
                         sliver: SliverToBoxAdapter(
@@ -392,9 +541,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
                         sliver: SliverToBoxAdapter(
                           child: _ShelfSection(
-                            title: _selectedFilter == 'Podcast / Chill'
-                                ? 'Tuyển chọn Chill & Quốc tế'
-                                : 'Nhạc Quốc Tế Thịnh Hành',
+                            title: 'Nhạc Quốc Tế Thịnh Hành',
                             tracks: globalTracks.take(10).toList(),
                             isWide: isWide,
                           ),

@@ -584,7 +584,7 @@ class MusicApiService {
       for (final t in list) {
         if (seenIds.add(t.id)) {
           merged.add(t);
-          if (merged.length >= 16) return merged;
+          if (merged.length >= 24) return merged;
         }
       }
     }

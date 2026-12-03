@@ -13,8 +13,13 @@ import 'track_widgets.dart';
 
 class MiniPlayer extends ConsumerStatefulWidget {
   final bool compact;
+  final bool embedded;
 
-  const MiniPlayer({super.key, this.compact = false});
+  const MiniPlayer({
+    super.key,
+    this.compact = false,
+    this.embedded = false,
+  });
 
   @override
   ConsumerState<MiniPlayer> createState() => _MiniPlayerState();
@@ -111,7 +116,7 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
               child: BackdropFilter(
                 filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
                 child: Container(
-                  height: isCompact ? 54 : null,
+                  height: widget.embedded ? double.infinity : (isCompact ? 52 : 58),
                   decoration: BoxDecoration(
                     borderRadius: radius,
                     gradient: LinearGradient(
@@ -145,18 +150,18 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
                     ],
                   ),
                   child: Column(
-                    mainAxisSize: MainAxisSize.min,
                     mainAxisAlignment: MainAxisAlignment.center,
                     children: [
-                      Padding(
-                        padding: EdgeInsets.fromLTRB(
-                          isCompact ? 8 : 10,
-                          isCompact ? 5 : 8,
-                          isCompact ? 6 : 8,
-                          isCompact ? 5 : 7,
-                        ),
-                        child: Row(
-                          children: [
+                      Expanded(
+                        child: Padding(
+                          padding: EdgeInsets.fromLTRB(
+                            isCompact ? 7 : 10,
+                            0,
+                            isCompact ? 6 : 8,
+                            0,
+                          ),
+                          child: Row(
+                            children: [
                             RepaintBoundary(
                               child: AnimatedSwitcher(
                                 duration: const Duration(milliseconds: 250),
@@ -194,7 +199,7 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
                                   url: track.artworkUrl,
                                   size: isCompact ? 38 : 42,
                                   borderRadius: isCompact ? 19 : 12,
-                                  memCacheSize: 120,
+                                  memCacheSize: 160,
                                 ),
                               ),
                             ),
@@ -311,12 +316,13 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
                                   color: p.textPrimary,
                                 ),
                               ),
-                          ],
+                            ],
+                          ),
                         ),
                       ),
                       if (!isCompact)
                         const Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 14),
+                          padding: EdgeInsets.symmetric(horizontal: 16),
                           child: RepaintBoundary(
                             child: _MiniPlayerProgressBar(),
                           ),
@@ -331,7 +337,7 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
       ),
     );
 
-    if (isCompact) {
+    if (isCompact || widget.embedded) {
       return pill;
     }
 

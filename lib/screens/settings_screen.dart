@@ -383,10 +383,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   void _showAuthSheet(BuildContext context) {
+    HapticFeedback.lightImpact();
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.56),
       builder: (_) => const _AuthModalSheet(),
     );
   }
@@ -845,6 +848,8 @@ class _AuthModalSheet extends ConsumerStatefulWidget {
 class _AuthModalSheetState extends ConsumerState<_AuthModalSheet> {
   bool _isSignUp = false;
   bool _submitting = false;
+  bool _obscurePass = true;
+  bool _btnPressed = false;
   String? _errorMsg;
   String? _infoMsg;
 
@@ -861,6 +866,7 @@ class _AuthModalSheetState extends ConsumerState<_AuthModalSheet> {
   }
 
   Future<void> _submit() async {
+    HapticFeedback.mediumImpact();
     setState(() {
       _errorMsg = null;
       _infoMsg = null;
@@ -898,214 +904,281 @@ class _AuthModalSheetState extends ConsumerState<_AuthModalSheet> {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final isLight = p.isLight;
     final bottomInset = MediaQuery.of(context).viewInsets.bottom;
+    final sheetBg = isLight ? const Color(0xFFF9F9FB) : const Color(0xFF121215);
 
-    return ResponsiveCenter(
-      maxWidth: 520,
-      child: Container(
-        padding: EdgeInsets.fromLTRB(22, 18, 22, 26 + bottomInset),
-        decoration: BoxDecoration(
-          color: p.isLight
-              ? const Color(0xFAFFFFFF)
-              : const Color(0xF71C1C1E),
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
-          border: Border.all(
-            color: p.isLight
-                ? Colors.black.withValues(alpha: 0.08)
-                : Colors.white12,
-            width: 0.5,
-          ),
-        ),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Center(
-                child: Container(
-                  width: 38,
-                  height: 4,
-                  decoration: BoxDecoration(
-                    color: p.textSecondary.withValues(alpha: 0.35),
-                    borderRadius: BorderRadius.circular(2),
-                  ),
-                ),
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottomInset),
+      child: ResponsiveCenter(
+        maxWidth: 500,
+        child: Container(
+          decoration: BoxDecoration(
+            color: sheetBg,
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(28)),
+            border: Border(
+              top: BorderSide(
+                color: isLight
+                    ? Colors.black.withValues(alpha: 0.06)
+                    : Colors.white.withValues(alpha: 0.14),
+                width: 0.8,
               ),
-              const SizedBox(height: 16),
-              Row(
-                children: [
-                  const KhangLogo(size: 40, borderRadius: 11),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Khang Music Cloud',
-                          style: TextStyle(
-                            fontSize: 19,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -0.3,
-                            color: p.textPrimary,
-                          ),
-                        ),
-                        const SizedBox(height: 2),
-                        Text(
-                          'Đồng bộ Bài hát đã thích, Playlist và Cài đặt với bản Desktop.',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: p.textSecondary,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 16),
-              Container(
-                padding: const EdgeInsets.all(4),
-                decoration: BoxDecoration(
-                  color: p.card,
-                  borderRadius: BorderRadius.circular(12),
-                  border: Border.all(color: p.border),
-                ),
-                child: Row(
-                  children: [
-                    _tabBtn(context, false, 'Đăng nhập'),
-                    _tabBtn(context, true, 'Tạo tài khoản mới'),
-                  ],
-                ),
-              ),
-              const SizedBox(height: 16),
-              if (_isSignUp) ...[
-                _inputField(
-                  context,
-                  controller: _nameCtrl,
-                  hint: 'Tên hiển thị (Ví dụ: Khang Nguyễn)',
-                  icon: CupertinoIcons.person,
-                ),
-                const SizedBox(height: 10),
-              ],
-              _inputField(
-                context,
-                controller: _emailCtrl,
-                hint: 'Email',
-                icon: CupertinoIcons.mail,
-                keyboardType: TextInputType.emailAddress,
-              ),
-              const SizedBox(height: 10),
-              _inputField(
-                context,
-                controller: _passCtrl,
-                hint: 'Mật khẩu (tối thiểu 6 ký tự)',
-                icon: CupertinoIcons.lock,
-                obscure: true,
-              ),
-              if (_errorMsg != null) ...[
-                const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: Colors.redAccent.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(
-                      color: Colors.redAccent.withValues(alpha: 0.3),
-                    ),
-                  ),
-                  child: Text(
-                    _errorMsg!,
-                    style: const TextStyle(
-                      fontSize: 12,
-                      color: Colors.redAccent,
-                    ),
-                  ),
-                ),
-              ],
-              if (_infoMsg != null) ...[
-                const SizedBox(height: 12),
-                Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: p.accent.withValues(alpha: 0.12),
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: p.accent.withValues(alpha: 0.3)),
-                  ),
-                  child: Text(
-                    _infoMsg!,
-                    style: TextStyle(fontSize: 12, color: p.accent),
-                  ),
-                ),
-              ],
-              const SizedBox(height: 16),
-              SizedBox(
-                height: 46,
-                child: ElevatedButton(
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: p.accent,
-                    foregroundColor: p.accentContrast,
-                    elevation: 0,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
-                    ),
-                  ),
-                  onPressed: _submitting ? null : _submit,
-                  child: _submitting
-                      ? SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2,
-                            color: p.accentContrast,
-                          ),
-                        )
-                      : Text(
-                          _isSignUp ? 'Tạo tài khoản' : 'Đăng nhập',
-                          style: const TextStyle(
-                            fontSize: 14,
-                            fontWeight: FontWeight.w800,
-                          ),
-                        ),
-                ),
+            ),
+            boxShadow: [
+              BoxShadow(
+                color: Colors.black.withValues(alpha: isLight ? 0.12 : 0.55),
+                blurRadius: 32,
+                offset: const Offset(0, -8),
               ),
             ],
           ),
-        ),
-      ),
-    );
-  }
-
-  Widget _tabBtn(BuildContext context, bool signUpTab, String label) {
-    final p = context.palette;
-    final active = _isSignUp == signUpTab;
-    return Expanded(
-      child: GestureDetector(
-        onTap: () => setState(() {
-          _isSignUp = signUpTab;
-          _errorMsg = null;
-          _infoMsg = null;
-        }),
-        child: AnimatedContainer(
-          duration: kMicroDuration,
-          curve: kMicroCurve,
-          padding: const EdgeInsets.symmetric(vertical: 9),
-          decoration: BoxDecoration(
-            color:
-                active ? p.accent.withValues(alpha: 0.18) : Colors.transparent,
-            borderRadius: BorderRadius.circular(9),
-            border: Border.all(
-              color: active
-                  ? p.accent.withValues(alpha: 0.35)
-                  : Colors.transparent,
-            ),
-          ),
-          child: Center(
-            child: Text(
-              label,
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w700,
-                color: active ? p.accent : p.textSecondary,
+          child: SafeArea(
+            top: false,
+            child: SingleChildScrollView(
+              physics: const BouncingScrollPhysics(),
+              padding: const EdgeInsets.fromLTRB(22, 12, 22, 24),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Center(
+                    child: Container(
+                      width: 38,
+                      height: 4.5,
+                      decoration: BoxDecoration(
+                        color: isLight
+                            ? Colors.black.withValues(alpha: 0.18)
+                            : Colors.white.withValues(alpha: 0.24),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(height: 20),
+                  Row(
+                    children: [
+                      Container(
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(14),
+                          boxShadow: [
+                            BoxShadow(
+                              color: p.accent.withValues(alpha: 0.28),
+                              blurRadius: 18,
+                              spreadRadius: -2,
+                            ),
+                          ],
+                        ),
+                        child: const KhangLogo(size: 46, borderRadius: 13),
+                      ),
+                      const SizedBox(width: 14),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              'Khang Music Cloud',
+                              style: TextStyle(
+                                fontFamily: AppleTypography.displayFont,
+                                fontSize: 21,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -0.4,
+                                color: p.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 2),
+                            Text(
+                              'Đồng bộ Thư viện & Playlist giữa các thiết bị',
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13,
+                                color: p.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+                  SizedBox(
+                    width: double.infinity,
+                    child: CupertinoSlidingSegmentedControl<bool>(
+                      groupValue: _isSignUp,
+                      backgroundColor: isLight
+                          ? Colors.black.withValues(alpha: 0.06)
+                          : const Color(0xFF1C1C1E),
+                      thumbColor:
+                          isLight ? Colors.white : const Color(0xFF2C2C2E),
+                      padding: const EdgeInsets.all(3),
+                      onValueChanged: (val) {
+                        if (val == null) return;
+                        HapticFeedback.selectionClick();
+                        setState(() {
+                          _isSignUp = val;
+                          _errorMsg = null;
+                          _infoMsg = null;
+                        });
+                      },
+                      children: const {
+                        false: Padding(
+                          padding: EdgeInsets.symmetric(vertical: 8),
+                          child: Text(
+                            'Đăng nhập',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        true: Padding(
+                          padding: EdgeInsets.symmetric(vertical: 8),
+                          child: Text(
+                            'Tạo tài khoản',
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                      },
+                    ),
+                  ),
+                  const SizedBox(height: 18),
+                  if (_isSignUp) ...[
+                    _inputField(
+                      context,
+                      controller: _nameCtrl,
+                      hint: 'Tên hiển thị',
+                      icon: CupertinoIcons.person,
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+                  _inputField(
+                    context,
+                    controller: _emailCtrl,
+                    hint: 'Địa chỉ Email',
+                    icon: CupertinoIcons.mail,
+                    keyboardType: TextInputType.emailAddress,
+                  ),
+                  const SizedBox(height: 12),
+                  _inputField(
+                    context,
+                    controller: _passCtrl,
+                    hint: 'Mật khẩu (tối thiểu 6 ký tự)',
+                    icon: CupertinoIcons.lock,
+                    obscure: _obscurePass,
+                    suffix: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        setState(() => _obscurePass = !_obscurePass);
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 14),
+                        child: Icon(
+                          _obscurePass
+                              ? CupertinoIcons.eye
+                              : CupertinoIcons.eye_slash,
+                          size: 19,
+                          color: p.textSecondary,
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (_errorMsg != null) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: const Color(0xFFFF453A).withValues(alpha: 0.13),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: const Color(0xFFFF453A).withValues(alpha: 0.3),
+                        ),
+                      ),
+                      child: Row(
+                        children: [
+                          const Icon(
+                            CupertinoIcons.exclamationmark_circle_fill,
+                            size: 16,
+                            color: Color(0xFFFF453A),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              _errorMsg!,
+                              style: const TextStyle(
+                                fontSize: 12.5,
+                                color: Color(0xFFFF453A),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ],
+                  if (_infoMsg != null) ...[
+                    const SizedBox(height: 12),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 12,
+                        vertical: 10,
+                      ),
+                      decoration: BoxDecoration(
+                        color: p.accent.withValues(alpha: 0.13),
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(
+                          color: p.accent.withValues(alpha: 0.3),
+                        ),
+                      ),
+                      child: Text(
+                        _infoMsg!,
+                        style: TextStyle(fontSize: 12.5, color: p.accent),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 20),
+                  GestureDetector(
+                    onTapDown: (_) {
+                      if (!_submitting) setState(() => _btnPressed = true);
+                    },
+                    onTapUp: (_) => setState(() => _btnPressed = false),
+                    onTapCancel: () => setState(() => _btnPressed = false),
+                    onTap: _submitting ? null : _submit,
+                    child: AnimatedScale(
+                      scale: _btnPressed ? 0.97 : 1.0,
+                      duration: const Duration(milliseconds: 110),
+                      curve: Curves.easeOutCubic,
+                      child: Container(
+                        height: 52,
+                        decoration: BoxDecoration(
+                          color: _submitting
+                              ? p.accent.withValues(alpha: 0.7)
+                              : p.accent,
+                          borderRadius: BorderRadius.circular(14),
+                        ),
+                        child: Center(
+                          child: _submitting
+                              ? CupertinoActivityIndicator(
+                                  color: p.accentContrast,
+                                )
+                              : Text(
+                                  _isSignUp ? 'Đăng ký' : 'Đăng nhập',
+                                  style: TextStyle(
+                                    fontSize: 16,
+                                    fontWeight: FontWeight.w700,
+                                    letterSpacing: -0.2,
+                                    color: p.accentContrast,
+                                  ),
+                                ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
           ),
@@ -1121,31 +1194,50 @@ class _AuthModalSheetState extends ConsumerState<_AuthModalSheet> {
     required IconData icon,
     bool obscure = false,
     TextInputType? keyboardType,
+    Widget? suffix,
   }) {
     final p = context.palette;
+    final isLight = p.isLight;
+    final fillColor = isLight ? Colors.white : const Color(0xFF1C1C1E);
     return TextField(
       controller: controller,
       obscureText: obscure,
       keyboardType: keyboardType,
-      style: TextStyle(color: p.textPrimary, fontSize: 14),
+      style: TextStyle(color: p.textPrimary, fontSize: 15),
       decoration: InputDecoration(
         hintText: hint,
-        hintStyle: TextStyle(color: p.textSecondary, fontSize: 13.5),
-        prefixIcon: Icon(icon, size: 18, color: p.textSecondary),
+        hintStyle: TextStyle(
+          color: p.textSecondary.withValues(alpha: 0.8),
+          fontSize: 14.5,
+        ),
+        prefixIcon: Icon(icon, size: 19, color: p.textSecondary),
+        suffixIcon: suffix,
+        suffixIconConstraints: const BoxConstraints(minHeight: 48),
         filled: true,
-        fillColor: p.card,
-        contentPadding: const EdgeInsets.symmetric(vertical: 13),
+        fillColor: fillColor,
+        contentPadding: const EdgeInsets.symmetric(vertical: 15),
         border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: p.border),
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(
+            color: isLight
+                ? Colors.black.withValues(alpha: 0.08)
+                : Colors.white.withValues(alpha: 0.08),
+          ),
         ),
         enabledBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: p.border),
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(
+            color: isLight
+                ? Colors.black.withValues(alpha: 0.08)
+                : Colors.white.withValues(alpha: 0.08),
+          ),
         ),
         focusedBorder: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(12),
-          borderSide: BorderSide(color: p.accent),
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide(
+            color: p.accent.withValues(alpha: 0.85),
+            width: 1.2,
+          ),
         ),
       ),
     );

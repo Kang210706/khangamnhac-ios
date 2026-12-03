@@ -97,14 +97,24 @@ class MainShell extends ConsumerStatefulWidget {
 
 class _MainShellState extends ConsumerState<MainShell>
     with WidgetsBindingObserver {
-  int _currentIndex = 0;
+  final ValueNotifier<int> _tabIndexNotifier = ValueNotifier<int>(0);
   final ValueNotifier<int> _librarySegmentNotifier = ValueNotifier<int>(0);
   final ValueNotifier<bool> _navCollapsed = ValueNotifier<bool>(false);
+  late final List<Widget> _pages;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _pages = [
+      HomeScreen(
+        onOpenStats: _openStatsTab,
+        onOpenSettings: _openSettingsTab,
+      ),
+      const SearchScreen(),
+      LibraryScreen(segmentNotifier: _librarySegmentNotifier),
+      const SettingsScreen(),
+    ];
   }
 
   @override
@@ -118,20 +128,27 @@ class _MainShellState extends ConsumerState<MainShell>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _tabIndexNotifier.dispose();
     _librarySegmentNotifier.dispose();
     _navCollapsed.dispose();
     super.dispose();
   }
 
+  void _selectTab(int index) {
+    HapticFeedback.selectionClick();
+    _navCollapsed.value = false;
+    if (_tabIndexNotifier.value != index) {
+      _tabIndexNotifier.value = index;
+    }
+  }
+
   void _openStatsTab() {
     _librarySegmentNotifier.value = 1;
-    _navCollapsed.value = false;
-    setState(() => _currentIndex = 2);
+    _selectTab(2);
   }
 
   void _openSettingsTab() {
-    _navCollapsed.value = false;
-    setState(() => _currentIndex = 3);
+    _selectTab(3);
   }
 
   bool _handleScrollNotification(ScrollNotification notification) {
@@ -147,8 +164,151 @@ class _MainShellState extends ConsumerState<MainShell>
     return false;
   }
 
-  IconData _activeTabIcon() {
-    switch (_currentIndex) {
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final bottomPad = MediaQuery.of(context).padding.bottom > 0 ? 12.0 : 14.0;
+
+    return Scaffold(
+      backgroundColor: p.canvas,
+      body: NotificationListener<ScrollNotification>(
+        onNotification: _handleScrollNotification,
+        child: Stack(
+          children: [
+            ValueListenableBuilder<int>(
+              valueListenable: _tabIndexNotifier,
+              builder: (_, tabIndex, __) => IndexedStack(
+                index: tabIndex,
+                children: _pages,
+              ),
+            ),
+            const _StatusNoticeOverlay(),
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: bottomPad,
+              child: _MorphingLiquidDock(
+                collapsedNotifier: _navCollapsed,
+                tabIndexNotifier: _tabIndexNotifier,
+                onSelectTab: _selectTab,
+                onExpand: () {
+                  HapticFeedback.selectionClick();
+                  _navCollapsed.value = false;
+                },
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _StatusNoticeOverlay extends ConsumerWidget {
+  const _StatusNoticeOverlay();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final notice = ref.watch(
+      appStateProvider.select((s) => s.statusNotice),
+    );
+    if (notice == null) return const SizedBox.shrink();
+    final p = context.palette;
+    return Positioned(
+      top: MediaQuery.of(context).padding.top + 12,
+      left: 20,
+      right: 20,
+      child: IgnorePointer(
+        child: Center(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+            decoration: BoxDecoration(
+              color: p.isLight
+                  ? const Color(0xF5FFFFFF)
+                  : const Color(0xF218181C),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(color: p.borderGlow, width: 0.5),
+            ),
+            child: Text(
+              notice,
+              maxLines: 2,
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: p.textPrimary,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MorphingLiquidDock extends ConsumerStatefulWidget {
+  final ValueNotifier<bool> collapsedNotifier;
+  final ValueNotifier<int> tabIndexNotifier;
+  final ValueChanged<int> onSelectTab;
+  final VoidCallback onExpand;
+
+  const _MorphingLiquidDock({
+    required this.collapsedNotifier,
+    required this.tabIndexNotifier,
+    required this.onSelectTab,
+    required this.onExpand,
+  });
+
+  @override
+  ConsumerState<_MorphingLiquidDock> createState() =>
+      _MorphingLiquidDockState();
+}
+
+class _MorphingLiquidDockState extends ConsumerState<_MorphingLiquidDock>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _morphCtrl;
+  late final Animation<double> _curve;
+  bool _hasTrackCached = false;
+
+  static const double _expandedTabHeight = 56.0;
+  static const double _collapsedSize = 52.0;
+  static const double _miniExpandedHeight = 58.0;
+  static const double _verticalGap = 10.0;
+  static const double _horizontalGap = 8.0;
+
+  @override
+  void initState() {
+    super.initState();
+    _morphCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 340),
+    );
+    _curve = CurvedAnimation(
+      parent: _morphCtrl,
+      curve: Curves.easeOutExpo,
+      reverseCurve: Curves.easeOutExpo,
+    );
+    widget.collapsedNotifier.addListener(_syncMorphTarget);
+  }
+
+  void _syncMorphTarget() {
+    final shouldCollapse = widget.collapsedNotifier.value && _hasTrackCached;
+    if (shouldCollapse) {
+      _morphCtrl.forward();
+    } else {
+      _morphCtrl.reverse();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.collapsedNotifier.removeListener(_syncMorphTarget);
+    _morphCtrl.dispose();
+    super.dispose();
+  }
+
+  IconData _activeTabIcon(int index) {
+    switch (index) {
       case 0:
         return CupertinoIcons.house_fill;
       case 2:
@@ -163,273 +323,201 @@ class _MainShellState extends ConsumerState<MainShell>
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final notice = ref.watch(
-      appStateProvider.select((s) => s.statusNotice),
-    );
     final hasTrack = ref.watch(
       currentTrackProvider.select((t) => t != null),
     );
+    if (_hasTrackCached != hasTrack) {
+      _hasTrackCached = hasTrack;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _syncMorphTarget();
+      });
+    }
 
-    final pages = [
-      HomeScreen(
-        onOpenStats: _openStatsTab,
-        onOpenSettings: _openSettingsTab,
-      ),
-      const SearchScreen(),
-      LibraryScreen(segmentNotifier: _librarySegmentNotifier),
-      const SettingsScreen(),
-    ];
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 14),
+      child: ResponsiveCenter(
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final totalWidth = constraints.maxWidth;
+            final expandedTabWidth =
+                (totalWidth - _expandedTabHeight - 10.0).clamp(160.0, totalWidth);
+            const expandedTotalHeight =
+                _miniExpandedHeight + _verticalGap + _expandedTabHeight;
 
-    return Scaffold(
-      backgroundColor: p.canvas,
-      body: NotificationListener<ScrollNotification>(
-        onNotification: _handleScrollNotification,
-        child: Stack(
-          children: [
-            IndexedStack(
-              index: _currentIndex,
-              children: pages,
-            ),
-            if (notice != null)
-              Positioned(
-                top: MediaQuery.of(context).padding.top + 12,
-                left: 20,
-                right: 20,
-                child: IgnorePointer(
-                  child: Center(
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 18,
-                        vertical: 10,
-                      ),
-                      decoration: BoxDecoration(
-                        color: p.isLight
-                            ? const Color(0xF5FFFFFF)
-                            : const Color(0xF218181C),
-                        borderRadius: BorderRadius.circular(999),
-                        border: Border.all(color: p.borderGlow, width: 0.5),
-                      ),
-                      child: Text(
-                        notice,
-                        maxLines: 2,
-                        textAlign: TextAlign.center,
-                        style: TextStyle(
-                          fontSize: 12.5,
-                          fontWeight: FontWeight.w600,
-                          color: p.textPrimary,
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 0,
-              child: SafeArea(
-                top: false,
-                child: Padding(
-                  padding: const EdgeInsets.only(bottom: 10),
-                  child: ValueListenableBuilder<bool>(
-                    valueListenable: _navCollapsed,
-                    builder: (context, collapsed, _) {
-                      final showCompact = collapsed && hasTrack;
-                      return AnimatedSwitcher(
-                        duration: const Duration(milliseconds: 320),
-                        switchInCurve: Curves.easeOutCubic,
-                        switchOutCurve: Curves.easeInCubic,
-                        child: showCompact
-                            ? Padding(
-                                key: const ValueKey('dock_collapsed'),
-                                padding:
-                                    const EdgeInsets.symmetric(horizontal: 14),
-                                child: ResponsiveCenter(
-                                  child: Row(
-                                    children: [
-                                      _LiquidGlassCircleButton(
-                                        icon: _activeTabIcon(),
-                                        active: true,
-                                        onTap: () {
-                                          HapticFeedback.selectionClick();
-                                          _navCollapsed.value = false;
-                                        },
-                                      ),
-                                      const SizedBox(width: 10),
-                                      const Expanded(
-                                        child: RepaintBoundary(
-                                          child: MiniPlayer(compact: true),
+            return AnimatedBuilder(
+              animation: _curve,
+              builder: (context, _) {
+                final t = hasTrack ? _curve.value : 0.0;
+                final dockHeight = hasTrack
+                    ? lerpDouble(expandedTotalHeight, _collapsedSize, t)!
+                    : _expandedTabHeight;
+                final tabHeight =
+                    lerpDouble(_expandedTabHeight, _collapsedSize, t)!;
+                final tabWidth =
+                    lerpDouble(expandedTabWidth, _collapsedSize, t)!;
+                final searchSize =
+                    lerpDouble(_expandedTabHeight, _collapsedSize, t)!;
+
+                final miniBottom =
+                    lerpDouble(_expandedTabHeight + _verticalGap, 0.0, t)!;
+                final miniHeight =
+                    lerpDouble(_miniExpandedHeight, _collapsedSize, t)!;
+                final sideInset =
+                    lerpDouble(0.0, _collapsedSize + _horizontalGap, t)!;
+
+                final tabsOpacity = (1.0 - t * 2.2).clamp(0.0, 1.0);
+                final collapsedIconOpacity = ((t - 0.42) * 2.1).clamp(0.0, 1.0);
+                final isCompact = t > 0.5;
+
+                return ValueListenableBuilder<int>(
+                  valueListenable: widget.tabIndexNotifier,
+                  builder: (context, currentIndex, _) {
+                    return SizedBox(
+                      height: dockHeight,
+                      child: Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          if (hasTrack)
+                            Positioned(
+                              left: sideInset,
+                              right: sideInset,
+                              bottom: miniBottom,
+                              height: miniHeight,
+                              child: RepaintBoundary(
+                                child: MiniPlayer(
+                                  compact: isCompact,
+                                  embedded: true,
+                                ),
+                              ),
+                            ),
+                          Positioned(
+                            left: 0,
+                            bottom: 0,
+                            width: tabWidth,
+                            height: tabHeight,
+                            child: RepaintBoundary(
+                              child: GestureDetector(
+                                behavior: HitTestBehavior.opaque,
+                                onTap: isCompact ? widget.onExpand : null,
+                                child: ClipRRect(
+                                  borderRadius: BorderRadius.circular(32),
+                                  child: BackdropFilter(
+                                    filter: ImageFilter.blur(
+                                      sigmaX: 16,
+                                      sigmaY: 16,
+                                    ),
+                                    child: Container(
+                                      decoration: BoxDecoration(
+                                        gradient: LinearGradient(
+                                          begin: Alignment.topLeft,
+                                          end: Alignment.bottomRight,
+                                          colors: p.isLight
+                                              ? [
+                                                  Colors.white
+                                                      .withValues(alpha: 0.88),
+                                                  Colors.white
+                                                      .withValues(alpha: 0.72),
+                                                ]
+                                              : [
+                                                  Colors.white
+                                                      .withValues(alpha: 0.13),
+                                                  Colors.white
+                                                      .withValues(alpha: 0.05),
+                                                ],
+                                        ),
+                                        borderRadius: BorderRadius.circular(32),
+                                        border: Border.all(
+                                          color: isCompact
+                                              ? p.accent.withValues(alpha: 0.55)
+                                              : (p.isLight
+                                                  ? Colors.black
+                                                      .withValues(alpha: 0.10)
+                                                  : Colors.white
+                                                      .withValues(alpha: 0.18)),
+                                          width: 0.8,
                                         ),
                                       ),
-                                      const SizedBox(width: 10),
-                                      _LiquidGlassCircleButton(
-                                        icon: CupertinoIcons.search,
-                                        active: _currentIndex == 1,
-                                        onTap: () {
-                                          HapticFeedback.selectionClick();
-                                          _navCollapsed.value = false;
-                                          setState(() => _currentIndex = 1);
-                                        },
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              )
-                            : Column(
-                                key: const ValueKey('dock_expanded'),
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  const RepaintBoundary(child: MiniPlayer()),
-                                  Padding(
-                                    padding: const EdgeInsets.symmetric(
-                                      horizontal: 14,
-                                    ),
-                                    child: ResponsiveCenter(
-                                      child: Row(
+                                      child: Stack(
+                                        alignment: Alignment.center,
                                         children: [
-                                          Expanded(
-                                            child: ClipRRect(
-                                              borderRadius:
-                                                  BorderRadius.circular(32),
-                                              child: BackdropFilter(
-                                                filter: ImageFilter.blur(
-                                                  sigmaX: 16,
-                                                  sigmaY: 16,
-                                                ),
-                                                child: Container(
-                                                  height: 58,
-                                                  decoration: BoxDecoration(
-                                                    gradient: LinearGradient(
-                                                      begin: Alignment.topLeft,
-                                                      end:
-                                                          Alignment.bottomRight,
-                                                      colors: p.isLight
-                                                          ? [
-                                                              Colors.white
-                                                                  .withValues(
-                                                                alpha: 0.88,
-                                                              ),
-                                                              Colors.white
-                                                                  .withValues(
-                                                                alpha: 0.72,
-                                                              ),
-                                                            ]
-                                                          : [
-                                                              Colors.white
-                                                                  .withValues(
-                                                                alpha: 0.12,
-                                                              ),
-                                                              Colors.white
-                                                                  .withValues(
-                                                                alpha: 0.05,
-                                                              ),
-                                                            ],
+                                          if (tabsOpacity > 0.01)
+                                            IgnorePointer(
+                                              ignoring: isCompact,
+                                              child: Opacity(
+                                                opacity: tabsOpacity,
+                                                child: Row(
+                                                  children: [
+                                                    _NavTabItem(
+                                                      active: currentIndex == 0,
+                                                      icon:
+                                                          CupertinoIcons.house,
+                                                      activeIcon: CupertinoIcons
+                                                          .house_fill,
+                                                      label: 'Trang chủ',
+                                                      onTap: () =>
+                                                          widget.onSelectTab(0),
                                                     ),
-                                                    borderRadius:
-                                                        BorderRadius.circular(
-                                                      32,
+                                                    _NavTabItem(
+                                                      active: currentIndex == 2,
+                                                      icon: CupertinoIcons
+                                                          .music_albums,
+                                                      activeIcon: CupertinoIcons
+                                                          .music_albums_fill,
+                                                      label: 'Thư viện',
+                                                      onTap: () =>
+                                                          widget.onSelectTab(2),
                                                     ),
-                                                    border: Border.all(
-                                                      color: p.isLight
-                                                          ? Colors.black
-                                                              .withValues(
-                                                              alpha: 0.10,
-                                                            )
-                                                          : Colors.white
-                                                              .withValues(
-                                                              alpha: 0.18,
-                                                            ),
-                                                      width: 0.8,
+                                                    _NavTabItem(
+                                                      active: currentIndex == 3,
+                                                      icon: CupertinoIcons
+                                                          .settings,
+                                                      activeIcon: CupertinoIcons
+                                                          .settings_solid,
+                                                      label: 'Cài đặt',
+                                                      onTap: () =>
+                                                          widget.onSelectTab(3),
                                                     ),
-                                                  ),
-                                                  child: Row(
-                                                    children: [
-                                                      _NavTabItem(
-                                                        active:
-                                                            _currentIndex == 0,
-                                                        icon:
-                                                            CupertinoIcons.house,
-                                                        activeIcon:
-                                                            CupertinoIcons
-                                                                .house_fill,
-                                                        label: 'Trang chủ',
-                                                        onTap: () {
-                                                          HapticFeedback
-                                                              .selectionClick();
-                                                          setState(
-                                                            () =>
-                                                                _currentIndex =
-                                                                    0,
-                                                          );
-                                                        },
-                                                      ),
-                                                      _NavTabItem(
-                                                        active:
-                                                            _currentIndex == 2,
-                                                        icon: CupertinoIcons
-                                                            .music_albums,
-                                                        activeIcon:
-                                                            CupertinoIcons
-                                                                .music_albums_fill,
-                                                        label: 'Thư viện',
-                                                        onTap: () {
-                                                          HapticFeedback
-                                                              .selectionClick();
-                                                          setState(
-                                                            () =>
-                                                                _currentIndex =
-                                                                    2,
-                                                          );
-                                                        },
-                                                      ),
-                                                      _NavTabItem(
-                                                        active:
-                                                            _currentIndex == 3,
-                                                        icon: CupertinoIcons
-                                                            .settings,
-                                                        activeIcon:
-                                                            CupertinoIcons
-                                                                .settings_solid,
-                                                        label: 'Cài đặt',
-                                                        onTap: () {
-                                                          HapticFeedback
-                                                              .selectionClick();
-                                                          setState(
-                                                            () =>
-                                                                _currentIndex =
-                                                                    3,
-                                                          );
-                                                        },
-                                                      ),
-                                                    ],
-                                                  ),
+                                                  ],
                                                 ),
                                               ),
                                             ),
-                                          ),
-                                          const SizedBox(width: 10),
-                                          _LiquidGlassCircleButton(
-                                            icon: CupertinoIcons.search,
-                                            active: _currentIndex == 1,
-                                            size: 58,
-                                            onTap: () {
-                                              HapticFeedback.selectionClick();
-                                              setState(() => _currentIndex = 1);
-                                            },
-                                          ),
+                                          if (collapsedIconOpacity > 0.01)
+                                            Opacity(
+                                              opacity: collapsedIconOpacity,
+                                              child: Icon(
+                                                _activeTabIcon(currentIndex),
+                                                size: 21,
+                                                color: p.accent,
+                                              ),
+                                            ),
                                         ],
                                       ),
                                     ),
                                   ),
-                                ],
+                                ),
                               ),
-                      );
-                    },
-                  ),
-                ),
-              ),
-            ),
-          ],
+                            ),
+                          ),
+                          Positioned(
+                            right: 0,
+                            bottom: 0,
+                            child: RepaintBoundary(
+                              child: _LiquidGlassCircleButton(
+                                icon: CupertinoIcons.search,
+                                active: currentIndex == 1,
+                                size: searchSize,
+                                onTap: () => widget.onSelectTab(1),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                );
+              },
+            );
+          },
         ),
       ),
     );
