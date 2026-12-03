@@ -1,4 +1,4 @@
-﻿workflows:
+workflows:
   ios-unsigned-ipa:
     name: Build Khang Music iOS IPA
     max_build_duration: 60
@@ -19,18 +19,3 @@
           cd build/ios/ipa && zip -r Runner.ipa Payload
     artifacts:
       - build/ios/ipa/Runner.ipa
-
-  android-release-apk:
-    name: Build Khang Music Android APK
-    max_build_duration: 60
-    instance_type: linux_x2
-    environment:
-      flutter: stable
-      java: 17
-    scripts:
-      - name: Get Flutter packages
-        script: flutter pub get
-      - name: Build Android APK
-        script: flutter build apk --release
-    artifacts:
-      - build/app/outputs/flutter-apk/app-release.apk

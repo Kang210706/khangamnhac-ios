@@ -5,6 +5,7 @@ import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/animation.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
 import '../models/music_models.dart';
 import 'local_hybrid_audio_proxy.dart';
@@ -591,10 +592,10 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
       _isPlayerAActive = !_isPlayerAActive;
       _standbyTrackId = null;
       _standbyReady = false;
-      unawaited(outgoing.stop());
       await _activePlayer.setVolume(targetVolume);
       if (openGen != _openGeneration || _disposed) return;
       unawaited(_activePlayer.play());
+      unawaited(outgoing.stop());
       return;
     }
 
@@ -812,6 +813,19 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     _broadcastState();
     await _playerA.stop();
     await _playerB.stop();
+  }
+
+  static const MethodChannel _bgTaskChannel =
+      MethodChannel('khang_music/bg_task');
+
+  void beginBackgroundTransition() {
+    if (!Platform.isIOS || _disposed) return;
+    unawaited(_bgTaskChannel.invokeMethod<void>('begin').catchError((_) {}));
+  }
+
+  void endBackgroundTransition() {
+    if (!Platform.isIOS || _disposed) return;
+    unawaited(_bgTaskChannel.invokeMethod<void>('end').catchError((_) {}));
   }
 
   @override

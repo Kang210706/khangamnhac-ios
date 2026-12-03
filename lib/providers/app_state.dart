@@ -1344,16 +1344,20 @@ class AppState extends ChangeNotifier {
     required bool isManualSwitch,
     required bool quickFadeOut,
   }) async {
-    await audioHandler.stopForSwitch(
-      preserveForCrossfade: false,
-      preserveStandbyForTrackId: standbyHit,
-      quickFadeOut: quickFadeOut,
-      nextTrackId: track.id,
-      restoreVolume: _normalizeVolume ? 0.85 : 1.0,
-    );
-    if (currentRequestId != _playRequestId ||
-        currentSession != _playbackSessionId) {
-      return;
+    audioHandler.beginBackgroundTransition();
+    if (!standbyHit) {
+      await audioHandler.stopForSwitch(
+        preserveForCrossfade: false,
+        preserveStandbyForTrackId: false,
+        quickFadeOut: quickFadeOut,
+        nextTrackId: track.id,
+        restoreVolume: _normalizeVolume ? 0.85 : 1.0,
+      );
+      if (currentRequestId != _playRequestId ||
+          currentSession != _playbackSessionId) {
+        audioHandler.endBackgroundTransition();
+        return;
+      }
     }
 
     if (!forceRefreshStream) {
@@ -1445,6 +1449,7 @@ class AppState extends ChangeNotifier {
         await _handlePlaybackFailure(track, 'open_exception');
       }
     } finally {
+      audioHandler.endBackgroundTransition();
       if (currentRequestId == _playRequestId &&
           currentSession == _playbackSessionId) {
         _isLoadingStream = false;
@@ -1515,16 +1520,21 @@ class AppState extends ChangeNotifier {
       }
     }
 
+    if (nextTrack != null && !_prebufferTriggeredForCurrentTrack) {
+      final remainingSec = _duration.inSeconds > 0
+          ? (_duration - pos).inMilliseconds / 1000.0
+          : 999.0;
+      if (pos.inSeconds >= 5 || remainingSec <= 35.0) {
+        _prebufferTriggeredForCurrentTrack = true;
+        unawaited(_preloadNextIntoStandby());
+      }
+    }
+
     if (_crossfadeEnabled &&
         _crossfadeDuration > 0 &&
         _duration.inSeconds > 15 &&
         nextTrack != null) {
       final remainingSec = (_duration - pos).inMilliseconds / 1000.0;
-      if (!_prebufferTriggeredForCurrentTrack && remainingSec <= 15.0) {
-        _prebufferTriggeredForCurrentTrack = true;
-        unawaited(_prebufferNextTrackForCrossfade(nextTrack!));
-      }
-
       if (!_autoCrossfadeTriggered &&
           remainingSec <= _crossfadeDuration &&
           remainingSec > 0.4) {
@@ -1540,16 +1550,6 @@ class AppState extends ChangeNotifier {
     final file = await ProgressiveAudioCacheService.instance.prefetchTrack(next);
     if (file == null || !file.existsSync()) return;
     if (nextTrack?.id != next.id) return;
-    await audioHandler.preloadStandby(
-      track: next,
-      localFilePath: file.path,
-    );
-  }
-
-  Future<void> _prebufferNextTrackForCrossfade(Track next) async {
-    if (!_crossfadeEnabled || audioHandler.isStandbyReadyFor(next.id)) return;
-    final file = await ProgressiveAudioCacheService.instance.prefetchTrack(next);
-    if (file == null || !file.existsSync()) return;
     await audioHandler.preloadStandby(
       track: next,
       localFilePath: file.path,
@@ -1646,6 +1646,15 @@ class AppState extends ChangeNotifier {
   }
 
   void onAppLifecyclePaused() {
+    if (_isPlaying && _currentTrack != null) {
+      if (nextTrack != null && !audioHandler.isStandbyReadyFor(nextTrack!.id)) {
+        unawaited(_preloadNextIntoStandby());
+      }
+      if (_autoplayRadioEnabled && _collectUpcomingTracks(count: 2).length < 2) {
+        unawaited(_ensureInfiniteQueue(_currentTrack!));
+      }
+      return;
+    }
     _prefetchTimer?.cancel();
     _prefetchTimer = null;
   }
@@ -1871,7 +1880,7 @@ class AppState extends ChangeNotifier {
     if (_repeatMode == RepeatMode.one && _currentTrack != null) {
       unawaited(seekTo(Duration.zero).then((_) => audioHandler.play()));
     } else {
-      unawaited(skipNext());
+      unawaited(skipNext(isManual: false));
     }
   }
 

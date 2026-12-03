@@ -82,7 +82,7 @@ class _WrappedStoryScreenState extends ConsumerState<WrappedStoryScreen> {
       }
       final pngBytes = byteData.buffer.asUint8List();
 
-      if (Platform.isIOS || Platform.isAndroid) {
+      if (Platform.isIOS) {
         await _photoChannel.invokeMethod<dynamic>('saveImageBytes', pngBytes);
       } else {
         final docs = await getApplicationDocumentsDirectory();

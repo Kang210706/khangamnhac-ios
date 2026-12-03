@@ -69,6 +69,7 @@ private final class PhotoSaveHandler: NSObject {
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var activePhotoSaver: PhotoSaveHandler?
+  private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
 
   override func application(
     _ application: UIApplication,
@@ -76,10 +77,25 @@ private final class PhotoSaveHandler: NSObject {
   ) -> Bool {
     do {
       let session = AVAudioSession.sharedInstance()
-      try session.setCategory(.playback, mode: .default)
+      try session.setCategory(.playback, mode: .default, options: [])
       try session.setActive(true)
     } catch {}
+    application.beginReceivingRemoteControlEvents()
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
+  }
+
+  private func beginBgTransitionTask() {
+    endBgTransitionTask()
+    bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "KhangMusicTrackTransition") { [weak self] in
+      self?.endBgTransitionTask()
+    }
+  }
+
+  private func endBgTransitionTask() {
+    if bgTaskId != .invalid {
+      UIApplication.shared.endBackgroundTask(bgTaskId)
+      bgTaskId = .invalid
+    }
   }
 
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
@@ -90,6 +106,23 @@ private final class PhotoSaveHandler: NSObject {
         AirPlayPickerViewFactory(),
         withId: "khang_music/airplay_picker"
       )
+
+      let bgChannel = FlutterMethodChannel(
+        name: "khang_music/bg_task",
+        binaryMessenger: registrar.messenger()
+      )
+      bgChannel.setMethodCallHandler { [weak self] call, result in
+        switch call.method {
+        case "begin":
+          self?.beginBgTransitionTask()
+          result(nil)
+        case "end":
+          self?.endBgTransitionTask()
+          result(nil)
+        default:
+          result(FlutterMethodNotImplemented)
+        }
+      }
 
       let photoChannel = FlutterMethodChannel(
         name: "khang_music/photo_saver",
