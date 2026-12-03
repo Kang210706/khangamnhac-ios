@@ -14,6 +14,7 @@ import '../widgets/genre_multi_ring_chart.dart';
 import '../widgets/track_widgets.dart';
 import 'album_detail_screen.dart';
 import 'artist_profile_screen.dart';
+import 'wrapped_story_screen.dart';
 
 Future<void> openUserProfileScreen(BuildContext context) {
   return Navigator.of(context).push(
@@ -272,6 +273,14 @@ class _UserProfileScreenState extends ConsumerState<UserProfileScreen> {
                       context,
                       albums: state.offlineAlbums,
                     ),
+                  ),
+                  _AppleLibraryRow(
+                    icon: CupertinoIcons.sparkles,
+                    iconColor: appleBlue,
+                    title: 'Wrapped • Tổng kết gu âm nhạc',
+                    count: 'Xem',
+                    dividerColor: dividerColor,
+                    onTap: () => openWrappedStoryScreen(context),
                   ),
                   _AppleLibraryRow(
                     icon: CupertinoIcons.chart_pie_fill,

@@ -504,9 +504,12 @@ class MusicApiService {
     return topCurrentVPopArtists.any((a) => hay.contains(a));
   }
 
+  static const String _vnTrendingPlaylistId =
+      'PL4fGSI1pDJn4bRKr6tjRWaGlqRg_zY_is';
+
   static Future<List<Track>> _fetchVietnamRealtimeChartBrowse() async {
     const browseIds = [
-      'VLPL4fGSI1pDJn5kI81J1fYWK5eZRl1zJ5kM',
+      'VL$_vnTrendingPlaylistId',
       'FEmusic_charts',
     ];
     for (final bId in browseIds) {
@@ -521,7 +524,7 @@ class MusicApiService {
               'User-Agent':
                   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
             },
-            receiveTimeout: const Duration(seconds: 5),
+            receiveTimeout: const Duration(seconds: 6),
           ),
           data: {
             'context': {
@@ -601,24 +604,21 @@ class MusicApiService {
               if (thumbs is List && thumbs.isNotEmpty && thumbs.last is Map) {
                 final raw = (thumbs.last['url'] ?? '').toString();
                 if (raw.startsWith('http')) {
-                  thumbUrl = HighResArtworkHelper.upgrade(raw, size: 600);
+                  thumbUrl = HighResArtworkHelper.upgrade(raw, size: 300);
                 }
               }
               if (title.isNotEmpty) {
-                final track = Track(
-                  id: vid,
-                  title: cleanTrackTitle(title),
-                  artist: artist.isNotEmpty ? artist : 'V-Pop',
-                  album: cleanTrackTitle(title),
-                  artworkUrl: thumbUrl,
-                  duration: durationSec,
-                  genre: 'V-Pop',
+                chartTracks.add(
+                  Track(
+                    id: vid,
+                    title: cleanTrackTitle(title),
+                    artist: artist.isNotEmpty ? artist : 'V-Pop',
+                    album: cleanTrackTitle(title),
+                    artworkUrl: thumbUrl,
+                    duration: durationSec,
+                    genre: 'V-Pop',
+                  ),
                 );
-                if (isVietnameseVPopTrack(track) &&
-                    passesStrictOfficialFilter(track) &&
-                    passesEraFreshnessFilter(track)) {
-                  chartTracks.add(track);
-                }
               }
             }
             return;
@@ -632,6 +632,98 @@ class MusicApiService {
         if (chartTracks.length >= 5) return chartTracks;
       } catch (_) {}
     }
+
+    try {
+      final res = await _dio.post<dynamic>(
+        'https://music.youtube.com/youtubei/v1/next?prettyPrint=false',
+        options: Options(
+          headers: const {
+            'Content-Type': 'application/json',
+            'Origin': 'https://music.youtube.com',
+            'Referer': 'https://music.youtube.com/',
+            'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          },
+          receiveTimeout: const Duration(seconds: 6),
+        ),
+        data: {
+          'context': {
+            'client': {
+              'clientName': 'WEB_REMIX',
+              'clientVersion': '1.20240724.01.00',
+              'hl': 'vi',
+              'gl': 'VN',
+              'location': 'VN',
+            },
+          },
+          'playlistId': _vnTrendingPlaylistId,
+        },
+      );
+      final root = res.data;
+      if (root is Map) {
+        final nextTracks = <Track>[];
+        final seen = <String>{};
+
+        void walkNext(dynamic node) {
+          if (node is List) {
+            for (final child in node) {
+              walkNext(child);
+            }
+            return;
+          }
+          if (node is! Map) return;
+          final item = node['playlistPanelVideoRenderer'];
+          if (item is Map) {
+            final vid = extractValidVideoId(item['videoId']?.toString());
+            if (vid != null && seen.add(vid)) {
+              final titleRuns = item['title']?['runs'];
+              final title = titleRuns is List
+                  ? titleRuns.map((r) => (r['text'] ?? '').toString()).join().trim()
+                  : '';
+              final bylineRuns = item['longBylineText']?['runs'] ??
+                  item['shortBylineText']?['runs'];
+              final artist = bylineRuns is List && bylineRuns.isNotEmpty
+                  ? (bylineRuns.first['text'] ?? '').toString().trim()
+                  : 'V-Pop';
+              final lengthText = (item['lengthText']?['runs'] is List &&
+                      (item['lengthText']['runs'] as List).isNotEmpty)
+                  ? (item['lengthText']['runs'][0]['text'] ?? '').toString()
+                  : '';
+              final dur = _parseDurationText(lengthText);
+              final thumbs = item['thumbnail']?['thumbnails'];
+              String thumbUrl = 'https://i.ytimg.com/vi/$vid/hqdefault.jpg';
+              if (thumbs is List && thumbs.isNotEmpty && thumbs.last is Map) {
+                final raw = (thumbs.last['url'] ?? '').toString();
+                if (raw.startsWith('http')) {
+                  thumbUrl = HighResArtworkHelper.upgrade(raw, size: 300);
+                }
+              }
+              if (title.isNotEmpty) {
+                nextTracks.add(
+                  Track(
+                    id: vid,
+                    title: cleanTrackTitle(title),
+                    artist: artist.isNotEmpty ? artist : 'V-Pop',
+                    album: cleanTrackTitle(title),
+                    artworkUrl: thumbUrl,
+                    duration: dur > 30 ? dur : 210,
+                    genre: 'V-Pop',
+                  ),
+                );
+              }
+            }
+            return;
+          }
+          for (final v in node.values) {
+            if (v is Map || v is List) walkNext(v);
+          }
+        }
+
+        walkNext(root['contents']);
+        if (nextTracks.isNotEmpty) return nextTracks;
+      }
+    } catch (_) {}
+
     return const [];
   }
 

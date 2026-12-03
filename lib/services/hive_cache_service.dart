@@ -243,7 +243,7 @@ class HiveCacheService {
     await _streamUrlBox?.delete(videoId);
   }
 
-  static const int _homeFeedCacheVersion = 6;
+  static const int _homeFeedCacheVersion = 7;
 
   static ({
     List<Playlist> shelves,
@@ -670,31 +670,5 @@ class HiveCacheService {
     } else {
       await _remoteConfigBox!.put('user_avatar_path', path);
     }
-  }
-
-  static ({bool enabled, String preset, List<double> bands}) getEqConfigSync() {
-    final box = _remoteConfigBox;
-    if (box == null) {
-      return (enabled: false, preset: 'Mặc định', bands: const [0, 0, 0, 0, 0]);
-    }
-    final enabled = box.get('eq_enabled') == true;
-    final preset = (box.get('eq_preset') as String?) ?? 'Mặc định';
-    final rawBands = box.get('eq_bands');
-    final bands = rawBands is List && rawBands.length == 5
-        ? rawBands.map((e) => (e is num ? e.toDouble() : 0.0)).toList()
-        : <double>[0, 0, 0, 0, 0];
-    return (enabled: enabled, preset: preset, bands: bands);
-  }
-
-  static Future<void> saveEqConfig({
-    required bool enabled,
-    required String preset,
-    required List<double> bands,
-  }) async {
-    final box = _remoteConfigBox;
-    if (box == null) return;
-    await box.put('eq_enabled', enabled);
-    await box.put('eq_preset', preset);
-    await box.put('eq_bands', bands);
   }
 }

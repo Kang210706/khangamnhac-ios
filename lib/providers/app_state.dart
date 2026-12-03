@@ -134,9 +134,6 @@ class AppState extends ChangeNotifier {
   int _settingsUpdatedAt = 0;
 
   String? _userAvatarPath;
-  bool _eqEnabled = false;
-  String _eqPreset = 'Mặc định';
-  List<double> _eqBands = [0, 0, 0, 0, 0];
 
   String _searchCategory = 'music';
   List<Track> _searchPodcasts = [];
@@ -228,9 +225,6 @@ class AppState extends ChangeNotifier {
   bool get autoplayRadioEnabled => _autoplayRadioEnabled;
   bool get dynamicPlayerBgEnabled => _dynamicPlayerBgEnabled;
   String? get userAvatarPath => _userAvatarPath;
-  bool get eqEnabled => _eqEnabled;
-  String get eqPreset => _eqPreset;
-  List<double> get eqBands => List.unmodifiable(_eqBands);
   String get searchCategory => _searchCategory;
   List<Track> get searchPodcasts => _searchPodcasts;
   bool get isLoadingRadioQueue => _isLoadingRadioQueue;
@@ -468,11 +462,6 @@ class AppState extends ChangeNotifier {
     _dynamicPlayerBgEnabled = prefs.getBool(_kDynamicPlayerBgKey) ?? true;
     _settingsUpdatedAt = prefs.getInt(_kSettingsUpdatedAtKey) ?? 0;
     _userAvatarPath = HiveCacheService.getUserAvatarPathSync();
-    final eq = HiveCacheService.getEqConfigSync();
-    _eqEnabled = eq.enabled;
-    _eqPreset = eq.preset;
-    _eqBands = List<double>.from(eq.bands);
-    audioHandler.applyEqualizer(enabled: _eqEnabled, bands: _eqBands);
 
     _likedSongs = _decodeTrackList(prefs.getString(_kLikedSongsKey));
     _history = _decodeTrackList(prefs.getString(_kHistoryKey));
@@ -1064,55 +1053,6 @@ class AppState extends ChangeNotifier {
     _userAvatarPath = path;
     notifyListeners();
     await HiveCacheService.saveUserAvatarPath(path);
-  }
-
-  void setEqEnabled(bool enabled) {
-    HapticFeedback.selectionClick();
-    _eqEnabled = enabled;
-    notifyListeners();
-    audioHandler.applyEqualizer(enabled: _eqEnabled, bands: _eqBands);
-    unawaited(
-      HiveCacheService.saveEqConfig(
-        enabled: _eqEnabled,
-        preset: _eqPreset,
-        bands: _eqBands,
-      ),
-    );
-  }
-
-  void setEqPreset(String presetName, List<double> bands) {
-    HapticFeedback.selectionClick();
-    _eqPreset = presetName;
-    _eqBands = bands.take(5).toList();
-    if (!_eqEnabled && presetName != 'Mặc định') {
-      _eqEnabled = true;
-    }
-    notifyListeners();
-    audioHandler.applyEqualizer(enabled: _eqEnabled, bands: _eqBands);
-    unawaited(
-      HiveCacheService.saveEqConfig(
-        enabled: _eqEnabled,
-        preset: _eqPreset,
-        bands: _eqBands,
-      ),
-    );
-  }
-
-  void setEqBand(int index, double gainDb) {
-    if (index < 0 || index >= 5) return;
-    _eqPreset = 'Tùy chỉnh';
-    _eqBands = List<double>.from(_eqBands);
-    _eqBands[index] = gainDb.clamp(-6.0, 6.0);
-    if (!_eqEnabled) _eqEnabled = true;
-    notifyListeners();
-    audioHandler.applyEqualizer(enabled: _eqEnabled, bands: _eqBands);
-    unawaited(
-      HiveCacheService.saveEqConfig(
-        enabled: _eqEnabled,
-        preset: _eqPreset,
-        bands: _eqBands,
-      ),
-    );
   }
 
   void setSearchCategory(String category) {

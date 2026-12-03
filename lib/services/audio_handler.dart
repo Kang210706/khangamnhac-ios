@@ -5,7 +5,6 @@ import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter/animation.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
 import '../models/music_models.dart';
 import 'local_hybrid_audio_proxy.dart';
@@ -813,34 +812,6 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     _broadcastState();
     await _playerA.stop();
     await _playerB.stop();
-  }
-
-  static const MethodChannel _eqChannel = MethodChannel('khang_music/native_eq');
-
-  Future<void> applyEqualizer({
-    required bool enabled,
-    required List<double> bands,
-  }) async {
-    if (_disposed) return;
-    if (Platform.isIOS) {
-      unawaited(
-        _eqChannel.invokeMethod<void>('setEqEnabled', enabled).catchError((_) {}),
-      );
-      unawaited(
-        _eqChannel.invokeMethod<void>('setBandGains', bands).catchError((_) {}),
-      );
-      return;
-    }
-    if (!enabled) {
-      unawaited(_activePlayer.setVolume(1.0));
-      return;
-    }
-    final avgGain = bands.isEmpty
-        ? 0.0
-        : bands.reduce((a, b) => a + b) / bands.length;
-    final gainScale = pow(10.0, (avgGain * 0.25) / 20.0).toDouble();
-    final adjusted = gainScale.clamp(0.45, 1.0);
-    unawaited(_activePlayer.setVolume(adjusted));
   }
 
   @override

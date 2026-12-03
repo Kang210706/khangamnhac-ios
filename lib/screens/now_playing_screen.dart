@@ -9,7 +9,6 @@ import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../services/lyrics_service.dart';
 import '../theme/app_theme.dart';
-import '../widgets/equalizer_sheet.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/sleep_timer_sheet.dart';
 import '../widgets/track_widgets.dart';
@@ -195,9 +194,6 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
       appStateProvider.select((s) => s.queue.length),
     );
     final sleepTimer = ref.watch(sleepTimerProvider);
-    final eqEnabled = ref.watch(
-      appStateProvider.select((s) => s.eqEnabled),
-    );
     final dynamicBg = ref.watch(
       appStateProvider.select((s) => s.dynamicPlayerBgEnabled),
     );
@@ -602,13 +598,6 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                           children: [
                             _AirPlayButtonPill(accentColor: p.accent),
-                            _nowPlayingActionPill(
-                              icon: Icons.graphic_eq_rounded,
-                              label: 'EQ',
-                              active: eqEnabled,
-                              accentColor: p.accent,
-                              onTap: () => showEqualizerSheet(context),
-                            ),
                             _nowPlayingActionPill(
                               icon: sleepTimer.isActive
                                   ? Icons.timer_rounded

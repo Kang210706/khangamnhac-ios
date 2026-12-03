@@ -12,6 +12,7 @@ import '../widgets/track_widgets.dart';
 import 'album_detail_screen.dart';
 import 'artist_profile_screen.dart';
 import 'now_playing_screen.dart';
+import 'wrapped_story_screen.dart';
 
 class LibraryScreen extends ConsumerStatefulWidget {
   final ValueNotifier<int>? segmentNotifier;
@@ -885,8 +886,64 @@ class _StatsSubViewState extends State<_StatsSubView> {
     const weekdayLabels = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
 
     return ListView(
+      physics: const BouncingScrollPhysics(
+        parent: AlwaysScrollableScrollPhysics(),
+      ),
       padding: EdgeInsets.fromLTRB(widget.hPad, 4, widget.hPad, 150),
       children: [
+        GestureDetector(
+          onTap: () => openWrappedStoryScreen(context),
+          child: Container(
+            margin: const EdgeInsets.only(bottom: 14),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+            decoration: BoxDecoration(
+              gradient: const LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [Color(0xFF0A84FF), Color(0xFF5E5CE6)],
+              ),
+              borderRadius: BorderRadius.circular(18),
+            ),
+            child: Row(
+              children: [
+                const Icon(
+                  CupertinoIcons.sparkles,
+                  size: 22,
+                  color: Colors.white,
+                ),
+                const SizedBox(width: 12),
+                const Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Wrapped của bạn đã sẵn sàng',
+                        style: TextStyle(
+                          fontFamily: AppleTypography.displayFont,
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.white,
+                        ),
+                      ),
+                      Text(
+                        'Xem tổng kết gu âm nhạc & lưu ảnh HD',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Colors.white70,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(
+                  CupertinoIcons.chevron_forward,
+                  size: 16,
+                  color: Colors.white.withValues(alpha: 0.85),
+                ),
+              ],
+            ),
+          ),
+        ),
         Wrap(
           spacing: 8,
           children: [
