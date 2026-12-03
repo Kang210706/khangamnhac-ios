@@ -1,39 +1,8 @@
 import AVFoundation
 import AVKit
 import Flutter
+import MediaPlayer
 import UIKit
-
-// MARK: - Native AirPlay / Bluetooth Route Picker Platform View
-
-final class AirPlayPickerViewFactory: NSObject, FlutterPlatformViewFactory {
-  func create(
-    withFrame frame: CGRect,
-    viewIdentifier viewId: Int64,
-    arguments args: Any?
-  ) -> FlutterPlatformView {
-    return AirPlayPickerPlatformView(frame: frame)
-  }
-}
-
-final class AirPlayPickerPlatformView: NSObject, FlutterPlatformView {
-  private let routePicker: AVRoutePickerView
-
-  init(frame: CGRect) {
-    let picker = AVRoutePickerView(frame: frame)
-    picker.tintColor = UIColor.white
-    picker.activeTintColor = UIColor.systemBlue
-    picker.backgroundColor = .clear
-    if #available(iOS 13.0, *) {
-      picker.prioritizesVideoDevices = false
-    }
-    self.routePicker = picker
-    super.init()
-  }
-
-  func view() -> UIView {
-    return routePicker
-  }
-}
 
 // MARK: - Native HD Photo Saver (UIImageWriteToSavedPhotosAlbum)
 
@@ -98,14 +67,68 @@ private final class PhotoSaveHandler: NSObject {
     }
   }
 
+  private func topMostViewController() -> UIViewController? {
+    let scenes = UIApplication.shared.connectedScenes
+      .compactMap { $0 as? UIWindowScene }
+    let keyWindow = scenes
+      .flatMap { $0.windows }
+      .first { $0.isKeyWindow }
+      ?? scenes.flatMap { $0.windows }.first
+    var topVC = keyWindow?.rootViewController
+    while let presented = topVC?.presentedViewController {
+      topVC = presented
+    }
+    return topVC
+  }
+
+  private func findButton(in view: UIView) -> UIButton? {
+    for sub in view.subviews {
+      if let btn = sub as? UIButton {
+        return btn
+      }
+      if let nested = findButton(in: sub) {
+        return nested
+      }
+    }
+    return nil
+  }
+
+  private func presentNativeRoutePicker(result: @escaping FlutterResult) {
+    DispatchQueue.main.async { [weak self] in
+      guard let self = self, let topVC = self.topMostViewController() else {
+        result(false)
+        return
+      }
+      let picker = AVRoutePickerView(frame: CGRect(x: -100, y: -100, width: 44, height: 44))
+      if #available(iOS 13.0, *) {
+        picker.prioritizesVideoDevices = false
+      }
+      topVC.view.addSubview(picker)
+      if let button = self.findButton(in: picker) {
+        button.sendActions(for: .touchUpInside)
+      }
+      DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+        picker.removeFromSuperview()
+      }
+      result(true)
+    }
+  }
+
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
 
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "KhangNativePlugins") {
-      registrar.register(
-        AirPlayPickerViewFactory(),
-        withId: "khang_music/airplay_picker"
+      let routeChannel = FlutterMethodChannel(
+        name: "khang_music/audio_route",
+        binaryMessenger: registrar.messenger()
       )
+      routeChannel.setMethodCallHandler { [weak self] call, result in
+        if call.method == "showRoutePicker" {
+          self?.presentNativeRoutePicker(result: result)
+        } else {
+          result(FlutterMethodNotImplemented)
+        }
+      }
 
       let bgChannel = FlutterMethodChannel(
         name: "khang_music/bg_task",

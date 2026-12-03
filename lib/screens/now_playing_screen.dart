@@ -1534,73 +1534,56 @@ class _ArtworkMeshPainter extends CustomPainter {
 }
 
 class _AirPlayButtonPill extends StatelessWidget {
+  static const MethodChannel _routeChannel =
+      MethodChannel('khang_music/audio_route');
+
   final Color accentColor;
 
   const _AirPlayButtonPill({required this.accentColor});
 
+  Future<void> _openAudioRoutePicker() async {
+    HapticFeedback.lightImpact();
+    if (!Platform.isIOS) return;
+    try {
+      await _routeChannel.invokeMethod<dynamic>('showRoutePicker');
+    } catch (_) {}
+  }
+
   @override
   Widget build(BuildContext context) {
-    if (Platform.isIOS) {
-      return Container(
-        height: 36,
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        decoration: BoxDecoration(
-          color: Colors.white.withValues(alpha: 0.08),
-          borderRadius: BorderRadius.circular(999),
-          border: Border.all(
-            color: Colors.white.withValues(alpha: 0.12),
-            width: 0.5,
-          ),
-        ),
-        child: const Row(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            SizedBox(
-              width: 24,
-              height: 24,
-              child: UiKitView(
-                viewType: 'khang_music/airplay_picker',
-                creationParamsCodec: StandardMessageCodec(),
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: _openAudioRoutePicker,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
+        child: Center(
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 9),
+            decoration: BoxDecoration(
+              color: Colors.white.withValues(alpha: 0.10),
+              borderRadius: BorderRadius.circular(999),
+              border: Border.all(
+                color: Colors.white.withValues(alpha: 0.14),
+                width: 0.6,
               ),
             ),
-            SizedBox(width: 4),
-            Text(
-              'Loa',
-              style: TextStyle(
-                fontSize: 12.5,
-                fontWeight: FontWeight.w600,
-                color: Colors.white70,
-              ),
-            ),
-          ],
-        ),
-      );
-    }
-
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.08),
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(
-          color: Colors.white.withValues(alpha: 0.12),
-          width: 0.5,
-        ),
-      ),
-      child: const Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Icon(Icons.airplay_rounded, size: 15, color: Colors.white70),
-          SizedBox(width: 6),
-          Text(
-            'Loa',
-            style: TextStyle(
-              fontSize: 12.5,
-              fontWeight: FontWeight.w600,
-              color: Colors.white70,
+            child: const Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(Icons.airplay_rounded, size: 17, color: Colors.white),
+                SizedBox(width: 6),
+                Text(
+                  'Loa',
+                  style: TextStyle(
+                    fontSize: 12.5,
+                    fontWeight: FontWeight.w600,
+                    color: Colors.white,
+                  ),
+                ),
+              ],
             ),
           ),
-        ],
+        ),
       ),
     );
   }
