@@ -1,8 +1,11 @@
 import 'dart:io';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/music_models.dart';
 import 'hive_cache_service.dart';
+import 'hybrid_music_resolver.dart';
+import 'music_api_service.dart';
 import 'progressive_audio_cache_service.dart';
 import 'youtube_stream_service.dart';
 
@@ -53,11 +56,20 @@ class OfflineDownloadService {
     }
   }
 
+  static String? lastError;
+
+  static Future<DownloadRecord?> downloadSingleTrack(
+    Track track, {
+    required void Function(int percent) onProgress,
+  }) =>
+      downloadTrack(track, onProgress: onProgress);
+
   static Future<DownloadRecord?> downloadTrack(
     Track track, {
     required void Function(int percent) onProgress,
   }) async {
     if (_activeTokens.containsKey(track.id)) return null;
+    lastError = null;
 
     final dir = await getApplicationDocumentsDirectory();
     final folder = Directory('${dir.path}/offline_music');
@@ -65,53 +77,83 @@ class OfflineDownloadService {
       await folder.create(recursive: true);
     }
 
-    final safeId = track.id.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
-    final finalPath = '${folder.path}/$safeId.m4a';
-    final tmpPath = '$finalPath.tmp';
-    final artPath = '${folder.path}/$safeId.jpg';
-
     final cancelToken = CancelToken();
     _activeTokens[track.id] = cancelToken;
 
+    String tmpPath = '';
     try {
       onProgress(10);
-      final cachedFile =
-          await ProgressiveAudioCacheService.instance.prefetchTrack(track);
+
+      String? normalizedVid = MusicApiService.extractValidVideoId(track.id);
+      normalizedVid ??=
+          await YoutubeStreamService.instance.resolveVideoId(track);
       if (cancelToken.isCancelled) return null;
 
-      int fileSize = 0;
-      if (cachedFile != null &&
-          await cachedFile.exists() &&
-          await cachedFile.length() > 0) {
-        onProgress(75);
-        final finalFile = File(finalPath);
-        if (await finalFile.exists()) {
-          await finalFile.delete().catchError((_) => finalFile);
-        }
-        await cachedFile.copy(finalPath);
-        fileSize = await File(finalPath).length();
-      } else {
-        final audioUrl =
-            await YoutubeStreamService.instance.resolveAudioUrl(track);
-        if (audioUrl == null || audioUrl.isEmpty || cancelToken.isCancelled) {
-          return null;
-        }
+      final Track resolvedTrack = (normalizedVid != null &&
+              normalizedVid.length == 11 &&
+              normalizedVid != track.id)
+          ? track.copyWith(id: normalizedVid)
+          : track;
 
+      final safeId = (normalizedVid ?? track.id)
+          .replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+      final finalPath = '${folder.path}/$safeId.m4a';
+      tmpPath = '$finalPath.tmp';
+      final artPath = '${folder.path}/$safeId.jpg';
+
+      onProgress(25);
+      final resolved = await HybridMusicResolver.resolve(
+        track: resolvedTrack,
+        forceRefresh: false,
+        cancelToken: cancelToken,
+      );
+      if (cancelToken.isCancelled) return null;
+
+      if (resolved == null || !resolved.isValid) {
+        lastError = 'Không giải mã được luồng âm thanh';
+        debugPrint(
+          '[OfflineDownload] Failed to resolve "${track.title}" (id=${track.id}, vid=$normalizedVid)',
+        );
+        return null;
+      }
+
+      int fileSize = 0;
+      final resolvedLocal = resolved.localFilePath;
+      if (resolvedLocal != null &&
+          resolvedLocal.isNotEmpty &&
+          File(resolvedLocal).existsSync() &&
+          File(resolvedLocal).lengthSync() > 0) {
+        onProgress(80);
+        final srcFile = File(resolvedLocal);
+        if (srcFile.path != finalPath) {
+          final finalFile = File(finalPath);
+          if (await finalFile.exists()) {
+            await finalFile.delete().catchError((_) => finalFile);
+          }
+          await srcFile.copy(finalPath);
+        }
+        fileSize = await File(finalPath).length();
+      } else if (resolved.url != null && resolved.url!.isNotEmpty) {
         DateTime lastEmit = DateTime.fromMillisecondsSinceEpoch(0);
         int lastPercent = -1;
 
         await _dio.download(
-          audioUrl,
+          resolved.url!,
           tmpPath,
           cancelToken: cancelToken,
           deleteOnError: true,
           options: Options(
-            headers: YoutubeStreamService.iosPlaybackHeaders,
-            receiveTimeout: const Duration(seconds: 30),
+            headers: const {
+              'User-Agent':
+                  ProgressiveAudioCacheService.androidYoutubeUserAgent,
+              'Accept': '*/*',
+              'Connection': 'keep-alive',
+            },
+            receiveTimeout: const Duration(seconds: 45),
           ),
           onReceiveProgress: (received, total) {
             if (total <= 0) return;
-            final pct = ((received / total) * 100).clamp(1, 99).round();
+            final pct = ((received / total) * 100).clamp(25, 99).round();
             final now = DateTime.now();
             if (pct != lastPercent &&
                 (pct == 99 ||
@@ -124,10 +166,14 @@ class OfflineDownloadService {
         );
 
         final tmpFile = File(tmpPath);
-        if (!await tmpFile.exists()) return null;
+        if (!await tmpFile.exists()) {
+          lastError = 'Không tạo được file tải xuống';
+          return null;
+        }
         fileSize = await tmpFile.length();
         if (fileSize <= 0) {
           await tmpFile.delete().catchError((_) => tmpFile);
+          lastError = 'File tải xuống rỗng (0 bytes)';
           return null;
         }
 
@@ -136,9 +182,15 @@ class OfflineDownloadService {
           await finalFile.delete().catchError((_) => finalFile);
         }
         await tmpFile.rename(finalPath);
+      } else {
+        lastError = 'Không có đường dẫn âm thanh hợp lệ';
+        return null;
       }
 
-      if (fileSize <= 0) return null;
+      if (fileSize <= 0) {
+        lastError = 'File âm thanh không hợp lệ';
+        return null;
+      }
 
       String? savedArtPath;
       if (track.artworkUrl.startsWith('http')) {
@@ -165,11 +217,18 @@ class OfflineDownloadService {
       );
 
       await HiveCacheService.saveOfflineTrack(record);
+      debugPrint(
+        '[OfflineDownload] Saved "${track.title}" -> $finalPath (${(fileSize / 1024).round()} KB)',
+      );
       return record;
-    } catch (_) {
-      final tmpFile = File(tmpPath);
-      if (await tmpFile.exists()) {
-        await tmpFile.delete().catchError((_) => tmpFile);
+    } catch (e) {
+      lastError = e.toString();
+      debugPrint('[OfflineDownload] Error "${track.title}": $e');
+      if (tmpPath.isNotEmpty) {
+        final tmpFile = File(tmpPath);
+        if (await tmpFile.exists()) {
+          await tmpFile.delete().catchError((_) => tmpFile);
+        }
       }
       return null;
     } finally {

@@ -241,8 +241,10 @@ class OfflineDownloadButton extends ConsumerWidget {
       );
     }
 
-    return TactileScaleButton(
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: () {
+        HapticFeedback.lightImpact();
         final ctrl = ref.read(appStateProvider);
         if (isDownloaded) {
           ctrl.deleteDownload(track.id);
@@ -250,17 +252,16 @@ class OfflineDownloadButton extends ConsumerWidget {
           ctrl.downloadTrack(track);
         }
       },
-      child: SizedBox(
-        width: size + 16,
-        height: size + 16,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
         child: Center(
           child: Icon(
             isDownloaded
-                ? CupertinoIcons.checkmark_circle_fill
+                ? Icons.download_done_rounded
                 : CupertinoIcons.arrow_down_circle,
             size: size,
             color: isDownloaded
-                ? p.accent
+                ? const Color(0xFF34D399)
                 : (inactiveColor ?? p.textSecondary),
           ),
         ),

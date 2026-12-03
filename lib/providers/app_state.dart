@@ -1982,7 +1982,7 @@ class AppState extends ChangeNotifier {
       _downloadProgressController.add((trackId: track.id, percent: 1));
     }
 
-    final record = await OfflineDownloadService.downloadTrack(
+    final record = await OfflineDownloadService.downloadSingleTrack(
       track,
       onProgress: (pct) {
         _downloadProgress[track.id] = pct;
@@ -2004,7 +2004,12 @@ class AppState extends ChangeNotifier {
       notifyListeners();
       showNotice('Đã tải ngoại tuyến "${track.title}"');
     } else if (!OfflineDownloadService.isDownloading(track.id)) {
-      showNotice('Không thể tải "${track.title}". Vui lòng thử lại.');
+      final err = OfflineDownloadService.lastError;
+      showNotice(
+        err != null && err.isNotEmpty
+            ? 'Lỗi tải "${track.title}": $err'
+            : 'Không thể tải "${track.title}". Vui lòng thử lại.',
+      );
     }
   }
 
@@ -2173,7 +2178,12 @@ class AppState extends ChangeNotifier {
       );
     } else {
       notifyListeners();
-      showNotice('Không thể tải album "$albumTitle". Vui lòng thử lại.');
+      final err = OfflineDownloadService.lastError;
+      showNotice(
+        err != null && err.isNotEmpty
+            ? 'Không thể tải album "$albumTitle": $err'
+            : 'Không thể tải album "$albumTitle". Vui lòng thử lại.',
+      );
     }
   }
 
