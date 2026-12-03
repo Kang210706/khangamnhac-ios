@@ -6,9 +6,11 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
+import '../widgets/genre_multi_ring_chart.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/track_widgets.dart';
 import 'album_detail_screen.dart';
+import 'artist_profile_screen.dart';
 import 'now_playing_screen.dart';
 
 class LibraryScreen extends ConsumerStatefulWidget {
@@ -231,6 +233,73 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           likedCard,
           const SizedBox(height: 10),
           downloadsCard,
+        ],
+        if (state.followedArtists.isNotEmpty) ...[
+          const SizedBox(height: 22),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(
+                'Nghệ sĩ đang theo dõi',
+                style: TextStyle(
+                  fontSize: 17,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.3,
+                  color: p.textPrimary,
+                ),
+              ),
+              Text(
+                '${state.followedArtists.length} nghệ sĩ',
+                style: TextStyle(fontSize: 12, color: p.textSecondary),
+              ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          SizedBox(
+            height: 108,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              physics: const BouncingScrollPhysics(),
+              itemCount: state.followedArtists.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 14),
+              itemBuilder: (_, idx) {
+                final artist = state.followedArtists[idx];
+                return GestureDetector(
+                  onTap: () => openArtistProfileScreen(
+                    context,
+                    artistName: artist.name,
+                    browseId: artist.id.startsWith('UC') ? artist.id : null,
+                    initialArtworkUrl: artist.avatar,
+                  ),
+                  child: SizedBox(
+                    width: 76,
+                    child: Column(
+                      children: [
+                        ArtworkImage(
+                          url: artist.avatar,
+                          size: 70,
+                          isCircle: true,
+                          memCacheSize: 160,
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          artist.name,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.center,
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: p.textPrimary,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
         ],
         const SizedBox(height: 24),
         Row(
@@ -851,6 +920,8 @@ class _StatsSubViewState extends State<_StatsSubView> {
                 CupertinoIcons.music_albums_fill),
           ],
         ),
+        const SizedBox(height: 16),
+        GenreMultiRingChart(records: filtered),
         const SizedBox(height: 16),
         GlassContainer(
           borderRadius: 20,

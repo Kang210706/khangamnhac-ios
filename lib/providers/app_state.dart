@@ -133,6 +133,14 @@ class AppState extends ChangeNotifier {
   bool _dynamicPlayerBgEnabled = true;
   int _settingsUpdatedAt = 0;
 
+  String? _userAvatarPath;
+  bool _eqEnabled = false;
+  String _eqPreset = 'Mặc định';
+  List<double> _eqBands = [0, 0, 0, 0, 0];
+
+  String _searchCategory = 'music';
+  List<Track> _searchPodcasts = [];
+
   AuthUserProfile? _authUser;
   CloudSyncStatus _syncStatus = CloudSyncStatus.idle;
   StreamSubscription<AuthState>? _authSub;
@@ -219,6 +227,12 @@ class AppState extends ChangeNotifier {
   bool get skipSponsorIntroEnabled => _skipSponsorIntroEnabled;
   bool get autoplayRadioEnabled => _autoplayRadioEnabled;
   bool get dynamicPlayerBgEnabled => _dynamicPlayerBgEnabled;
+  String? get userAvatarPath => _userAvatarPath;
+  bool get eqEnabled => _eqEnabled;
+  String get eqPreset => _eqPreset;
+  List<double> get eqBands => List.unmodifiable(_eqBands);
+  String get searchCategory => _searchCategory;
+  List<Track> get searchPodcasts => _searchPodcasts;
   bool get isLoadingRadioQueue => _isLoadingRadioQueue;
   SleepTimerState get sleepTimerState => _sleepTimer.state;
   AuthUserProfile? get authUser => _authUser;
@@ -453,6 +467,12 @@ class AppState extends ChangeNotifier {
     _autoplayRadioEnabled = prefs.getBool(_kAutoplayRadioKey) ?? true;
     _dynamicPlayerBgEnabled = prefs.getBool(_kDynamicPlayerBgKey) ?? true;
     _settingsUpdatedAt = prefs.getInt(_kSettingsUpdatedAtKey) ?? 0;
+    _userAvatarPath = HiveCacheService.getUserAvatarPathSync();
+    final eq = HiveCacheService.getEqConfigSync();
+    _eqEnabled = eq.enabled;
+    _eqPreset = eq.preset;
+    _eqBands = List<double>.from(eq.bands);
+    audioHandler.applyEqualizer(enabled: _eqEnabled, bands: _eqBands);
 
     _likedSongs = _decodeTrackList(prefs.getString(_kLikedSongsKey));
     _history = _decodeTrackList(prefs.getString(_kHistoryKey));
@@ -762,9 +782,11 @@ class AppState extends ChangeNotifier {
       final results = await Future.wait([
         MusicApiService.getHomeShelves(),
         MusicApiService.fetchNewOfficialAlbums(),
+        MusicApiService.fetchNewVPopReleases(),
       ]);
       final shelves = results[0] as List<Playlist>;
       final albums = results[1] as List<AlbumSummary>;
+      final newReleases = results[2] as List<Track>;
       final fallbackPool = shelves.expand((s) => s.tracks).toList();
       final recs = await RecommendationService.buildRecommendations(
         userId: _authUser?.id,
@@ -773,11 +795,25 @@ class AppState extends ChangeNotifier {
         likedSongs: _likedSongs,
         fallbackPool: fallbackPool,
       );
+      final prioritized = <Track>[];
+      final seenRecIds = <String>{};
+      for (final t in newReleases) {
+        if (MusicApiService.isTopCurrentVPopArtist(t) &&
+            seenRecIds.add(t.id)) {
+          prioritized.add(t);
+          if (prioritized.length >= 4) break;
+        }
+      }
+      for (final t in recs) {
+        if (seenRecIds.add(t.id)) {
+          prioritized.add(t);
+        }
+      }
       if (shelves.isNotEmpty) {
         _homeShelves = shelves;
       }
-      if (recs.isNotEmpty) {
-        _recommendedTracks = recs;
+      if (prioritized.isNotEmpty) {
+        _recommendedTracks = prioritized;
       }
       if (albums.isNotEmpty) {
         _homeAlbums = albums;
@@ -1024,6 +1060,71 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  Future<void> setUserAvatarPath(String? path) async {
+    _userAvatarPath = path;
+    notifyListeners();
+    await HiveCacheService.saveUserAvatarPath(path);
+  }
+
+  void setEqEnabled(bool enabled) {
+    HapticFeedback.selectionClick();
+    _eqEnabled = enabled;
+    notifyListeners();
+    audioHandler.applyEqualizer(enabled: _eqEnabled, bands: _eqBands);
+    unawaited(
+      HiveCacheService.saveEqConfig(
+        enabled: _eqEnabled,
+        preset: _eqPreset,
+        bands: _eqBands,
+      ),
+    );
+  }
+
+  void setEqPreset(String presetName, List<double> bands) {
+    HapticFeedback.selectionClick();
+    _eqPreset = presetName;
+    _eqBands = bands.take(5).toList();
+    if (!_eqEnabled && presetName != 'Mặc định') {
+      _eqEnabled = true;
+    }
+    notifyListeners();
+    audioHandler.applyEqualizer(enabled: _eqEnabled, bands: _eqBands);
+    unawaited(
+      HiveCacheService.saveEqConfig(
+        enabled: _eqEnabled,
+        preset: _eqPreset,
+        bands: _eqBands,
+      ),
+    );
+  }
+
+  void setEqBand(int index, double gainDb) {
+    if (index < 0 || index >= 5) return;
+    _eqPreset = 'Tùy chỉnh';
+    _eqBands = List<double>.from(_eqBands);
+    _eqBands[index] = gainDb.clamp(-6.0, 6.0);
+    if (!_eqEnabled) _eqEnabled = true;
+    notifyListeners();
+    audioHandler.applyEqualizer(enabled: _eqEnabled, bands: _eqBands);
+    unawaited(
+      HiveCacheService.saveEqConfig(
+        enabled: _eqEnabled,
+        preset: _eqPreset,
+        bands: _eqBands,
+      ),
+    );
+  }
+
+  void setSearchCategory(String category) {
+    if (_searchCategory == category) return;
+    HapticFeedback.selectionClick();
+    _searchCategory = category;
+    notifyListeners();
+    if (_searchQuery.trim().isNotEmpty) {
+      unawaited(performSearch(_searchQuery));
+    }
+  }
+
   Future<void> performSearch(String query, {bool saveToHistory = false}) async {
     final trimmed = query.trim();
     if (trimmed.isEmpty) return;
@@ -1032,15 +1133,22 @@ class AppState extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final res = await MusicApiService.searchMusic(
-        trimmed,
-        preferredArtists: _buildPreferredArtists(),
-      );
-      if (_searchQuery.trim() == trimmed) {
-        _searchTracks = res.tracks;
-        _searchArtists = res.artists;
-        _searchAlbums = res.albums;
-        _searchPlaylists = res.playlists;
+      if (_searchCategory == 'podcast') {
+        final podcasts = await MusicApiService.searchPodcasts(trimmed);
+        if (_searchQuery.trim() == trimmed) {
+          _searchPodcasts = podcasts;
+        }
+      } else {
+        final res = await MusicApiService.searchMusic(
+          trimmed,
+          preferredArtists: _buildPreferredArtists(),
+        );
+        if (_searchQuery.trim() == trimmed) {
+          _searchTracks = res.tracks;
+          _searchArtists = res.artists;
+          _searchAlbums = res.albums;
+          _searchPlaylists = res.playlists;
+        }
       }
     } finally {
       _isSearching = false;

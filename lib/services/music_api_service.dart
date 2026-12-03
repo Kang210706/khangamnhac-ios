@@ -21,6 +21,24 @@ class SearchResponse {
   });
 }
 
+class ArtistProfileData {
+  final String id;
+  final String name;
+  final String artworkUrl;
+  final String subscribers;
+  final List<Track> songs;
+  final List<AlbumSummary> albums;
+
+  const ArtistProfileData({
+    required this.id,
+    required this.name,
+    required this.artworkUrl,
+    this.subscribers = '',
+    this.songs = const [],
+    this.albums = const [],
+  });
+}
+
 class _ScoredCandidate {
   final Track track;
   final int viewCount;
@@ -452,13 +470,47 @@ class MusicApiService {
     return [];
   }
 
+  static const List<String> topCurrentVPopArtists = [
+    'sơn tùng m-tp',
+    'son tung',
+    'hieuthuhai',
+    'soobin',
+    'rpt mck',
+    'mck',
+    'tlinh',
+    'wren evans',
+    'dương domic',
+    'duong domic',
+    'quang hùng masterd',
+    'quang hung masterd',
+    'rhyder',
+    'obito',
+    'low g',
+    'vũ.',
+    'amee',
+    'mono',
+    'phương mỹ chi',
+    'phuong my chi',
+    'hòa minzy',
+    'hoa minzy',
+    'trúc nhân',
+    'truc nhan',
+    'hngle',
+    'buitruonglinh',
+  ];
+
+  static bool isTopCurrentVPopArtist(Track track) {
+    final hay = '${track.artist} ${track.title}'.toLowerCase();
+    return topCurrentVPopArtists.any((a) => hay.contains(a));
+  }
+
   static Future<List<Track>> fetchVietnamTrendingVPop() async {
     const queries = [
-      'HIEUTHUHAI hit mới nhất',
-      'V-Pop Gen Z trending 2025 2026',
-      'nhạc trẻ việt nam hot nhất tik tok 2026',
-      'hngle SOOBIN Dương Domic RPT MCK Wren Evans',
-      'Quang Hùng MasterD Rhyder Dangrangto tlinh Obito',
+      'Top 50 Nhạc Việt Mới Nhất Thịnh Hành',
+      'V-Pop Thịnh Hành Việt Nam',
+      'Sơn Tùng M-TP SOOBIN HIEUTHUHAI Vũ.',
+      'Wren Evans tlinh Quang Hùng MasterD Phương Mỹ Chi',
+      'Dương Domic RPT MCK Rhyder Obito Low G',
     ];
 
     final results = await Future.wait(
@@ -566,16 +618,65 @@ class MusicApiService {
     return rssUs.isNotEmpty ? rssUs : _fallbackGlobalTracks;
   }
 
+  static Future<List<Track>> fetchNewVPopReleases() async {
+    const queries = [
+      'Nhạc Việt Mới Ra Mắt 2026 Official',
+      'Sơn Tùng M-TP HIEUTHUHAI SOOBIN RPT MCK mới nhất',
+      'Dương Domic Quang Hùng MasterD Rhyder tlinh Wren Evans mới',
+      'Vũ. AMEE MONO Phương Mỹ Chi Hòa Minzy Trúc Nhân buitruonglinh',
+    ];
+    final results = await Future.wait(
+      queries.map(
+        (q) => _searchYouTubeMusicSongs(
+          q,
+          preferredArtists: const {},
+          prefersVietnamese: true,
+          gl: 'VN',
+          hl: 'vi',
+        ),
+      ),
+    );
+
+    final merged = <Track>[];
+    final seenIds = <String>{};
+    final seenTitles = <String>{};
+    for (final list in results) {
+      for (final c in list) {
+        final t = c.track;
+        if (!isVietnameseVPopTrack(t)) continue;
+        if (!passesStrictOfficialFilter(t)) continue;
+        if (!passesEraFreshnessFilter(t)) continue;
+        final titleKey = _normalizeSongBaseKey(t.title);
+        if (seenIds.contains(t.id) ||
+            (titleKey.isNotEmpty && seenTitles.contains(titleKey))) {
+          continue;
+        }
+        seenIds.add(t.id);
+        if (titleKey.isNotEmpty) seenTitles.add(titleKey);
+        merged.add(t);
+      }
+    }
+
+    merged.sort((a, b) {
+      final aTop = isTopCurrentVPopArtist(a) ? 1 : 0;
+      final bTop = isTopCurrentVPopArtist(b) ? 1 : 0;
+      return bTop.compareTo(aTop);
+    });
+    return merged.take(16).toList();
+  }
+
   static Future<List<Track>> fetchVietnamesePodcasts() async {
     const queries = [
       'Vietcetera Have A Sip podcast',
       'Tri Kỷ Cảm Xúc Đắp Chăn Nằm Nghe Tun Kể podcast',
       'Giang Ơi Radio Sunhuyn Podcast The Present Writer',
-      'HIEU.TV Mây Podcast',
+      'HIEU.TV Amateur Psychology Spiderum podcast',
+      'Mây Podcast Lên Thuyền Đi Bít Tất podcast',
+      'Podcast kể chuyện đêm khuya chữa lành tài chính',
     ];
 
     final results = await Future.wait(
-      queries.map((q) => _searchPodcastEpisodes(q)),
+      queries.map((q) => _searchPodcastEpisodes(q, maxDurationSec: 10800)),
     );
 
     final merged = <Track>[];
@@ -584,14 +685,39 @@ class MusicApiService {
       for (final t in list) {
         if (seenIds.add(t.id)) {
           merged.add(t);
-          if (merged.length >= 24) return merged;
+          if (merged.length >= 36) return merged;
         }
       }
     }
     return merged;
   }
 
-  static Future<List<Track>> _searchPodcastEpisodes(String query) async {
+  static Future<List<Track>> searchPodcasts(String query) async {
+    final cleaned = query.trim();
+    if (cleaned.isEmpty) return const [];
+    final q = cleaned.toLowerCase().contains('podcast')
+        ? cleaned
+        : '$cleaned podcast';
+    final results = await Future.wait([
+      _searchPodcastEpisodes(q, maxDurationSec: 10800, limit: 14),
+      if (q != cleaned)
+        _searchPodcastEpisodes(cleaned, maxDurationSec: 10800, limit: 10),
+    ]);
+    final merged = <Track>[];
+    final seen = <String>{};
+    for (final list in results) {
+      for (final t in list) {
+        if (seen.add(t.id)) merged.add(t);
+      }
+    }
+    return merged;
+  }
+
+  static Future<List<Track>> _searchPodcastEpisodes(
+    String query, {
+    int maxDurationSec = 10800,
+    int limit = 8,
+  }) async {
     try {
       final res = await _dio.post<dynamic>(
         'https://www.youtube.com/youtubei/v1/search?prettyPrint=false',
@@ -645,7 +771,9 @@ class MusicApiService {
             final lengthText =
                 (vr['lengthText']?['simpleText'] ?? '').toString();
             final duration = _parseDurationText(lengthText);
-            if (duration >= 180 && duration <= 7200 && title.trim().isNotEmpty) {
+            if (duration >= 180 &&
+                duration <= maxDurationSec &&
+                title.trim().isNotEmpty) {
               final thumbs = vr['thumbnail']?['thumbnails'];
               String thumbUrl = 'https://i.ytimg.com/vi/$vid/hqdefault.jpg';
               if (thumbs is List && thumbs.isNotEmpty && thumbs.last is Map) {
@@ -675,7 +803,7 @@ class MusicApiService {
       }
 
       walk(root['contents']);
-      return episodes.take(6).toList();
+      return episodes.take(limit).toList();
     } catch (_) {
       return const [];
     }
@@ -1720,6 +1848,432 @@ class MusicApiService {
     } catch (_) {
       return const [];
     }
+  }
+
+  static const List<String> _nonArtistChannelKeywords = [
+    'entertainment',
+    'records',
+    'media',
+    'production',
+    'music network',
+    'lyrics',
+    'lyric',
+    'studio',
+    'company',
+    'pops music',
+    'yeah1',
+    'metub',
+    'bh media',
+    '1989s',
+    'm-tp entertainment',
+    'space speakers label',
+    'st.319',
+    's-music',
+    'official channel',
+    'vevo',
+    'topic',
+    'channel',
+    'compilation',
+    'nonstop',
+  ];
+
+  static bool isOfficialRealArtistName(String name) {
+    final lower = name.trim().toLowerCase();
+    if (lower.isEmpty || lower == 'unknown artist' || lower == 'youtube music') {
+      return false;
+    }
+    return !_nonArtistChannelKeywords.any((k) => lower.contains(k));
+  }
+
+  static String extractRealArtistQuery(
+    String rawArtist, {
+    String? fallbackTitle,
+  }) {
+    final parts = rawArtist
+        .split(RegExp(r'[,&•/×xX]|feat\.?|ft\.?', caseSensitive: false))
+        .map((s) => s.replaceAll(' - Topic', '').trim())
+        .where((s) => s.isNotEmpty)
+        .toList();
+
+    for (final part in parts) {
+      if (isOfficialRealArtistName(part)) {
+        return part;
+      }
+    }
+
+    if (fallbackTitle != null && fallbackTitle.trim().isNotEmpty) {
+      final t = fallbackTitle.trim();
+      final dashParts = t.split(RegExp(r'\s[-–—|]\s'));
+      if (dashParts.length >= 2) {
+        for (final seg in dashParts.reversed) {
+          final clean = seg
+              .replaceAll(RegExp(r'\(.*?\)|\[.*?\]'), '')
+              .trim();
+          if (clean.length >= 2 &&
+              clean.length <= 36 &&
+              isOfficialRealArtistName(clean)) {
+            return clean;
+          }
+        }
+      }
+    }
+
+    return parts.isNotEmpty ? parts.first : rawArtist.trim();
+  }
+
+  static Future<ArtistSearchResult?> resolveOfficialArtist(
+    String rawArtist, {
+    String? fallbackTitle,
+  }) async {
+    final query = extractRealArtistQuery(
+      rawArtist,
+      fallbackTitle: fallbackTitle,
+    );
+    if (query.isEmpty) return null;
+
+    try {
+      final res = await _dio.post<dynamic>(
+        'https://music.youtube.com/youtubei/v1/search?prettyPrint=false',
+        options: Options(
+          headers: const {
+            'Content-Type': 'application/json',
+            'Origin': 'https://music.youtube.com',
+            'Referer': 'https://music.youtube.com/',
+            'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+          },
+          receiveTimeout: const Duration(seconds: 5),
+        ),
+        data: {
+          'context': {
+            'client': {
+              'clientName': 'WEB_REMIX',
+              'clientVersion': '1.20240724.01.00',
+              'hl': 'vi',
+              'gl': 'VN',
+            },
+          },
+          'query': query,
+          'params': 'EgWKAQIgAWoKEAMQBBAJEAoQBQ%3D%3D',
+        },
+      );
+
+      final root = res.data;
+      if (root is! Map) return null;
+
+      final candidates = <ArtistSearchResult>[];
+
+      void walk(dynamic node) {
+        if (node is List) {
+          for (final item in node) {
+            walk(item);
+          }
+          return;
+        }
+        if (node is! Map) return;
+        final item = node['musicResponsiveListItemRenderer'];
+        if (item is Map) {
+          final browseId = (item['navigationEndpoint']?['browseEndpoint']
+                  ?['browseId'] ??
+              '')
+              .toString();
+          if (browseId.startsWith('UC')) {
+            final flex = item['flexColumns'];
+            String name = '';
+            String subs = '';
+            if (flex is List && flex.isNotEmpty) {
+              final r0 = flex[0]?['musicResponsiveListItemFlexColumnRenderer']
+                  ?['text']?['runs'];
+              if (r0 is List && r0.isNotEmpty) {
+                name = r0.map((e) => (e['text'] ?? '').toString()).join().trim();
+              }
+              if (flex.length > 1) {
+                final r1 = flex[1]?['musicResponsiveListItemFlexColumnRenderer']
+                    ?['text']?['runs'];
+                if (r1 is List && r1.isNotEmpty) {
+                  subs =
+                      r1.map((e) => (e['text'] ?? '').toString()).join().trim();
+                }
+              }
+            }
+            if (name.isNotEmpty && isOfficialRealArtistName(name)) {
+              final thumbs = item['thumbnail']?['musicThumbnailRenderer']
+                  ?['thumbnail']?['thumbnails'];
+              String avatar = kFallbackArtwork;
+              if (thumbs is List && thumbs.isNotEmpty && thumbs.last is Map) {
+                final rawUrl = (thumbs.last['url'] ?? '').toString();
+                if (rawUrl.startsWith('http')) {
+                  avatar = HighResArtworkHelper.upgrade(rawUrl, size: 720);
+                }
+              }
+              candidates.add(
+                ArtistSearchResult(
+                  id: browseId,
+                  name: name,
+                  avatar: avatar,
+                  subscribers: subs,
+                ),
+              );
+            }
+          }
+          return;
+        }
+        for (final v in node.values) {
+          if (v is Map || v is List) walk(v);
+        }
+      }
+
+      walk(root['contents']);
+      if (candidates.isEmpty) return null;
+
+      final qLower = query.toLowerCase();
+      candidates.sort((a, b) {
+        final aExact = a.name.toLowerCase() == qLower ? 2 : (a.name.toLowerCase().contains(qLower) ? 1 : 0);
+        final bExact = b.name.toLowerCase() == qLower ? 2 : (b.name.toLowerCase().contains(qLower) ? 1 : 0);
+        return bExact.compareTo(aExact);
+      });
+      return candidates.first;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<ArtistProfileData> fetchArtistProfileRealTime(
+    String artistName, {
+    String? browseId,
+    String? fallbackTrackTitle,
+  }) async {
+    String resolvedId = browseId ?? '';
+    String resolvedName = extractRealArtistQuery(
+      artistName,
+      fallbackTitle: fallbackTrackTitle,
+    );
+    String avatarUrl = kFallbackArtwork;
+    String subscribers = '';
+
+    if (!resolvedId.startsWith('UC')) {
+      final found = await resolveOfficialArtist(
+        artistName,
+        fallbackTitle: fallbackTrackTitle,
+      );
+      if (found != null) {
+        resolvedId = found.id;
+        resolvedName = found.name;
+        avatarUrl = found.avatar;
+        subscribers = found.subscribers ?? '';
+      }
+    }
+
+    final songs = <Track>[];
+    final albums = <AlbumSummary>[];
+    final seenSongIds = <String>{};
+    final seenAlbumIds = <String>{};
+
+    if (resolvedId.startsWith('UC')) {
+      try {
+        final res = await _dio.post<dynamic>(
+          'https://music.youtube.com/youtubei/v1/browse?prettyPrint=false',
+          options: Options(
+            headers: const {
+              'Content-Type': 'application/json',
+              'Origin': 'https://music.youtube.com',
+              'Referer': 'https://music.youtube.com/',
+              'User-Agent':
+                  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36',
+            },
+            receiveTimeout: const Duration(seconds: 6),
+          ),
+          data: {
+            'context': {
+              'client': {
+                'clientName': 'WEB_REMIX',
+                'clientVersion': '1.20240724.01.00',
+                'hl': 'vi',
+                'gl': 'VN',
+              },
+            },
+            'browseId': resolvedId,
+          },
+        );
+
+        final root = res.data;
+        if (root is Map) {
+          final header = root['header']?['musicImmersiveHeaderRenderer'] ??
+              root['header']?['musicVisualHeaderRenderer'];
+          if (header is Map) {
+            final titleRuns = header['title']?['runs'];
+            if (titleRuns is List && titleRuns.isNotEmpty) {
+              final hName =
+                  titleRuns.map((r) => (r['text'] ?? '').toString()).join().trim();
+              if (hName.isNotEmpty) resolvedName = hName;
+            }
+            final subRuns = header['subscriptionButton']
+                ?['subscribeButtonRenderer']?['subscriberCountText']?['runs'];
+            if (subRuns is List && subRuns.isNotEmpty) {
+              subscribers =
+                  subRuns.map((r) => (r['text'] ?? '').toString()).join().trim();
+            }
+            final hThumbs = header['thumbnail']?['musicThumbnailRenderer']
+                ?['thumbnail']?['thumbnails'] ??
+                header['foregroundThumbnail']?['musicThumbnailRenderer']
+                ?['thumbnail']?['thumbnails'];
+            if (hThumbs is List && hThumbs.isNotEmpty && hThumbs.last is Map) {
+              final raw = (hThumbs.last['url'] ?? '').toString();
+              if (raw.startsWith('http')) {
+                avatarUrl = HighResArtworkHelper.upgrade(raw, size: 1080);
+              }
+            }
+          }
+
+          void walk(dynamic node) {
+            if (node is List) {
+              for (final child in node) {
+                walk(child);
+              }
+              return;
+            }
+            if (node is! Map) return;
+
+            final listItem = node['musicResponsiveListItemRenderer'];
+            if (listItem is Map) {
+              final vid = extractValidVideoId(
+                listItem['playlistItemData']?['videoId']?.toString() ??
+                    listItem['overlay']?['musicItemThumbnailOverlayRenderer']
+                        ?['content']?['musicPlayButtonRenderer']
+                        ?['playNavigationEndpoint']?['watchEndpoint']
+                        ?['videoId']
+                        ?.toString(),
+              );
+              if (vid != null && seenSongIds.add(vid)) {
+                final flex = listItem['flexColumns'];
+                String title = '';
+                String albumName = resolvedName;
+                if (flex is List && flex.isNotEmpty) {
+                  final r0 = flex[0]?['musicResponsiveListItemFlexColumnRenderer']
+                      ?['text']?['runs'];
+                  if (r0 is List && r0.isNotEmpty) {
+                    title = r0.map((e) => (e['text'] ?? '').toString()).join().trim();
+                  }
+                  if (flex.length > 2) {
+                    final r2 = flex[2]?['musicResponsiveListItemFlexColumnRenderer']
+                        ?['text']?['runs'];
+                    if (r2 is List && r2.isNotEmpty) {
+                      final a = r2.map((e) => (e['text'] ?? '').toString()).join().trim();
+                      if (a.isNotEmpty) albumName = a;
+                    }
+                  }
+                }
+                final thumbs = listItem['thumbnail']?['musicThumbnailRenderer']
+                    ?['thumbnail']?['thumbnails'];
+                String thumbUrl = 'https://i.ytimg.com/vi/$vid/hqdefault.jpg';
+                if (thumbs is List && thumbs.isNotEmpty && thumbs.last is Map) {
+                  final raw = (thumbs.last['url'] ?? '').toString();
+                  if (raw.startsWith('http')) {
+                    thumbUrl = HighResArtworkHelper.upgrade(raw, size: 600);
+                  }
+                }
+                if (title.isNotEmpty) {
+                  songs.add(
+                    Track(
+                      id: vid,
+                      title: cleanTrackTitle(title),
+                      artist: resolvedName,
+                      album: albumName,
+                      artworkUrl: thumbUrl,
+                      duration: 210,
+                    ),
+                  );
+                }
+              }
+              return;
+            }
+
+            final twoRow = node['musicTwoRowItemRenderer'];
+            if (twoRow is Map) {
+              final bId = (twoRow['navigationEndpoint']?['browseEndpoint']
+                      ?['browseId'] ??
+                  '')
+                  .toString();
+              if (bId.startsWith('MPREb_') && seenAlbumIds.add(bId)) {
+                final titleRuns = twoRow['title']?['runs'];
+                final aTitle = titleRuns is List
+                    ? titleRuns.map((r) => (r['text'] ?? '').toString()).join().trim()
+                    : '';
+                final subRuns = twoRow['subtitle']?['runs'];
+                final subText = subRuns is List
+                    ? subRuns.map((r) => (r['text'] ?? '').toString()).join().trim()
+                    : '';
+                final yearMatch = RegExp(r'\b(20\d{2}|19\d{2})\b').firstMatch(subText);
+                final thumbs = twoRow['thumbnailRenderer']
+                    ?['musicThumbnailRenderer']?['thumbnail']?['thumbnails'];
+                String thumbUrl = avatarUrl;
+                if (thumbs is List && thumbs.isNotEmpty && thumbs.last is Map) {
+                  final raw = (thumbs.last['url'] ?? '').toString();
+                  if (raw.startsWith('http')) {
+                    thumbUrl = HighResArtworkHelper.upgrade(raw, size: 720);
+                  }
+                }
+                if (aTitle.isNotEmpty) {
+                  albums.add(
+                    AlbumSummary(
+                      id: bId,
+                      title: aTitle,
+                      artist: resolvedName,
+                      artworkUrl: thumbUrl,
+                      year: yearMatch?.group(1),
+                    ),
+                  );
+                }
+              }
+              return;
+            }
+
+            for (final v in node.values) {
+              if (v is Map || v is List) walk(v);
+            }
+          }
+
+          walk(root['contents']);
+        }
+      } catch (_) {}
+    }
+
+    if (songs.length < 10) {
+      final extraSongs = await _searchYouTubeMusicSongs(
+        resolvedName,
+        preferredArtists: {resolvedName.toLowerCase()},
+        prefersVietnamese: _vietnameseRegex.hasMatch(resolvedName),
+      );
+      for (final c in extraSongs) {
+        final t = c.track;
+        if (!passesStrictOfficialFilter(t)) continue;
+        if (seenSongIds.add(t.id)) {
+          songs.add(t);
+          if (songs.length >= 30) break;
+        }
+      }
+    }
+
+    if (albums.isEmpty) {
+      final extraAlbums = await _searchAlbumsInnerTube(resolvedName);
+      for (final a in extraAlbums) {
+        if (a.id.startsWith('MPREb_') && seenAlbumIds.add(a.id)) {
+          albums.add(a);
+          if (albums.length >= 12) break;
+        }
+      }
+    }
+
+    return ArtistProfileData(
+      id: resolvedId.isNotEmpty ? resolvedId : 'artist:${resolvedName.toLowerCase()}',
+      name: resolvedName,
+      artworkUrl: avatarUrl != kFallbackArtwork
+          ? avatarUrl
+          : (songs.isNotEmpty ? songs.first.artworkUrl : kFallbackArtwork),
+      subscribers: subscribers,
+      songs: songs,
+      albums: albums,
+    );
   }
 
   static const List<Track> _fallbackVPopTracks = [

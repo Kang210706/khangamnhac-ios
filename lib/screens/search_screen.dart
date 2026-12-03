@@ -8,6 +8,7 @@ import '../theme/app_theme.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/track_widgets.dart';
 import 'album_detail_screen.dart';
+import 'artist_profile_screen.dart';
 import 'now_playing_screen.dart';
 
 class SearchScreen extends ConsumerStatefulWidget {
@@ -79,7 +80,9 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                                 fontSize: 14,
                               ),
                               decoration: InputDecoration(
-                                hintText: 'Bài hát, nghệ sĩ, playlist...',
+                                hintText: state.searchCategory == 'podcast'
+                                    ? 'Tìm tập hoặc kênh Podcast...'
+                                    : 'Bài hát, nghệ sĩ, album...',
                                 hintStyle: TextStyle(
                                   color: p.textSecondary,
                                   fontSize: 14,
@@ -110,7 +113,48 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                             ),
                           ),
                         ),
-                        if (state.searchQuery.trim().isNotEmpty) ...[
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          width: double.infinity,
+                          child: CupertinoSlidingSegmentedControl<String>(
+                            groupValue: state.searchCategory,
+                            backgroundColor: p.isLight
+                                ? Colors.black.withValues(alpha: 0.06)
+                                : const Color(0xFF1C1C1E),
+                            thumbColor: p.isLight
+                                ? Colors.white
+                                : const Color(0xFF2C2C2E),
+                            onValueChanged: (val) {
+                              if (val != null) {
+                                state.setSearchCategory(val);
+                              }
+                            },
+                            children: const {
+                              'music': Padding(
+                                padding: EdgeInsets.symmetric(vertical: 7),
+                                child: Text(
+                                  'Âm nhạc',
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                              'podcast': Padding(
+                                padding: EdgeInsets.symmetric(vertical: 7),
+                                child: Text(
+                                  'Podcast',
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                              ),
+                            },
+                          ),
+                        ),
+                        if (state.searchCategory == 'music' &&
+                            state.searchQuery.trim().isNotEmpty) ...[
                           const SizedBox(height: 12),
                           SingleChildScrollView(
                             scrollDirection: Axis.horizontal,
@@ -319,6 +363,38 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
       );
     }
 
+    if (state.searchCategory == 'podcast') {
+      if (state.isSearching && state.searchPodcasts.isEmpty) {
+        return Center(child: CircularProgressIndicator(color: p.accent));
+      }
+      if (state.searchPodcasts.isEmpty) {
+        return Center(
+          child: Text(
+            'Không tìm thấy tập Podcast phù hợp.',
+            style: TextStyle(color: p.textSecondary, fontSize: 14),
+          ),
+        );
+      }
+      return ListView.separated(
+        physics: const BouncingScrollPhysics(
+          parent: AlwaysScrollableScrollPhysics(),
+        ),
+        padding: EdgeInsets.fromLTRB(hPad, 8, hPad, 150),
+        itemCount: state.searchPodcasts.length,
+        separatorBuilder: (_, __) => Divider(
+          height: 0.5,
+          thickness: 0.5,
+          indent: 74,
+          color: p.border,
+        ),
+        itemBuilder: (_, i) => TrackTile(
+          track: state.searchPodcasts[i],
+          contextQueue: state.searchPodcasts,
+          appleMusicStyle: true,
+        ),
+      );
+    }
+
     if (state.isSearching && state.searchTracks.isEmpty) {
       return Center(
         child: CircularProgressIndicator(color: p.accent),
@@ -490,9 +566,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
               margin: const EdgeInsets.only(bottom: 10),
               padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
               onTap: () {
-                _controller.text = artist.name;
-                state.performSearch(artist.name, saveToHistory: true);
-                setState(() {});
+                HapticFeedback.lightImpact();
+                openArtistProfileScreen(
+                  context,
+                  artistName: artist.name,
+                  browseId: artist.id.startsWith('UC') ? artist.id : null,
+                  initialArtworkUrl: artist.avatar,
+                );
               },
               builder: (_, __) => Row(
                 children: [

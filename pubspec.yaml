@@ -25,6 +25,7 @@ dependencies:
   cached_network_image: ^3.4.1
   palette_generator: ^0.3.3+7
   just_audio_windows: ^0.2.4
+  image_picker: ^1.1.2
 
 dev_dependencies:
   flutter_test:

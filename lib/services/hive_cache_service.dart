@@ -243,7 +243,7 @@ class HiveCacheService {
     await _streamUrlBox?.delete(videoId);
   }
 
-  static const int _homeFeedCacheVersion = 4;
+  static const int _homeFeedCacheVersion = 5;
 
   static ({
     List<Playlist> shelves,
@@ -277,7 +277,7 @@ class HiveCacheService {
       final updatedAt = (box.get('updatedAt') as num?)?.toInt() ?? 0;
       final isFresh = updatedAt > 0 &&
           (DateTime.now().millisecondsSinceEpoch - updatedAt) <
-              const Duration(hours: 2).inMilliseconds;
+              const Duration(minutes: 30).inMilliseconds;
       final shelves = shelvesRaw is String && shelvesRaw.isNotEmpty
           ? (jsonDecode(shelvesRaw) as List)
               .whereType<Map>()
@@ -656,5 +656,45 @@ class HiveCacheService {
     if (overflowCount > 0) {
       await box.deleteAll(keys.take(overflowCount).toList());
     }
+  }
+
+  static String? getUserAvatarPathSync() {
+    final raw = _remoteConfigBox?.get('user_avatar_path');
+    return raw is String && raw.isNotEmpty ? raw : null;
+  }
+
+  static Future<void> saveUserAvatarPath(String? path) async {
+    if (_remoteConfigBox == null) return;
+    if (path == null || path.isEmpty) {
+      await _remoteConfigBox!.delete('user_avatar_path');
+    } else {
+      await _remoteConfigBox!.put('user_avatar_path', path);
+    }
+  }
+
+  static ({bool enabled, String preset, List<double> bands}) getEqConfigSync() {
+    final box = _remoteConfigBox;
+    if (box == null) {
+      return (enabled: false, preset: 'Mặc định', bands: const [0, 0, 0, 0, 0]);
+    }
+    final enabled = box.get('eq_enabled') == true;
+    final preset = (box.get('eq_preset') as String?) ?? 'Mặc định';
+    final rawBands = box.get('eq_bands');
+    final bands = rawBands is List && rawBands.length == 5
+        ? rawBands.map((e) => (e is num ? e.toDouble() : 0.0)).toList()
+        : <double>[0, 0, 0, 0, 0];
+    return (enabled: enabled, preset: preset, bands: bands);
+  }
+
+  static Future<void> saveEqConfig({
+    required bool enabled,
+    required String preset,
+    required List<double> bands,
+  }) async {
+    final box = _remoteConfigBox;
+    if (box == null) return;
+    await box.put('eq_enabled', enabled);
+    await box.put('eq_preset', preset);
+    await box.put('eq_bands', bands);
   }
 }

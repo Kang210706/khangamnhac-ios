@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
+import '../widgets/equalizer_sheet.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/khang_logo.dart';
 import '../widgets/sleep_timer_sheet.dart';
@@ -197,7 +198,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       ),
                     ),
                   _SettingsNavRow(
-                    icon: CupertinoIcons.moon_zzz,
+                    icon: Icons.graphic_eq_rounded,
+                    title: 'Bộ chỉnh âm (Equalizer)',
+                    trailingText: state.eqEnabled ? state.eqPreset : 'Tắt',
+                    trailingHighlight: state.eqEnabled,
+                    onTap: () => showEqualizerSheet(context),
+                  ),
+                  _SettingsNavRow(
+                    icon: CupertinoIcons.moon_zzz_fill,
                     title: 'Hẹn giờ đi ngủ',
                     trailingText: state.sleepTimerState.isActive
                         ? state.sleepTimerState.formattedLabel
@@ -361,7 +369,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                                 ),
                               ),
                               Text(
-                                'Phiên bản 2.0 • Apple Liquid Glass Edition',
+                                'Phiên bản 2.0',
                                 style: TextStyle(
                                   fontSize: 12.5,
                                   color: p.textSecondary,

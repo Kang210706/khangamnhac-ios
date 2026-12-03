@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -7,9 +8,9 @@ import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/glass_components.dart';
-import '../widgets/khang_logo.dart';
 import '../widgets/track_widgets.dart';
 import 'album_detail_screen.dart';
+import 'user_profile_screen.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
   final VoidCallback? onOpenStats;
@@ -55,6 +56,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final likedSongs = ref.watch(
       appStateProvider.select((s) => s.likedSongs),
     );
+    final avatarPath = ref.watch(
+      appStateProvider.select((s) => s.userAvatarPath),
+    );
+    final userName = ref.watch(
+      appStateProvider.select((s) => s.authUser?.displayName ?? 'K'),
+    );
+    final hasLocalAvatar =
+        avatarPath != null && avatarPath.isNotEmpty && File(avatarPath).existsSync();
 
     final vnShelf = homeShelves
         .where((s) => s.id == 'rss-vn-songs')
@@ -154,12 +163,52 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         children: [
                           Row(
                             children: [
-                              const KhangLogo(size: 38, borderRadius: 10),
+                              GestureDetector(
+                                onTap: () {
+                                  HapticFeedback.lightImpact();
+                                  openUserProfileScreen(context);
+                                },
+                                child: Container(
+                                  width: 38,
+                                  height: 38,
+                                  decoration: BoxDecoration(
+                                    shape: BoxShape.circle,
+                                    color: p.accent.withValues(alpha: 0.16),
+                                    border: Border.all(
+                                      color: p.accent.withValues(alpha: 0.55),
+                                      width: 1.4,
+                                    ),
+                                  ),
+                                  child: ClipOval(
+                                    child: hasLocalAvatar
+                                        ? Image.file(
+                                            File(avatarPath),
+                                            fit: BoxFit.cover,
+                                            width: 38,
+                                            height: 38,
+                                          )
+                                        : Center(
+                                            child: Text(
+                                              userName.isNotEmpty
+                                                  ? userName[0].toUpperCase()
+                                                  : 'K',
+                                              style: TextStyle(
+                                                fontFamily:
+                                                    AppleTypography.displayFont,
+                                                fontSize: 16,
+                                                fontWeight: FontWeight.w800,
+                                                color: p.accent,
+                                              ),
+                                            ),
+                                          ),
+                                  ),
+                                ),
+                              ),
                               const SizedBox(width: 11),
                               const Expanded(
                                 child: ShimmerGradientTitle(
                                   text: 'Khang Music',
-                                  fontSize: 29,
+                                  fontSize: 28,
                                 ),
                               ),
                               _HeaderQuickAction(
@@ -169,7 +218,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                               ),
                               const SizedBox(width: 8),
                               _HeaderQuickAction(
-                                icon: CupertinoIcons.settings,
+                                icon: CupertinoIcons.settings_solid,
                                 tooltip: 'Cài đặt',
                                 onTap: widget.onOpenSettings,
                               ),

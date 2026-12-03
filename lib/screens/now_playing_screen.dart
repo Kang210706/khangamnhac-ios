@@ -8,9 +8,11 @@ import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../services/lyrics_service.dart';
 import '../theme/app_theme.dart';
+import '../widgets/equalizer_sheet.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/sleep_timer_sheet.dart';
 import '../widgets/track_widgets.dart';
+import 'artist_profile_screen.dart';
 
 Future<void> openNowPlayingSheet(BuildContext context) {
   return Navigator.of(context).push(
@@ -158,10 +160,10 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
 
   void _onArtHorizontalDragEnd(DragEndDetails details) {
     final v = details.primaryVelocity ?? 0;
-    if (v > 300 || _artSwipeDx.value > 48) {
+    if (v < -300 || _artSwipeDx.value < -48) {
       HapticFeedback.lightImpact();
       ref.read(appStateProvider).skipNext();
-    } else if (v < -300 || _artSwipeDx.value < -48) {
+    } else if (v > 300 || _artSwipeDx.value > 48) {
       HapticFeedback.lightImpact();
       ref.read(appStateProvider).skipPrevious();
     }
@@ -193,6 +195,9 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
       appStateProvider.select((s) => s.queue.length),
     );
     final sleepTimer = ref.watch(sleepTimerProvider);
+    final eqEnabled = ref.watch(
+      appStateProvider.select((s) => s.eqEnabled),
+    );
     final dynamicBg = ref.watch(
       appStateProvider.select((s) => s.dynamicPlayerBgEnabled),
     );
@@ -214,7 +219,20 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
     return GestureDetector(
       behavior: HitTestBehavior.translucent,
       onVerticalDragUpdate: widget.onHeaderDragUpdate,
-      onVerticalDragEnd: widget.onHeaderDragEnd,
+      onVerticalDragEnd: (details) {
+        final v = details.primaryVelocity ?? 0;
+        if (v < -550 && !_showLyrics) {
+          HapticFeedback.lightImpact();
+          openArtistProfileScreen(
+            context,
+            artistName: track.artist,
+            fallbackTrackTitle: track.title,
+            initialArtworkUrl: track.artworkUrl,
+          );
+          return;
+        }
+        widget.onHeaderDragEnd(details);
+      },
       child: ClipRRect(
         borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
         child: Stack(
@@ -453,11 +471,38 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                     ],
                                   ),
                                   const SizedBox(height: 3),
-                                  Text(
-                                    track.artist,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: AppleTypography.nowPlayingArtist(),
+                                  GestureDetector(
+                                    behavior: HitTestBehavior.opaque,
+                                    onTap: () {
+                                      HapticFeedback.selectionClick();
+                                      openArtistProfileScreen(
+                                        context,
+                                        artistName: track.artist,
+                                        fallbackTrackTitle: track.title,
+                                        initialArtworkUrl: track.artworkUrl,
+                                      );
+                                    },
+                                    child: Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Flexible(
+                                          child: Text(
+                                            track.artist,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: AppleTypography
+                                                .nowPlayingArtist(),
+                                          ),
+                                        ),
+                                        const SizedBox(width: 3),
+                                        Icon(
+                                          CupertinoIcons.chevron_forward,
+                                          size: 13,
+                                          color: Colors.white
+                                              .withValues(alpha: 0.55),
+                                        ),
+                                      ],
+                                    ),
                                   ),
                                 ],
                               ),
@@ -556,7 +601,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                           children: [
                             _nowPlayingActionPill(
                               icon: CupertinoIcons.quote_bubble_fill,
-                              label: 'Lời bài hát',
+                              label: 'Lời',
                               active: _showLyrics,
                               onTap: () {
                                 HapticFeedback.lightImpact();
@@ -564,9 +609,16 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                               },
                             ),
                             _nowPlayingActionPill(
+                              icon: Icons.graphic_eq_rounded,
+                              label: 'EQ',
+                              active: eqEnabled,
+                              accentColor: p.accent,
+                              onTap: () => showEqualizerSheet(context),
+                            ),
+                            _nowPlayingActionPill(
                               icon: sleepTimer.isActive
-                                  ? Icons.timer_outlined
-                                  : Icons.bedtime_outlined,
+                                  ? Icons.timer_rounded
+                                  : Icons.bedtime_rounded,
                               label: sleepTimer.isActive
                                   ? sleepTimer.formattedLabel
                                   : 'Hẹn giờ',
@@ -578,7 +630,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                               },
                             ),
                             _nowPlayingActionPill(
-                              icon: CupertinoIcons.list_bullet,
+                              icon: Icons.queue_music_rounded,
                               label: 'Chờ ($queueLength)',
                               active: false,
                               onTap: () {
@@ -936,49 +988,79 @@ class _TrackScrubberWidgetState extends ConsumerState<TrackScrubberWidget> {
                     );
               },
               child: SizedBox(
-                height: 26,
-                child: Center(
-                  child: AnimatedContainer(
-                    duration: const Duration(milliseconds: 160),
-                    curve: Curves.easeOutCubic,
-                    height: _dragging ? 7.0 : 3.5,
-                    width: width,
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.22),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    alignment: Alignment.centerLeft,
-                    child: FractionallySizedBox(
-                      widthFactor: ratio,
-                      child: Container(
-                        decoration: BoxDecoration(
-                          color: _dragging
-                              ? Colors.white
-                              : Colors.white.withValues(alpha: 0.88),
-                          borderRadius: BorderRadius.circular(999),
+                height: 28,
+                child: Stack(
+                  alignment: Alignment.centerLeft,
+                  clipBehavior: Clip.none,
+                  children: [
+                    AnimatedContainer(
+                      duration: const Duration(milliseconds: 160),
+                      curve: Curves.easeOutCubic,
+                      height: _dragging ? 7.0 : 4.5,
+                      width: width,
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.28),
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      alignment: Alignment.centerLeft,
+                      child: FractionallySizedBox(
+                        widthFactor: ratio,
+                        child: Container(
+                          decoration: BoxDecoration(
+                            color: Colors.white,
+                            borderRadius: BorderRadius.circular(999),
+                            boxShadow: _dragging
+                                ? [
+                                    BoxShadow(
+                                      color:
+                                          Colors.white.withValues(alpha: 0.55),
+                                      blurRadius: 10,
+                                    ),
+                                  ]
+                                : null,
+                          ),
                         ),
                       ),
                     ),
-                  ),
+                    Positioned(
+                      left: (width * ratio - (_dragging ? 7.5 : 6.0))
+                          .clamp(0.0, (width - 12.0).clamp(0.0, width)),
+                      child: AnimatedContainer(
+                        duration: const Duration(milliseconds: 140),
+                        width: _dragging ? 15.0 : 12.0,
+                        height: _dragging ? 15.0 : 12.0,
+                        decoration: BoxDecoration(
+                          shape: BoxShape.circle,
+                          color: Colors.white,
+                          boxShadow: [
+                            BoxShadow(
+                              color: Colors.black.withValues(alpha: 0.35),
+                              blurRadius: 6,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
               ),
             );
           },
         ),
-        const SizedBox(height: 8),
+        const SizedBox(height: 6),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
             Text(
               formatDurationSeconds(currentSec.round()),
               style: AppleTypography.tabularTime(
-                Colors.white.withValues(alpha: 0.6),
+                Colors.white.withValues(alpha: 0.82),
               ),
             ),
             Text(
-              '-${formatDurationSeconds((totalSec - currentSec).clamp(0, totalSec).round())}',
+              formatDurationSeconds(totalSec.round()),
               style: AppleTypography.tabularTime(
-                Colors.white.withValues(alpha: 0.6),
+                Colors.white.withValues(alpha: 0.72),
               ),
             ),
           ],
@@ -1238,7 +1320,7 @@ class _AnimatedArtworkMeshBackgroundState
     WidgetsBinding.instance.addObserver(this);
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(seconds: 14),
+      duration: const Duration(milliseconds: 7500),
     )..repeat();
   }
 
@@ -1280,16 +1362,16 @@ class _AnimatedArtworkMeshBackgroundState
         builder: (context, _) {
           final theta = _controller.value * 2 * pi;
           final a1 = Alignment(
-            -0.55 + 0.32 * cos(theta),
-            -0.65 + 0.25 * sin(theta),
+            -0.45 + 0.45 * cos(theta),
+            -0.55 + 0.38 * sin(theta),
           );
           final a2 = Alignment(
-            0.55 + 0.30 * sin(theta + 1.4),
-            0.05 + 0.30 * cos(theta + 1.4),
+            0.45 + 0.42 * sin(theta + 1.4),
+            0.05 + 0.42 * cos(theta + 1.4),
           );
           final a3 = Alignment(
-            -0.2 + 0.35 * cos(theta + 3.1),
-            0.65 + 0.22 * sin(theta + 3.1),
+            -0.15 + 0.46 * cos(theta + 3.1),
+            0.55 + 0.34 * sin(theta + 3.1),
           );
 
           return DecoratedBox(
@@ -1301,9 +1383,9 @@ class _AnimatedArtworkMeshBackgroundState
                   decoration: BoxDecoration(
                     gradient: RadialGradient(
                       center: a1,
-                      radius: 1.05,
+                      radius: 1.08,
                       colors: [
-                        widget.dominant.withValues(alpha: 0.62),
+                        widget.dominant.withValues(alpha: 0.74),
                         widget.dominant.withValues(alpha: 0.0),
                       ],
                     ),
@@ -1313,9 +1395,9 @@ class _AnimatedArtworkMeshBackgroundState
                   decoration: BoxDecoration(
                     gradient: RadialGradient(
                       center: a2,
-                      radius: 0.95,
+                      radius: 0.98,
                       colors: [
-                        widget.vibrant.withValues(alpha: 0.45),
+                        widget.vibrant.withValues(alpha: 0.56),
                         widget.vibrant.withValues(alpha: 0.0),
                       ],
                     ),
@@ -1325,9 +1407,9 @@ class _AnimatedArtworkMeshBackgroundState
                   decoration: BoxDecoration(
                     gradient: RadialGradient(
                       center: a3,
-                      radius: 1.1,
+                      radius: 1.12,
                       colors: [
-                        widget.darkMuted.withValues(alpha: 0.55),
+                        widget.darkMuted.withValues(alpha: 0.62),
                         widget.darkMuted.withValues(alpha: 0.0),
                       ],
                     ),
