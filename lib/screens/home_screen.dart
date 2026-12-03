@@ -62,9 +62,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final globalShelf = homeShelves
         .where((s) => s.id == 'rss-us-songs')
         .firstOrNull;
+    final podcastShelf = homeShelves
+        .where((s) => s.id == 'vn-podcasts')
+        .firstOrNull;
 
     final trendingTracks = vnShelf?.tracks ?? const <Track>[];
     final globalTracks = globalShelf?.tracks ?? const <Track>[];
+    final podcastTracks = podcastShelf?.tracks ?? const <Track>[];
 
     final quickSix = <Track>[];
     final seenQuick = <String>{};
@@ -369,6 +373,17 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                 ),
                               ),
                             ],
+                          ),
+                        ),
+                      ),
+                    if (podcastTracks.isNotEmpty)
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
+                        sliver: SliverToBoxAdapter(
+                          child: _ShelfSection(
+                            title: 'Podcast & Tâm Sự',
+                            tracks: podcastTracks.take(10).toList(),
+                            isWide: isWide,
                           ),
                         ),
                       ),

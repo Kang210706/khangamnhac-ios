@@ -322,7 +322,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                               Expanded(
                                 child: _AlbumActionPill(
                                   icon: CupertinoIcons.play_fill,
-                                  label: 'Phát',
+                                  label: 'Phát tất cả',
                                   filled: true,
                                   accent: p.accent,
                                   foreground: p.accentContrast,
@@ -338,39 +338,62 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                         },
                                 ),
                               ),
-                              const SizedBox(width: 12),
+                              const SizedBox(width: 10),
                               Expanded(
                                 child: _AlbumActionPill(
-                                  icon: isDownloadingAlbum
-                                      ? CupertinoIcons.xmark_circle_fill
-                                      : (isFullyDownloaded
-                                          ? CupertinoIcons.checkmark_circle_fill
-                                          : CupertinoIcons
-                                              .arrow_down_circle_fill),
-                                  label: isDownloadingAlbum
-                                      ? 'Đang tải ${dlProgress.completed}/${dlProgress.total} bài...'
-                                      : (isFullyDownloaded
-                                          ? 'Đã tải đủ'
-                                          : 'Tải Album'),
+                                  icon: CupertinoIcons.shuffle,
+                                  label: 'Ngẫu nhiên',
                                   filled: false,
-                                  accent: isFullyDownloaded
-                                      ? const Color(0xFF34D399)
-                                      : p.accent,
-                                  foreground: isFullyDownloaded
-                                      ? const Color(0xFF34D399)
-                                      : p.textPrimary,
+                                  accent: p.accent,
+                                  foreground: p.textPrimary,
                                   onTap: tracks.isEmpty
                                       ? null
                                       : () {
-                                          if (isDownloadingAlbum) {
-                                            state.cancelAlbumDownload(_albumId);
-                                          } else if (!isFullyDownloaded) {
-                                            state.downloadAlbum(effectiveAlbum);
-                                          }
+                                          HapticFeedback.lightImpact();
+                                          final shuffled =
+                                              List<Track>.from(tracks)
+                                                ..shuffle();
+                                          state.playTrack(
+                                            shuffled.first,
+                                            contextQueue: shuffled,
+                                          );
+                                          openNowPlayingSheet(context);
                                         },
                                 ),
                               ),
                             ],
+                          ),
+                          const SizedBox(height: 10),
+                          SizedBox(
+                            width: double.infinity,
+                            child: _AlbumActionPill(
+                              icon: isDownloadingAlbum
+                                  ? CupertinoIcons.xmark_circle_fill
+                                  : (isFullyDownloaded
+                                      ? CupertinoIcons.checkmark_circle_fill
+                                      : CupertinoIcons.arrow_down_circle_fill),
+                              label: isDownloadingAlbum
+                                  ? 'Đang tải ${dlProgress.completed}/${dlProgress.total} bài (${((dlProgress.completed / (dlProgress.total == 0 ? 1 : dlProgress.total)) * 100).round()}%)'
+                                  : (isFullyDownloaded
+                                      ? 'Đã tải đủ album'
+                                      : 'Tải Album'),
+                              filled: false,
+                              accent: isFullyDownloaded
+                                  ? const Color(0xFF34D399)
+                                  : p.accent,
+                              foreground: isFullyDownloaded
+                                  ? const Color(0xFF34D399)
+                                  : p.textPrimary,
+                              onTap: tracks.isEmpty
+                                  ? null
+                                  : () {
+                                      if (isDownloadingAlbum) {
+                                        state.cancelAlbumDownload(_albumId);
+                                      } else if (!isFullyDownloaded) {
+                                        state.downloadAlbum(effectiveAlbum);
+                                      }
+                                    },
+                            ),
                           ),
                         ],
                       ),

@@ -470,47 +470,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
         return false;
       }
 
-      _isPlayerAActive = !_isPlayerAActive;
       _fadingOutPlayer = outgoing;
-      _standbyTrackId = null;
-      _standbyReady = false;
-      _activeTrack = track;
-      _activeSourceLabel = _standbySourceLabel;
-      _preloadedSignaledTrackId = null;
-      _expectingPlay = true;
-      _lastOpenAt = DateTime.now();
-      _loggedFirstFrame = true;
-      debugPrint(
-        '[CommercialStream] ${track.id} | Source: $_activeSourceLabel | First audio frame in 0ms',
-      );
-      _position = incoming.position;
-      _duration = incoming.duration ??
-          (track.duration > 0
-              ? Duration(seconds: track.duration)
-              : Duration.zero);
-      _buffered = incoming.bufferedPosition;
-      _cancelStallWatchdog();
-      _emitBuffering(false);
-      _emitPlaying(true);
-
-      mediaItem.add(
-        MediaItem(
-          id: track.id,
-          title: track.title,
-          artist: track.artist,
-          album: track.album,
-          duration: _duration > Duration.zero ? _duration : null,
-          artUri: Uri.tryParse(track.artworkUrl),
-        ),
-      );
-      if (!_positionCtrl.isClosed) _positionCtrl.add(_position);
-      if (_duration > Duration.zero && !_durationCtrl.isClosed) {
-        _durationCtrl.add(_duration);
-      }
-      _broadcastState();
-
-      onAudibleSwap();
-
       final fadeDurationMs = isManualSwitch
           ? 250
           : (crossfadeSeconds * 1000).clamp(1000, 12000);
@@ -523,6 +483,44 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
         outgoingStartVol: outgoingStartVol,
         targetVol: targetVolume,
         durationMs: fadeDurationMs,
+        onCompleteSwap: () {
+          if (openGen != _openGeneration || _disposed) return;
+          _isPlayerAActive = !_isPlayerAActive;
+          _standbyTrackId = null;
+          _standbyReady = false;
+          _activeTrack = track;
+          _activeSourceLabel = _standbySourceLabel;
+          _preloadedSignaledTrackId = null;
+          _expectingPlay = true;
+          _lastOpenAt = DateTime.now();
+          _loggedFirstFrame = true;
+          _position = incoming.position;
+          _duration = incoming.duration ??
+              (track.duration > 0
+                  ? Duration(seconds: track.duration)
+                  : Duration.zero);
+          _buffered = incoming.bufferedPosition;
+          _cancelStallWatchdog();
+          _emitBuffering(false);
+          _emitPlaying(true);
+
+          mediaItem.add(
+            MediaItem(
+              id: track.id,
+              title: track.title,
+              artist: track.artist,
+              album: track.album,
+              duration: _duration > Duration.zero ? _duration : null,
+              artUri: Uri.tryParse(track.artworkUrl),
+            ),
+          );
+          if (!_positionCtrl.isClosed) _positionCtrl.add(_position);
+          if (_duration > Duration.zero && !_durationCtrl.isClosed) {
+            _durationCtrl.add(_duration);
+          }
+          _broadcastState();
+          onAudibleSwap();
+        },
       );
       return true;
     } catch (_) {
@@ -647,11 +645,11 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     required double outgoingStartVol,
     required double targetVol,
     required int durationMs,
+    void Function()? onCompleteSwap,
   }) {
     _crossfadeTimer?.cancel();
     const tickMs = 50;
-    final totalSteps = max(1, (durationMs / tickMs).round());
-    int step = 0;
+    final sw = Stopwatch()..start();
 
     _crossfadeTimer = Timer.periodic(
       const Duration(milliseconds: tickMs),
@@ -660,24 +658,25 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
           timer.cancel();
           return;
         }
-        step++;
-        final t = (step / totalSteps).clamp(0.0, 1.0);
-        final eased = Curves.easeInOut.transform(t);
-
-        final outVol = (outgoingStartVol * (1.0 - eased)).clamp(0.0, 1.0);
-        final inVol = (targetVol * eased).clamp(0.0, targetVol);
+        final t = (sw.elapsedMilliseconds / max(1, durationMs)).clamp(0.0, 1.0);
+        final outVol = (outgoingStartVol * Curves.easeInOut.transform(1.0 - t))
+            .clamp(0.0, 1.0);
+        final inVol =
+            (targetVol * Curves.easeInOut.transform(t)).clamp(0.0, targetVol);
 
         unawaited(outgoing.setVolume(outVol));
         unawaited(incoming.setVolume(inVol));
 
-        if (step >= totalSteps) {
+        if (t >= 1.0) {
           timer.cancel();
+          sw.stop();
           _crossfadeTimer = null;
           _fadingOutPlayer = null;
           unawaited(
             outgoing.stop().then((_) => outgoing.setVolume(1.0)),
           );
           unawaited(incoming.setVolume(targetVol));
+          onCompleteSwap?.call();
         }
       },
     );

@@ -8,10 +8,15 @@ import '../theme/app_theme.dart';
 import 'glass_components.dart';
 
 Future<void> showSleepTimerSheet(BuildContext context) {
+  final maxHeight = MediaQuery.sizeOf(context).height -
+      MediaQuery.viewPaddingOf(context).top -
+      24;
   return showModalBottomSheet<void>(
     context: context,
     backgroundColor: Colors.transparent,
     isScrollControlled: true,
+    useSafeArea: true,
+    constraints: BoxConstraints(maxHeight: maxHeight.clamp(320.0, 900.0)),
     builder: (_) => const _SleepTimerSheetBody(),
   );
 }
@@ -50,8 +55,9 @@ class _SleepTimerSheetBodyState extends ConsumerState<_SleepTimerSheetBody> {
           ),
         ),
         child: SafeArea(
-          top: false,
-          child: Padding(
+          top: true,
+          bottom: true,
+          child: SingleChildScrollView(
             padding: const EdgeInsets.fromLTRB(20, 12, 20, 20),
             child: Column(
               mainAxisSize: MainAxisSize.min,

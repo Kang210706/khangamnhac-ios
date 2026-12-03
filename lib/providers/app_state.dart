@@ -116,6 +116,7 @@ class AppState extends ChangeNotifier {
   static const String _kNormalizeVolumeKey = 'khang_normalize_volume';
   static const String _kSkipSponsorIntroKey = 'khang_skip_sponsor_intro';
   static const String _kAutoplayRadioKey = 'khang_autoplay_radio';
+  static const String _kDynamicPlayerBgKey = 'khang_dynamic_player_bg';
   static const String _kLikedSongsKey = 'khang_liked_songs';
   static const String _kPlaylistsKey = 'khang_custom_playlists';
   static const String _kHistoryKey = 'khang_history';
@@ -129,6 +130,7 @@ class AppState extends ChangeNotifier {
   bool _normalizeVolume = false;
   bool _skipSponsorIntroEnabled = true;
   bool _autoplayRadioEnabled = true;
+  bool _dynamicPlayerBgEnabled = true;
   int _settingsUpdatedAt = 0;
 
   AuthUserProfile? _authUser;
@@ -216,6 +218,7 @@ class AppState extends ChangeNotifier {
   bool get normalizeVolume => _normalizeVolume;
   bool get skipSponsorIntroEnabled => _skipSponsorIntroEnabled;
   bool get autoplayRadioEnabled => _autoplayRadioEnabled;
+  bool get dynamicPlayerBgEnabled => _dynamicPlayerBgEnabled;
   bool get isLoadingRadioQueue => _isLoadingRadioQueue;
   SleepTimerState get sleepTimerState => _sleepTimer.state;
   AuthUserProfile? get authUser => _authUser;
@@ -443,11 +446,12 @@ class AppState extends ChangeNotifier {
     _isLightTheme = prefs.getString(_kThemeKey) == 'light';
     _crossfadeEnabled = prefs.getBool(_kCrossfadeEnabledKey) ?? true;
     final savedDur = prefs.getInt(_kCrossfadeDurationKey) ?? 4;
-    _crossfadeDuration = [0, 3, 4, 5, 8, 10].contains(savedDur) ? savedDur : 4;
+    _crossfadeDuration = savedDur.clamp(0, 12);
     if (_crossfadeDuration == 0) _crossfadeEnabled = false;
     _normalizeVolume = prefs.getBool(_kNormalizeVolumeKey) ?? false;
     _skipSponsorIntroEnabled = prefs.getBool(_kSkipSponsorIntroKey) ?? true;
     _autoplayRadioEnabled = prefs.getBool(_kAutoplayRadioKey) ?? true;
+    _dynamicPlayerBgEnabled = prefs.getBool(_kDynamicPlayerBgKey) ?? true;
     _settingsUpdatedAt = prefs.getInt(_kSettingsUpdatedAtKey) ?? 0;
 
     _likedSongs = _decodeTrackList(prefs.getString(_kLikedSongsKey));
@@ -525,6 +529,7 @@ class AppState extends ChangeNotifier {
       prefs.setBool(_kNormalizeVolumeKey, _normalizeVolume),
       prefs.setBool(_kSkipSponsorIntroKey, _skipSponsorIntroEnabled),
       prefs.setBool(_kAutoplayRadioKey, _autoplayRadioEnabled),
+      prefs.setBool(_kDynamicPlayerBgKey, _dynamicPlayerBgEnabled),
       prefs.setInt(_kSettingsUpdatedAtKey, _settingsUpdatedAt),
       prefs.setString(
         _kLikedSongsKey,
@@ -812,14 +817,21 @@ class AppState extends ChangeNotifier {
   }
 
   void setCrossfadeDuration(int seconds) {
-    if (![0, 3, 4, 5, 8, 10].contains(seconds)) return;
+    final clamped = seconds.clamp(0, 12);
     HapticFeedback.selectionClick();
-    _crossfadeDuration = seconds;
-    _crossfadeEnabled = seconds > 0;
+    _crossfadeDuration = clamped;
+    _crossfadeEnabled = clamped > 0;
     _settingsUpdatedAt = DateTime.now().millisecondsSinceEpoch;
     notifyListeners();
     unawaited(_persistLocalLibrary());
     _triggerAutoCloudSync();
+  }
+
+  void setDynamicPlayerBgEnabled(bool enabled) {
+    HapticFeedback.selectionClick();
+    _dynamicPlayerBgEnabled = enabled;
+    notifyListeners();
+    unawaited(_persistLocalLibrary());
   }
 
   void setNormalizeVolume(bool enabled) {

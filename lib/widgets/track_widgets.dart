@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
+import '../utils/high_res_artwork.dart';
 import 'glass_components.dart';
 
 String formatDurationSeconds(int seconds) {
@@ -34,20 +35,22 @@ class ArtworkImage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final resolved = url.trim().isNotEmpty ? url : kFallbackArtwork;
     final computedCache = memCacheSize ??
         (size <= 64
             ? 120
             : (size <= 180 ? 280 : 500));
+    final upgradeSize = size >= 180 ? 1080 : 600;
+    final resolved = HighResArtworkHelper.upgrade(url, size: upgradeSize);
+    final fallbackUrl = HighResArtworkHelper.fallbackYoutubeThumb(resolved);
     final img = CachedNetworkImage(
       imageUrl: resolved,
       width: size,
       height: size,
       fit: BoxFit.cover,
-      filterQuality: FilterQuality.low,
+      filterQuality: FilterQuality.medium,
       memCacheWidth: computedCache,
       memCacheHeight: computedCache,
-      fadeInDuration: const Duration(milliseconds: 120),
+      fadeInDuration: const Duration(milliseconds: 200),
       placeholder: (_, __) => Container(
         width: size,
         height: size,
@@ -58,16 +61,39 @@ class ArtworkImage extends StatelessWidget {
           color: p.textSecondary,
         ),
       ),
-      errorWidget: (_, __, ___) => Container(
-        width: size,
-        height: size,
-        color: p.card,
-        child: Icon(
-          CupertinoIcons.music_note,
-          size: size * 0.4,
-          color: p.textSecondary,
-        ),
-      ),
+      errorWidget: (_, __, ___) {
+        if (fallbackUrl != resolved && fallbackUrl != kFallbackArtwork) {
+          return CachedNetworkImage(
+            imageUrl: fallbackUrl,
+            width: size,
+            height: size,
+            fit: BoxFit.cover,
+            filterQuality: FilterQuality.medium,
+            memCacheWidth: computedCache,
+            memCacheHeight: computedCache,
+            errorWidget: (_, __, ___) => Container(
+              width: size,
+              height: size,
+              color: p.card,
+              child: Icon(
+                CupertinoIcons.music_note,
+                size: size * 0.4,
+                color: p.textSecondary,
+              ),
+            ),
+          );
+        }
+        return Container(
+          width: size,
+          height: size,
+          color: p.card,
+          child: Icon(
+            CupertinoIcons.music_note,
+            size: size * 0.4,
+            color: p.textSecondary,
+          ),
+        );
+      },
     );
 
     return RepaintBoundary(

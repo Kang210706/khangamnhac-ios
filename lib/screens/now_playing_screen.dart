@@ -143,6 +143,30 @@ class NowPlayingScreen extends ConsumerStatefulWidget {
 
 class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
   bool _showLyrics = false;
+  final ValueNotifier<double> _artSwipeDx = ValueNotifier<double>(0.0);
+
+  @override
+  void dispose() {
+    _artSwipeDx.dispose();
+    super.dispose();
+  }
+
+  void _onArtHorizontalDragUpdate(DragUpdateDetails details) {
+    _artSwipeDx.value =
+        (_artSwipeDx.value + (details.primaryDelta ?? 0)).clamp(-60.0, 60.0);
+  }
+
+  void _onArtHorizontalDragEnd(DragEndDetails details) {
+    final v = details.primaryVelocity ?? 0;
+    if (v > 300 || _artSwipeDx.value > 48) {
+      HapticFeedback.lightImpact();
+      ref.read(appStateProvider).skipNext();
+    } else if (v < -300 || _artSwipeDx.value < -48) {
+      HapticFeedback.lightImpact();
+      ref.read(appStateProvider).skipPrevious();
+    }
+    _artSwipeDx.value = 0.0;
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -169,6 +193,9 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
       appStateProvider.select((s) => s.queue.length),
     );
     final sleepTimer = ref.watch(sleepTimerProvider);
+    final dynamicBg = ref.watch(
+      appStateProvider.select((s) => s.dynamicPlayerBgEnabled),
+    );
     final mesh = ref.watch(
       appStateProvider.select((s) => s.meshColors),
     );
@@ -193,23 +220,29 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
         child: Stack(
         children: [
           Positioned.fill(
-            child: AnimatedContainer(
-              duration: const Duration(milliseconds: 650),
-              curve: Curves.easeOutCubic,
-              decoration: BoxDecoration(
-                gradient: LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  stops: const [0.0, 0.48, 0.85, 1.0],
-                  colors: [
-                    Color.lerp(const Color(0xFF0A0A0D), dominant, 0.58)!,
-                    Color.lerp(const Color(0xFF0A0A0D), vibrant, 0.34)!,
-                    Color.lerp(const Color(0xFF0A0A0D), darkMuted, 0.42)!,
-                    const Color(0xFF0A0A0D),
-                  ],
-                ),
-              ),
-            ),
+            child: dynamicBg
+                ? AnimatedArtworkMeshBackground(
+                    dominant: dominant,
+                    vibrant: vibrant,
+                    darkMuted: darkMuted,
+                  )
+                : AnimatedContainer(
+                    duration: const Duration(milliseconds: 650),
+                    curve: Curves.easeOutCubic,
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        stops: const [0.0, 0.48, 0.85, 1.0],
+                        colors: [
+                          Color.lerp(const Color(0xFF0A0A0D), dominant, 0.58)!,
+                          Color.lerp(const Color(0xFF0A0A0D), vibrant, 0.34)!,
+                          Color.lerp(const Color(0xFF0A0A0D), darkMuted, 0.42)!,
+                          const Color(0xFF0A0A0D),
+                        ],
+                      ),
+                    ),
+                  ),
           ),
           const Positioned.fill(
             child: ColoredBox(color: Color(0x660A0A0D)),
@@ -305,58 +338,84 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                 ? const _SyncedLyricsView(
                                     key: ValueKey('lyrics'),
                                   )
-                                : Center(
+                                : GestureDetector(
                                     key: const ValueKey('artwork'),
-                                    child: RepaintBoundary(
-                                      child: AnimatedScale(
-                                        scale: isPlaying ? 1.0 : 0.84,
-                                        duration:
-                                            const Duration(milliseconds: 350),
-                                        curve: Curves.easeOutCubic,
-                                        child: AnimatedSwitcher(
-                                          duration:
-                                              const Duration(milliseconds: 240),
-                                          switchInCurve: Curves.easeOutCubic,
-                                          switchOutCurve: Curves.easeInCubic,
-                                          transitionBuilder:
-                                              (child, animation) {
-                                            final scaleAnim = Tween<double>(
-                                              begin: 0.95,
-                                              end: 1.0,
-                                            ).animate(animation);
-                                            return FadeTransition(
-                                              opacity: animation,
-                                              child: ScaleTransition(
-                                                scale: scaleAnim,
-                                                child: child,
-                                              ),
-                                            );
-                                          },
-                                          child: Container(
-                                            key: ValueKey<String>(track.id),
-                                            decoration: BoxDecoration(
-                                              borderRadius:
-                                                  BorderRadius.circular(16.0),
-                                              border: Border.all(
-                                                color: Colors.white
-                                                    .withValues(alpha: 0.14),
-                                                width: 1.0,
-                                              ),
-                                              boxShadow: [
-                                                BoxShadow(
-                                                  color: Colors.black.withValues(
-                                                    alpha: 0.32,
-                                                  ),
-                                                  blurRadius: 12,
-                                                  offset: const Offset(0, 6),
-                                                ),
-                                              ],
+                                    onHorizontalDragUpdate:
+                                        _onArtHorizontalDragUpdate,
+                                    onHorizontalDragEnd:
+                                        _onArtHorizontalDragEnd,
+                                    onHorizontalDragCancel: () =>
+                                        _artSwipeDx.value = 0.0,
+                                    child: Center(
+                                      child: ValueListenableBuilder<double>(
+                                        valueListenable: _artSwipeDx,
+                                        builder: (_, dx, child) =>
+                                            Transform.translate(
+                                          offset: Offset(dx * 0.55, 0),
+                                          child: child,
+                                        ),
+                                        child: RepaintBoundary(
+                                          child: AnimatedScale(
+                                            scale: isPlaying ? 1.0 : 0.84,
+                                            duration: const Duration(
+                                              milliseconds: 350,
                                             ),
-                                            child: ArtworkImage(
-                                              url: track.artworkUrl,
-                                              size: maxArtSize,
-                                              borderRadius: 15.0,
-                                              memCacheSize: 500,
+                                            curve: Curves.easeOutCubic,
+                                            child: AnimatedSwitcher(
+                                              duration: const Duration(
+                                                milliseconds: 240,
+                                              ),
+                                              switchInCurve:
+                                                  Curves.easeOutCubic,
+                                              switchOutCurve:
+                                                  Curves.easeInCubic,
+                                              transitionBuilder:
+                                                  (child, animation) {
+                                                final scaleAnim = Tween<double>(
+                                                  begin: 0.95,
+                                                  end: 1.0,
+                                                ).animate(animation);
+                                                return FadeTransition(
+                                                  opacity: animation,
+                                                  child: ScaleTransition(
+                                                    scale: scaleAnim,
+                                                    child: child,
+                                                  ),
+                                                );
+                                              },
+                                              child: Container(
+                                                key: ValueKey<String>(track.id),
+                                                decoration: BoxDecoration(
+                                                  borderRadius:
+                                                      BorderRadius.circular(
+                                                    16.0,
+                                                  ),
+                                                  border: Border.all(
+                                                    color: Colors.white
+                                                        .withValues(
+                                                      alpha: 0.14,
+                                                    ),
+                                                    width: 1.0,
+                                                  ),
+                                                  boxShadow: [
+                                                    BoxShadow(
+                                                      color: Colors.black
+                                                          .withValues(
+                                                        alpha: 0.32,
+                                                      ),
+                                                      blurRadius: 12,
+                                                      offset:
+                                                          const Offset(0, 6),
+                                                    ),
+                                                  ],
+                                                ),
+                                                child: ArtworkImage(
+                                                  url: track.artworkUrl,
+                                                  size: maxArtSize,
+                                                  borderRadius: 15.0,
+                                                  memCacheSize: 500,
+                                                ),
+                                              ),
                                             ),
                                           ),
                                         ),
@@ -941,6 +1000,7 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView> {
   final Map<int, GlobalKey> _lineKeys = {};
   int _lastActiveIdx = -1;
   int? _pendingSeekIdx;
+  bool _manualScrollPaused = false;
   Timer? _pendingSeekTimer;
 
   @override
@@ -956,7 +1016,7 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView> {
 
   void _scrollToIndex(int index, {bool force = false}) {
     if (index < 0) return;
-    if (!force && index == _lastActiveIdx) return;
+    if (!force && (_manualScrollPaused || index == _lastActiveIdx)) return;
     _lastActiveIdx = index;
 
     final ctx = _lineKeys[index]?.currentContext;
@@ -1025,25 +1085,90 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView> {
         }
       });
 
-      return ListView.builder(
-        controller: _lyricsScroll,
-        physics: const BouncingScrollPhysics(
-          parent: AlwaysScrollableScrollPhysics(),
-        ),
-        padding: const EdgeInsets.symmetric(vertical: 120),
-        itemCount: lyrics.synced.length,
-        itemBuilder: (_, idx) {
-          final line = lyrics.synced[idx];
-          return RepaintBoundary(
-            key: _keyForIndex(idx),
-            child: SyncedLyricsActiveLine(
-              line: line,
-              isActive: idx == activeIdx,
-              isPast: idx < activeIdx,
-              onTap: () => unawaited(_onTapLine(idx, line)),
+      return Stack(
+        children: [
+          NotificationListener<UserScrollNotification>(
+            onNotification: (n) {
+              if (!_manualScrollPaused) {
+                setState(() => _manualScrollPaused = true);
+              }
+              return false;
+            },
+            child: ListView.builder(
+              controller: _lyricsScroll,
+              physics: const BouncingScrollPhysics(
+                parent: AlwaysScrollableScrollPhysics(),
+              ),
+              padding: const EdgeInsets.symmetric(vertical: 120),
+              itemCount: lyrics.synced.length,
+              itemBuilder: (_, idx) {
+                final line = lyrics.synced[idx];
+                return RepaintBoundary(
+                  key: _keyForIndex(idx),
+                  child: SyncedLyricsActiveLine(
+                    line: line,
+                    isActive: idx == activeIdx,
+                    isPast: idx < activeIdx,
+                    onTap: () {
+                      if (_manualScrollPaused) {
+                        setState(() => _manualScrollPaused = false);
+                      }
+                      unawaited(_onTapLine(idx, line));
+                    },
+                  ),
+                );
+              },
             ),
-          );
-        },
+          ),
+          if (_manualScrollPaused)
+            Positioned(
+              bottom: 8,
+              left: 0,
+              right: 0,
+              child: Center(
+                child: GestureDetector(
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    setState(() => _manualScrollPaused = false);
+                    _scrollToIndex(activeIdx, force: true);
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.18),
+                      borderRadius: BorderRadius.circular(999),
+                      border: Border.all(
+                        color: Colors.white.withValues(alpha: 0.25),
+                        width: 0.8,
+                      ),
+                    ),
+                    child: const Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          CupertinoIcons.arrow_down_to_line,
+                          size: 13,
+                          color: Colors.white,
+                        ),
+                        SizedBox(width: 6),
+                        Text(
+                          'Tiếp tục cuộn tự động',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
       );
     }
 
@@ -1080,6 +1205,125 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView> {
             ),
           ),
         ],
+      ),
+    );
+  }
+}
+
+class AnimatedArtworkMeshBackground extends StatefulWidget {
+  final Color dominant;
+  final Color vibrant;
+  final Color darkMuted;
+
+  const AnimatedArtworkMeshBackground({
+    super.key,
+    required this.dominant,
+    required this.vibrant,
+    required this.darkMuted,
+  });
+
+  @override
+  State<AnimatedArtworkMeshBackground> createState() =>
+      _AnimatedArtworkMeshBackgroundState();
+}
+
+class _AnimatedArtworkMeshBackgroundState
+    extends State<AnimatedArtworkMeshBackground>
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
+  late final AnimationController _controller;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(seconds: 14),
+    )..repeat();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused ||
+        state == AppLifecycleState.inactive) {
+      _controller.stop();
+    } else if (state == AppLifecycleState.resumed && !_controller.isAnimating) {
+      _controller.repeat();
+    }
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return RepaintBoundary(
+      child: AnimatedBuilder(
+        animation: _controller,
+        builder: (context, _) {
+          final theta = _controller.value * 2 * pi;
+          final a1 = Alignment(
+            -0.55 + 0.32 * cos(theta),
+            -0.65 + 0.25 * sin(theta),
+          );
+          final a2 = Alignment(
+            0.55 + 0.30 * sin(theta + 1.4),
+            0.05 + 0.30 * cos(theta + 1.4),
+          );
+          final a3 = Alignment(
+            -0.2 + 0.35 * cos(theta + 3.1),
+            0.65 + 0.22 * sin(theta + 3.1),
+          );
+
+          return DecoratedBox(
+            decoration: const BoxDecoration(color: Color(0xFF0A0A0D)),
+            child: Stack(
+              fit: StackFit.expand,
+              children: [
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: RadialGradient(
+                      center: a1,
+                      radius: 1.05,
+                      colors: [
+                        widget.dominant.withValues(alpha: 0.62),
+                        widget.dominant.withValues(alpha: 0.0),
+                      ],
+                    ),
+                  ),
+                ),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: RadialGradient(
+                      center: a2,
+                      radius: 0.95,
+                      colors: [
+                        widget.vibrant.withValues(alpha: 0.45),
+                        widget.vibrant.withValues(alpha: 0.0),
+                      ],
+                    ),
+                  ),
+                ),
+                DecoratedBox(
+                  decoration: BoxDecoration(
+                    gradient: RadialGradient(
+                      center: a3,
+                      radius: 1.1,
+                      colors: [
+                        widget.darkMuted.withValues(alpha: 0.55),
+                        widget.darkMuted.withValues(alpha: 0.0),
+                      ],
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          );
+        },
       ),
     );
   }

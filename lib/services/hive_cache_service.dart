@@ -243,7 +243,7 @@ class HiveCacheService {
     await _streamUrlBox?.delete(videoId);
   }
 
-  static const int _homeFeedCacheVersion = 3;
+  static const int _homeFeedCacheVersion = 4;
 
   static ({
     List<Playlist> shelves,
