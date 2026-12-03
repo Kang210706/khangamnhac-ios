@@ -1,7 +1,7 @@
 import '../models/music_models.dart';
 
 class HighResArtworkHelper {
-  static String upgrade(String url, {int size = 1080}) {
+  static String upgrade(String url, {int size = 1200}) {
     final trimmed = url.trim();
     if (trimmed.isEmpty) return kFallbackArtwork;
 

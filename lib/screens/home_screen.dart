@@ -428,69 +428,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           ),
                         ),
                       ),
-                    if (trendingCount > 0) ...[
-                      SliverPadding(
-                        padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 10),
-                        sliver: SliverToBoxAdapter(
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                            children: [
-                              Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Text(
-                                    'BẢNG XẾP HẠNG',
-                                    style: TextStyle(
-                                      fontSize: 10.5,
-                                      fontWeight: FontWeight.w800,
-                                      letterSpacing: 1.4,
-                                      color: p.accent,
-                                    ),
-                                  ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    'Trending V-Pop',
-                                    style: AppleTypography.sectionTitle(
-                                      p.textPrimary,
-                                    ),
-                                  ),
-                                ],
-                              ),
-                              InteractiveFilterChip(
-                                label: 'Phát tất cả',
-                                selected: false,
-                                onTap: () {
-                                  HapticFeedback.lightImpact();
-                                  ref.read(appStateProvider).playTrack(
-                                        trendingTracks.first,
-                                        contextQueue: trendingTracks,
-                                      );
-                                },
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
+                    if (trendingCount > 0)
                       SliverPadding(
                         padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
-                        sliver: SliverList.separated(
-                          itemCount: trendingCount,
-                          separatorBuilder: (_, __) => Divider(
-                            height: 0.5,
-                            thickness: 0.5,
-                            indent: 74,
-                            endIndent: 12,
-                            color: dividerColor,
-                          ),
-                          itemBuilder: (_, idx) => TrackTile(
-                            track: trendingTracks[idx],
-                            contextQueue: trendingTracks,
-                            rankIndex: idx,
-                            appleMusicStyle: true,
+                        sliver: SliverToBoxAdapter(
+                          child: _DesktopTrendingVPopCard(
+                            tracks: trendingTracks,
                           ),
                         ),
                       ),
-                    ],
                     if (homeAlbums.isNotEmpty)
                       SliverPadding(
                         padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
@@ -1047,6 +993,196 @@ class _ShelfSection extends StatelessWidget {
             ),
           ),
       ],
+    );
+  }
+}
+
+class _DesktopTrendingVPopCard extends ConsumerStatefulWidget {
+  final List<Track> tracks;
+
+  const _DesktopTrendingVPopCard({required this.tracks});
+
+  @override
+  ConsumerState<_DesktopTrendingVPopCard> createState() =>
+      _DesktopTrendingVPopCardState();
+}
+
+class _DesktopTrendingVPopCardState
+    extends ConsumerState<_DesktopTrendingVPopCard> {
+  bool _expanded = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final isLight = p.isLight;
+    final currentId = ref.watch(currentTrackProvider.select((t) => t?.id));
+    final count = _expanded
+        ? widget.tracks.length.clamp(0, 10)
+        : widget.tracks.length.clamp(0, 5);
+    final visible = widget.tracks.take(count).toList();
+
+    return RepaintBoundary(
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
+        decoration: BoxDecoration(
+          color: isLight ? Colors.white : const Color(0xFF161618),
+          borderRadius: BorderRadius.circular(20),
+          border: Border.all(
+            color: isLight
+                ? Colors.black.withValues(alpha: 0.08)
+                : Colors.white.withValues(alpha: 0.08),
+            width: 0.8,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Text(
+                  'Trending V-Pop',
+                  style: TextStyle(
+                    fontFamily: AppleTypography.displayFont,
+                    fontSize: 18.5,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.35,
+                    color: p.textPrimary,
+                  ),
+                ),
+                GestureDetector(
+                  onTap: () {
+                    HapticFeedback.selectionClick();
+                    setState(() => _expanded = !_expanded);
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 10,
+                      vertical: 4,
+                    ),
+                    decoration: BoxDecoration(
+                      color: p.accent.withValues(alpha: 0.14),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      _expanded ? 'TOP 10 • Thu gọn' : 'TOP 05 • Xem thêm',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.5,
+                        color: p.accent,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            ...List.generate(visible.length, (idx) {
+              final track = visible[idx];
+              final active = currentId == track.id;
+              final rankStr = (idx + 1).toString().padLeft(2, '0');
+              return Column(
+                children: [
+                  Material(
+                    color: Colors.transparent,
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(10),
+                      onTap: () {
+                        HapticFeedback.lightImpact();
+                        ref.read(appStateProvider).playTrack(
+                              track,
+                              contextQueue: widget.tracks,
+                            );
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 7),
+                        child: Row(
+                          children: [
+                            SizedBox(
+                              width: 28,
+                              child: Text(
+                                rankStr,
+                                style: TextStyle(
+                                  fontFamily: AppleTypography.displayFont,
+                                  fontSize: 13.5,
+                                  fontWeight: FontWeight.w800,
+                                  color: idx < 3 ? p.accent : p.textSecondary,
+                                  fontFeatures: const [
+                                    FontFeature.tabularFigures(),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            ArtworkImage(
+                              url: track.artworkUrl,
+                              size: 44,
+                              borderRadius: 8,
+                              memCacheSize: 160,
+                            ),
+                            const SizedBox(width: 11),
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    track.title,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                      color: active ? p.accent : p.textPrimary,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 1.5),
+                                  Text(
+                                    track.artist,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: p.textSecondary,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(width: 8),
+                            Text(
+                              formatDurationSeconds(
+                                track.duration > 0 ? track.duration : 210,
+                              ),
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                color: p.textSecondary,
+                                fontFeatures: const [
+                                  FontFeature.tabularFigures(),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (idx < visible.length - 1)
+                    Divider(
+                      height: 0.5,
+                      thickness: 0.5,
+                      indent: 83,
+                      color: isLight
+                          ? Colors.black.withValues(alpha: 0.06)
+                          : Colors.white.withValues(alpha: 0.06),
+                    ),
+                ],
+              );
+            }),
+          ],
+        ),
+      ),
     );
   }
 }

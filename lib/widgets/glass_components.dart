@@ -391,6 +391,7 @@ class ShimmerGradientTitle extends StatefulWidget {
 class _ShimmerGradientTitleState extends State<ShimmerGradientTitle>
     with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _controller;
+  late final Animation<double> _sineAnim;
 
   @override
   void initState() {
@@ -398,8 +399,12 @@ class _ShimmerGradientTitleState extends State<ShimmerGradientTitle>
     WidgetsBinding.instance.addObserver(this);
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 2800),
-    )..repeat();
+      duration: const Duration(milliseconds: 2600),
+    )..repeat(reverse: true);
+    _sineAnim = CurvedAnimation(
+      parent: _controller,
+      curve: Curves.easeInOutSine,
+    );
   }
 
   @override
@@ -409,7 +414,7 @@ class _ShimmerGradientTitleState extends State<ShimmerGradientTitle>
     if (!enabled && _controller.isAnimating) {
       _controller.stop();
     } else if (enabled && !_controller.isAnimating) {
-      _controller.repeat();
+      _controller.repeat(reverse: true);
     }
   }
 
@@ -421,7 +426,7 @@ class _ShimmerGradientTitleState extends State<ShimmerGradientTitle>
     } else if (state == AppLifecycleState.resumed &&
         TickerMode.of(context) &&
         !_controller.isAnimating) {
-      _controller.repeat();
+      _controller.repeat(reverse: true);
     }
   }
 
@@ -437,29 +442,30 @@ class _ShimmerGradientTitleState extends State<ShimmerGradientTitle>
     final isLight = context.palette.isLight;
     final colors = isLight
         ? const [
-            Color(0xFF0284C7),
+            Color(0xFF0A84FF),
             Color(0xFF38BDF8),
             Color(0xFF0F172A),
-            Color(0xFF0284C7),
           ]
         : const [
-            Color(0xFF0EA5E9),
-            Color(0xFF7DD3FC),
+            Color(0xFF0A84FF),
+            Color(0xFF38BDF8),
             Color(0xFFFFFFFF),
-            Color(0xFF0EA5E9),
           ];
 
     return RepaintBoundary(
       child: AnimatedBuilder(
-        animation: _controller,
+        animation: _sineAnim,
         builder: (context, child) {
-          final slide = (_controller.value * 2.0) - 0.5;
+          final t = _sineAnim.value;
+          final beginX = -1.2 + t * 1.4;
+          final endX = 0.2 + t * 1.4;
           return ShaderMask(
             blendMode: BlendMode.srcIn,
             shaderCallback: (bounds) => LinearGradient(
-              begin: Alignment(slide - 1.0, -0.2),
-              end: Alignment(slide + 1.0, 0.2),
+              begin: Alignment(beginX, 0.0),
+              end: Alignment(endX, 0.0),
               colors: colors,
+              stops: const [0.0, 0.45, 1.0],
             ).createShader(bounds),
             child: child,
           );

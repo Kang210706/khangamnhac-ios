@@ -22,6 +22,7 @@ class ArtworkImage extends StatelessWidget {
   final double borderRadius;
   final bool isCircle;
   final int? memCacheSize;
+  final bool highQuality;
 
   const ArtworkImage({
     super.key,
@@ -30,24 +31,28 @@ class ArtworkImage extends StatelessWidget {
     this.borderRadius = 10,
     this.isCircle = false,
     this.memCacheSize,
+    this.highQuality = false,
   });
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final int? computedCache = memCacheSize ??
-        (size <= 64
-            ? 160
-            : (size <= 200 ? 420 : null));
-    final upgradeSize = size >= 180 ? 1080 : 600;
+    final int? computedCache = highQuality
+        ? null
+        : (memCacheSize ??
+            (size <= 64
+                ? 160
+                : (size <= 200 ? 420 : null)));
+    final upgradeSize = highQuality ? 1200 : (size >= 180 ? 1200 : 600);
     final resolved = HighResArtworkHelper.upgrade(url, size: upgradeSize);
     final fallbackUrl = HighResArtworkHelper.fallbackYoutubeThumb(resolved);
+    final fq = highQuality ? FilterQuality.high : FilterQuality.medium;
     final img = CachedNetworkImage(
       imageUrl: resolved,
       width: size,
       height: size,
       fit: BoxFit.cover,
-      filterQuality: FilterQuality.medium,
+      filterQuality: fq,
       memCacheWidth: computedCache,
       memCacheHeight: computedCache,
       fadeInDuration: const Duration(milliseconds: 200),
@@ -68,7 +73,7 @@ class ArtworkImage extends StatelessWidget {
             width: size,
             height: size,
             fit: BoxFit.cover,
-            filterQuality: FilterQuality.medium,
+            filterQuality: fq,
             memCacheWidth: computedCache,
             memCacheHeight: computedCache,
             errorWidget: (_, __, ___) => Container(

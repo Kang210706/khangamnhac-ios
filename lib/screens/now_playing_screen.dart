@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math';
 import 'package:flutter/cupertino.dart' hide RepeatMode;
 import 'package:flutter/material.dart' hide RepeatMode;
@@ -144,7 +145,6 @@ class NowPlayingScreen extends ConsumerStatefulWidget {
 }
 
 class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
-  bool _showLyrics = false;
   final ValueNotifier<double> _artSwipeDx = ValueNotifier<double>(0.0);
 
   @override
@@ -221,14 +221,9 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
       onVerticalDragUpdate: widget.onHeaderDragUpdate,
       onVerticalDragEnd: (details) {
         final v = details.primaryVelocity ?? 0;
-        if (v < -550 && !_showLyrics) {
+        if (v < -350) {
           HapticFeedback.lightImpact();
-          openArtistProfileScreen(
-            context,
-            artistName: track.artist,
-            fallbackTrackTitle: track.title,
-            initialArtworkUrl: track.artworkUrl,
-          );
+          _showLyricsSheet(context);
           return;
         }
         widget.onHeaderDragEnd(details);
@@ -263,7 +258,22 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                   ),
           ),
           const Positioned.fill(
-            child: ColoredBox(color: Color(0x660A0A0D)),
+            child: IgnorePointer(
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  gradient: LinearGradient(
+                    begin: Alignment.topCenter,
+                    end: Alignment.bottomCenter,
+                    colors: [
+                      Color(0x590A0A0D),
+                      Color(0x8C0A0A0D),
+                      Color(0xC70A0A0D),
+                    ],
+                    stops: [0.0, 0.55, 1.0],
+                  ),
+                ),
+              ),
+            ),
           ),
           Material(
             type: MaterialType.transparency,
@@ -350,20 +360,13 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                         ),
                         const SizedBox(height: 14),
                         Expanded(
-                          child: AnimatedSwitcher(
-                            duration: const Duration(milliseconds: 260),
-                            child: _showLyrics
-                                ? const _SyncedLyricsView(
-                                    key: ValueKey('lyrics'),
-                                  )
-                                : GestureDetector(
-                                    key: const ValueKey('artwork'),
-                                    onHorizontalDragUpdate:
-                                        _onArtHorizontalDragUpdate,
-                                    onHorizontalDragEnd:
-                                        _onArtHorizontalDragEnd,
-                                    onHorizontalDragCancel: () =>
-                                        _artSwipeDx.value = 0.0,
+                          child: GestureDetector(
+                            key: const ValueKey('artwork'),
+                            onHorizontalDragUpdate:
+                                _onArtHorizontalDragUpdate,
+                            onHorizontalDragEnd: _onArtHorizontalDragEnd,
+                            onHorizontalDragCancel: () =>
+                                _artSwipeDx.value = 0.0,
                                     child: Center(
                                       child: ValueListenableBuilder<double>(
                                         valueListenable: _artSwipeDx,
@@ -431,7 +434,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                                   url: track.artworkUrl,
                                                   size: maxArtSize,
                                                   borderRadius: 15.0,
-                                                  memCacheSize: 500,
+                                                  highQuality: true,
                                                 ),
                                               ),
                                             ),
@@ -440,7 +443,6 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                       ),
                                     ),
                                   ),
-                          ),
                         ),
                         const SizedBox(height: 20),
                         Row(
@@ -599,15 +601,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                         Row(
                           mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                           children: [
-                            _nowPlayingActionPill(
-                              icon: CupertinoIcons.quote_bubble_fill,
-                              label: 'Lời',
-                              active: _showLyrics,
-                              onTap: () {
-                                HapticFeedback.lightImpact();
-                                setState(() => _showLyrics = !_showLyrics);
-                              },
-                            ),
+                            _AirPlayButtonPill(accentColor: p.accent),
                             _nowPlayingActionPill(
                               icon: Icons.graphic_eq_rounded,
                               label: 'EQ',
@@ -640,7 +634,36 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                             ),
                           ],
                         ),
-                        const SizedBox(height: 16),
+                        const SizedBox(height: 12),
+                        GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onTap: () {
+                            HapticFeedback.lightImpact();
+                            _showLyricsSheet(context);
+                          },
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 4),
+                            child: Column(
+                              children: [
+                                Icon(
+                                  CupertinoIcons.chevron_up,
+                                  size: 14,
+                                  color: Colors.white.withValues(alpha: 0.45),
+                                ),
+                                const SizedBox(height: 1),
+                                Text(
+                                  'Vuốt lên để xem lời bài hát',
+                                  style: TextStyle(
+                                    fontSize: 11.5,
+                                    fontWeight: FontWeight.w600,
+                                    color: Colors.white.withValues(alpha: 0.52),
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        const SizedBox(height: 6),
                       ],
                     ),
                   ),
@@ -651,6 +674,81 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
         ],
       ),
     ),
+    );
+  }
+
+  void _showLyricsSheet(BuildContext context) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: Colors.transparent,
+      barrierColor: Colors.black.withValues(alpha: 0.62),
+      builder: (sheetCtx) {
+        return DraggableScrollableSheet(
+          initialChildSize: 0.86,
+          minChildSize: 0.45,
+          maxChildSize: 0.94,
+          expand: false,
+          builder: (_, __) => Container(
+            decoration: BoxDecoration(
+              color: const Color(0xF5101014),
+              borderRadius:
+                  const BorderRadius.vertical(top: Radius.circular(28)),
+              border: Border(
+                top: BorderSide(
+                  color: Colors.white.withValues(alpha: 0.14),
+                  width: 0.8,
+                ),
+              ),
+            ),
+            child: Column(
+              children: [
+                const SizedBox(height: 10),
+                Container(
+                  width: 38,
+                  height: 4.5,
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.28),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                ),
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 8, 12, 4),
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      const Text(
+                        'Lời bài hát',
+                        style: TextStyle(
+                          fontFamily: AppleTypography.displayFont,
+                          fontSize: 18,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.white,
+                        ),
+                      ),
+                      IconButton(
+                        icon: Icon(
+                          CupertinoIcons.chevron_down,
+                          color: Colors.white.withValues(alpha: 0.8),
+                          size: 20,
+                        ),
+                        onPressed: () => Navigator.of(sheetCtx).pop(),
+                      ),
+                    ],
+                  ),
+                ),
+                const Expanded(
+                  child: Padding(
+                    padding: EdgeInsets.symmetric(horizontal: 20),
+                    child: _SyncedLyricsView(),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -1071,7 +1169,7 @@ class _TrackScrubberWidgetState extends ConsumerState<TrackScrubberWidget> {
 }
 
 class _SyncedLyricsView extends ConsumerStatefulWidget {
-  const _SyncedLyricsView({super.key});
+  const _SyncedLyricsView();
 
   @override
   ConsumerState<_SyncedLyricsView> createState() => _SyncedLyricsViewState();
@@ -1354,71 +1452,166 @@ class _AnimatedArtworkMeshBackgroundState
     super.dispose();
   }
 
+  static Color _boostColor(Color c, {double satBoost = 0.22, double lightMin = 0.36}) {
+    final hsl = HSLColor.fromColor(c);
+    return hsl
+        .withSaturation((hsl.saturation + satBoost).clamp(0.35, 0.95))
+        .withLightness(hsl.lightness.clamp(lightMin, 0.64))
+        .toColor();
+  }
+
   @override
   Widget build(BuildContext context) {
-    return RepaintBoundary(
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (context, _) {
-          final theta = _controller.value * 2 * pi;
-          final a1 = Alignment(
-            -0.45 + 0.45 * cos(theta),
-            -0.55 + 0.38 * sin(theta),
-          );
-          final a2 = Alignment(
-            0.45 + 0.42 * sin(theta + 1.4),
-            0.05 + 0.42 * cos(theta + 1.4),
-          );
-          final a3 = Alignment(
-            -0.15 + 0.46 * cos(theta + 3.1),
-            0.55 + 0.34 * sin(theta + 3.1),
-          );
+    final c1 = _boostColor(widget.dominant, satBoost: 0.24, lightMin: 0.36);
+    final c2 = _boostColor(widget.vibrant, satBoost: 0.28, lightMin: 0.42);
+    final c3 = _boostColor(widget.darkMuted, satBoost: 0.20, lightMin: 0.28);
 
-          return DecoratedBox(
-            decoration: const BoxDecoration(color: Color(0xFF0A0A0D)),
-            child: Stack(
-              fit: StackFit.expand,
-              children: [
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: RadialGradient(
-                      center: a1,
-                      radius: 1.08,
-                      colors: [
-                        widget.dominant.withValues(alpha: 0.74),
-                        widget.dominant.withValues(alpha: 0.0),
-                      ],
-                    ),
-                  ),
-                ),
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: RadialGradient(
-                      center: a2,
-                      radius: 0.98,
-                      colors: [
-                        widget.vibrant.withValues(alpha: 0.56),
-                        widget.vibrant.withValues(alpha: 0.0),
-                      ],
-                    ),
-                  ),
-                ),
-                DecoratedBox(
-                  decoration: BoxDecoration(
-                    gradient: RadialGradient(
-                      center: a3,
-                      radius: 1.12,
-                      colors: [
-                        widget.darkMuted.withValues(alpha: 0.62),
-                        widget.darkMuted.withValues(alpha: 0.0),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
+    return RepaintBoundary(
+      child: CustomPaint(
+        painter: _ArtworkMeshPainter(
+          animation: _controller,
+          c1: c1,
+          c2: c2,
+          c3: c3,
+        ),
+        child: const SizedBox.expand(),
+      ),
+    );
+  }
+}
+
+class _ArtworkMeshPainter extends CustomPainter {
+  final Animation<double> animation;
+  final Color c1;
+  final Color c2;
+  final Color c3;
+
+  _ArtworkMeshPainter({
+    required this.animation,
+    required this.c1,
+    required this.c2,
+    required this.c3,
+  }) : super(repaint: animation);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final rect = Offset.zero & size;
+    canvas.drawRect(rect, Paint()..color = const Color(0xFF0A0A0D));
+
+    final theta = animation.value * 2 * pi;
+    final w = size.width;
+    final h = size.height;
+    final maxDim = max(w, h);
+
+    final blobs = [
+      (
+        Offset(w * (0.30 + 0.26 * cos(theta)), h * (0.24 + 0.18 * sin(theta))),
+        maxDim * 0.68,
+        c1.withValues(alpha: 0.82),
+      ),
+      (
+        Offset(
+          w * (0.72 + 0.24 * sin(theta + 1.4)),
+          h * (0.50 + 0.22 * cos(theta + 1.4)),
+        ),
+        maxDim * 0.62,
+        c2.withValues(alpha: 0.68),
+      ),
+      (
+        Offset(
+          w * (0.42 + 0.26 * cos(theta + 3.1)),
+          h * (0.78 + 0.16 * sin(theta + 3.1)),
+        ),
+        maxDim * 0.66,
+        c3.withValues(alpha: 0.72),
+      ),
+    ];
+
+    for (final (center, radius, color) in blobs) {
+      final paint = Paint()
+        ..blendMode = BlendMode.plus
+        ..shader = RadialGradient(
+          colors: [color, color.withValues(alpha: 0.0)],
+          stops: const [0.0, 1.0],
+        ).createShader(Rect.fromCircle(center: center, radius: radius));
+      canvas.drawCircle(center, radius, paint);
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _ArtworkMeshPainter oldDelegate) {
+    return oldDelegate.c1 != c1 || oldDelegate.c2 != c2 || oldDelegate.c3 != c3;
+  }
+}
+
+class _AirPlayButtonPill extends StatelessWidget {
+  final Color accentColor;
+
+  const _AirPlayButtonPill({required this.accentColor});
+
+  @override
+  Widget build(BuildContext context) {
+    if (Platform.isIOS) {
+      return Container(
+        height: 36,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.08),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.12),
+            width: 0.5,
+          ),
+        ),
+        child: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            SizedBox(
+              width: 24,
+              height: 24,
+              child: UiKitView(
+                viewType: 'khang_music/airplay_picker',
+                creationParamsCodec: StandardMessageCodec(),
+              ),
             ),
-          );
-        },
+            SizedBox(width: 4),
+            Text(
+              'Loa',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w600,
+                color: Colors.white70,
+              ),
+            ),
+          ],
+        ),
+      );
+    }
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: Colors.white.withValues(alpha: 0.12),
+          width: 0.5,
+        ),
+      ),
+      child: const Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.airplay_rounded, size: 15, color: Colors.white70),
+          SizedBox(width: 6),
+          Text(
+            'Loa',
+            style: TextStyle(
+              fontSize: 12.5,
+              fontWeight: FontWeight.w600,
+              color: Colors.white70,
+            ),
+          ),
+        ],
       ),
     );
   }

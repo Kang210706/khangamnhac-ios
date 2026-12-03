@@ -815,7 +815,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     await _playerB.stop();
   }
 
-  static const MethodChannel _eqChannel = MethodChannel('com.khangmusic.eq');
+  static const MethodChannel _eqChannel = MethodChannel('khang_music/native_eq');
 
   Future<void> applyEqualizer({
     required bool enabled,
@@ -824,11 +824,12 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     if (_disposed) return;
     if (Platform.isIOS) {
       unawaited(
-        _eqChannel.invokeMethod<void>('setEqualizer', {
-          'enabled': enabled,
-          'bands': bands,
-        }).catchError((_) {}),
+        _eqChannel.invokeMethod<void>('setEqEnabled', enabled).catchError((_) {}),
       );
+      unawaited(
+        _eqChannel.invokeMethod<void>('setBandGains', bands).catchError((_) {}),
+      );
+      return;
     }
     if (!enabled) {
       unawaited(_activePlayer.setVolume(1.0));

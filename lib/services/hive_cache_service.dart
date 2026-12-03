@@ -243,7 +243,7 @@ class HiveCacheService {
     await _streamUrlBox?.delete(videoId);
   }
 
-  static const int _homeFeedCacheVersion = 5;
+  static const int _homeFeedCacheVersion = 6;
 
   static ({
     List<Playlist> shelves,
@@ -277,7 +277,7 @@ class HiveCacheService {
       final updatedAt = (box.get('updatedAt') as num?)?.toInt() ?? 0;
       final isFresh = updatedAt > 0 &&
           (DateTime.now().millisecondsSinceEpoch - updatedAt) <
-              const Duration(minutes: 30).inMilliseconds;
+              const Duration(minutes: 15).inMilliseconds;
       final shelves = shelvesRaw is String && shelvesRaw.isNotEmpty
           ? (jsonDecode(shelvesRaw) as List)
               .whereType<Map>()

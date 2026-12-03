@@ -10,7 +10,7 @@ import 'package:path_provider/path_provider.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
-import '../widgets/glass_components.dart';
+import '../widgets/genre_multi_ring_chart.dart';
 import '../widgets/track_widgets.dart';
 import 'album_detail_screen.dart';
 import 'artist_profile_screen.dart';
@@ -76,320 +76,340 @@ class _UserProfileScreenState extends ConsumerState<UserProfileScreen> {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final isLight = p.isLight;
     final state = ref.watch(appStateProvider);
     final user = state.authUser;
     final avatarPath = state.userAvatarPath;
     final hasLocalAvatar =
         avatarPath != null && avatarPath.isNotEmpty && File(avatarPath).existsSync();
-    final displayName = user?.displayName ?? 'Người nghe Khang Music';
+    final displayName = user?.displayName ?? 'Khang Music';
+    final bgColor = isLight ? const Color(0xFFF2F2F7) : const Color(0xFF000000);
+    final dividerColor = isLight
+        ? const Color(0xFFC6C6C8).withValues(alpha: 0.65)
+        : const Color(0xFF2C2C2E);
+    const appleBlue = Color(0xFF0A84FF);
+    final recentGrid = state.history.take(8).toList();
 
     return Scaffold(
-      backgroundColor: p.canvas,
-      body: AmbientStudioBackdrop(
-        child: SafeArea(
-          bottom: false,
-          child: CustomScrollView(
-            physics: const BouncingScrollPhysics(
-              parent: AlwaysScrollableScrollPhysics(),
-            ),
-            slivers: [
-              SliverAppBar(
-                pinned: true,
-                backgroundColor: p.canvas.withValues(alpha: 0.9),
-                leading: IconButton(
-                  icon: Icon(
-                    CupertinoIcons.chevron_back,
-                    color: p.textPrimary,
-                    size: 24,
-                  ),
-                  onPressed: () => Navigator.of(context).pop(),
+      backgroundColor: bgColor,
+      body: SafeArea(
+        bottom: false,
+        child: CustomScrollView(
+          physics: const BouncingScrollPhysics(
+            parent: AlwaysScrollableScrollPhysics(),
+          ),
+          slivers: [
+            SliverAppBar(
+              pinned: true,
+              backgroundColor: bgColor.withValues(alpha: 0.94),
+              elevation: 0,
+              scrolledUnderElevation: 0,
+              leading: IconButton(
+                icon: Icon(
+                  CupertinoIcons.chevron_back,
+                  color: appleBlue,
+                  size: 24,
                 ),
-                title: Text(
-                  'Hồ sơ cá nhân',
-                  style: TextStyle(
-                    fontFamily: AppleTypography.displayFont,
-                    fontSize: 17,
-                    fontWeight: FontWeight.w700,
-                    color: p.textPrimary,
-                  ),
+                onPressed: () => Navigator.of(context).pop(),
+              ),
+              title: Text(
+                'Tài khoản',
+                style: TextStyle(
+                  fontFamily: AppleTypography.displayFont,
+                  fontSize: 17,
+                  fontWeight: FontWeight.w700,
+                  color: p.textPrimary,
                 ),
               ),
-              SliverToBoxAdapter(
-                child: Padding(
-                  padding: const EdgeInsets.fromLTRB(18, 12, 18, 22),
-                  child: Column(
-                    children: [
-                      GestureDetector(
-                        onTap: _pickAvatar,
-                        child: Stack(
-                          clipBehavior: Clip.none,
-                          children: [
-                            Container(
-                              width: 108,
-                              height: 108,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: p.accent.withValues(alpha: 0.16),
-                                border: Border.all(
-                                  color: p.accent.withValues(alpha: 0.55),
-                                  width: 2.2,
-                                ),
+            ),
+            SliverToBoxAdapter(
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(20, 14, 20, 26),
+                child: Column(
+                  children: [
+                    GestureDetector(
+                      onTap: _pickAvatar,
+                      child: Stack(
+                        clipBehavior: Clip.none,
+                        children: [
+                          Container(
+                            width: 96,
+                            height: 96,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: isLight
+                                  ? Colors.black.withValues(alpha: 0.06)
+                                  : const Color(0xFF1C1C1E),
+                              border: Border.all(
+                                color: isLight
+                                    ? Colors.black.withValues(alpha: 0.10)
+                                    : Colors.white.withValues(alpha: 0.16),
+                                width: 1.0,
                               ),
-                              child: ClipOval(
-                                child: hasLocalAvatar
-                                    ? Image.file(
-                                        File(avatarPath),
-                                        fit: BoxFit.cover,
-                                        width: 108,
-                                        height: 108,
-                                      )
-                                    : Center(
-                                        child: Text(
-                                          displayName.isNotEmpty
-                                              ? displayName[0].toUpperCase()
-                                              : 'K',
-                                          style: TextStyle(
-                                            fontFamily:
-                                                AppleTypography.displayFont,
-                                            fontSize: 40,
-                                            fontWeight: FontWeight.w800,
-                                            color: p.accent,
-                                          ),
+                            ),
+                            child: ClipOval(
+                              child: hasLocalAvatar
+                                  ? Image.file(
+                                      File(avatarPath),
+                                      fit: BoxFit.cover,
+                                      width: 96,
+                                      height: 96,
+                                    )
+                                  : Center(
+                                      child: Text(
+                                        displayName.isNotEmpty
+                                            ? displayName[0].toUpperCase()
+                                            : 'K',
+                                        style: TextStyle(
+                                          fontFamily:
+                                              AppleTypography.displayFont,
+                                          fontSize: 36,
+                                          fontWeight: FontWeight.w700,
+                                          color: appleBlue,
                                         ),
                                       ),
-                              ),
+                                    ),
                             ),
-                            Positioned(
-                              right: -2,
-                              bottom: 0,
-                              child: Container(
-                                width: 34,
-                                height: 34,
-                                decoration: BoxDecoration(
-                                  shape: BoxShape.circle,
-                                  color: p.accent,
-                                  border: Border.all(
-                                    color: p.canvas,
-                                    width: 2.5,
-                                  ),
-                                ),
-                                child: _pickingAvatar
-                                    ? CupertinoActivityIndicator(
-                                        radius: 8,
-                                        color: p.accentContrast,
-                                      )
-                                    : Icon(
-                                        CupertinoIcons.camera_fill,
-                                        size: 16,
-                                        color: p.accentContrast,
-                                      ),
+                          ),
+                          Positioned(
+                            right: -2,
+                            bottom: -2,
+                            child: Container(
+                              width: 30,
+                              height: 30,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: appleBlue,
+                                border: Border.all(color: bgColor, width: 2.2),
                               ),
+                              child: _pickingAvatar
+                                  ? const CupertinoActivityIndicator(
+                                      radius: 7,
+                                      color: Colors.white,
+                                    )
+                                  : const Icon(
+                                      CupertinoIcons.camera_fill,
+                                      size: 14,
+                                      color: Colors.white,
+                                    ),
                             ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(height: 14),
-                      Text(
-                        displayName,
-                        style: TextStyle(
-                          fontFamily: AppleTypography.displayFont,
-                          fontSize: 22,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -0.4,
-                          color: p.textPrimary,
-                        ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(
-                        user != null
-                            ? '${user.email} • Đã kết nối Khang Cloud'
-                            : 'Chế độ cục bộ • Chạm ảnh để đổi Avatar',
-                        style: TextStyle(
-                          fontSize: 13,
-                          color: p.textSecondary,
-                        ),
-                      ),
-                      const SizedBox(height: 12),
-                      OutlinedButton.icon(
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: p.textPrimary,
-                          side: BorderSide(color: p.border),
-                          backgroundColor: p.card,
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 16,
-                            vertical: 9,
                           ),
-                          shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(999),
-                          ),
-                        ),
-                        onPressed: _pickAvatar,
-                        icon: Icon(
-                          CupertinoIcons.photo_fill,
-                          size: 15,
-                          color: p.accent,
-                        ),
-                        label: const Text(
-                          'Đổi ảnh đại diện',
-                          style: TextStyle(
-                            fontSize: 13,
-                            fontWeight: FontWeight.w600,
-                          ),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              SliverPadding(
-                padding: const EdgeInsets.symmetric(horizontal: 18),
-                sliver: SliverGrid.count(
-                  crossAxisCount: 2,
-                  mainAxisSpacing: 10,
-                  crossAxisSpacing: 10,
-                  childAspectRatio: 2.35,
-                  children: [
-                    _QuickStatCard(
-                      icon: CupertinoIcons.heart_fill,
-                      color: const Color(0xFFFF375F),
-                      label: 'Bài hát đã thích',
-                      count: '${state.likedSongs.length} bài',
-                      onTap: () => _openTracksSheet(
-                        context,
-                        title: 'Bài hát đã thích',
-                        tracks: state.likedSongs,
+                        ],
                       ),
                     ),
-                    _QuickStatCard(
-                      icon: CupertinoIcons.music_note_list,
-                      color: const Color(0xFF38BDF8),
-                      label: 'Playlist của tôi',
-                      count: '${state.customPlaylists.length} playlist',
-                      onTap: () => _openPlaylistsSheet(
-                        context,
-                        playlists: state.customPlaylists,
+                    const SizedBox(height: 14),
+                    Text(
+                      displayName,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontFamily: AppleTypography.displayFont,
+                        fontSize: 24,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: -0.5,
+                        color: p.textPrimary,
                       ),
                     ),
-                    _QuickStatCard(
-                      icon: CupertinoIcons.person_2_fill,
-                      color: const Color(0xFFAF52DE),
-                      label: 'Đang theo dõi',
-                      count: '${state.followedArtists.length} nghệ sĩ',
-                      onTap: () => _openArtistsSheet(
-                        context,
-                        artists: state.followedArtists,
-                      ),
-                    ),
-                    _QuickStatCard(
-                      icon: CupertinoIcons.arrow_down_circle_fill,
-                      color: const Color(0xFF30D158),
-                      label: 'Album đã tải',
-                      count: '${state.offlineAlbums.length} album',
-                      onTap: () => _openOfflineAlbumsSheet(
-                        context,
-                        albums: state.offlineAlbums,
+                    const SizedBox(height: 3),
+                    Text(
+                      user != null
+                          ? '${user.email} • Đã đồng bộ Cloud'
+                          : 'Chạm ảnh đại diện để thay đổi',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: p.textSecondary,
                       ),
                     ),
                   ],
                 ),
               ),
-              if (state.followedArtists.isNotEmpty) ...[
-                SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(18, 24, 18, 12),
-                  sliver: SliverToBoxAdapter(
-                    child: Text(
-                      'Nghệ sĩ đang theo dõi',
-                      style: AppleTypography.sectionTitle(p.textPrimary),
+            ),
+            SliverToBoxAdapter(
+              child: Column(
+                children: [
+                  Divider(height: 0.5, thickness: 0.5, color: dividerColor),
+                  _AppleLibraryRow(
+                    icon: CupertinoIcons.heart_fill,
+                    iconColor: appleBlue,
+                    title: 'Bài hát đã thích',
+                    count: '${state.likedSongs.length}',
+                    dividerColor: dividerColor,
+                    onTap: () => _openTracksSheet(
+                      context,
+                      title: 'Bài hát đã thích',
+                      tracks: state.likedSongs,
+                    ),
+                  ),
+                  _AppleLibraryRow(
+                    icon: CupertinoIcons.music_note_list,
+                    iconColor: appleBlue,
+                    title: 'Playlist của tôi',
+                    count: '${state.customPlaylists.length}',
+                    dividerColor: dividerColor,
+                    onTap: () => _openPlaylistsSheet(
+                      context,
+                      playlists: state.customPlaylists,
+                    ),
+                  ),
+                  _AppleLibraryRow(
+                    icon: CupertinoIcons.person_2_fill,
+                    iconColor: appleBlue,
+                    title: 'Nghệ sĩ đang theo dõi',
+                    count: '${state.followedArtists.length}',
+                    dividerColor: dividerColor,
+                    onTap: () => _openArtistsSheet(
+                      context,
+                      artists: state.followedArtists,
+                    ),
+                  ),
+                  _AppleLibraryRow(
+                    icon: CupertinoIcons.arrow_down_circle_fill,
+                    iconColor: appleBlue,
+                    title: 'Album đã tải xuống',
+                    count: '${state.offlineAlbums.length}',
+                    dividerColor: dividerColor,
+                    onTap: () => _openOfflineAlbumsSheet(
+                      context,
+                      albums: state.offlineAlbums,
+                    ),
+                  ),
+                  _AppleLibraryRow(
+                    icon: CupertinoIcons.chart_pie_fill,
+                    iconColor: appleBlue,
+                    title: 'Thống kê gu âm nhạc',
+                    count: '${state.playRecords.length}',
+                    dividerColor: dividerColor,
+                    showDivider: false,
+                    onTap: () => _openStatsSheet(
+                      context,
+                      records: state.playRecords,
+                      fallbackTracks: state.history,
+                    ),
+                  ),
+                  Divider(height: 0.5, thickness: 0.5, color: dividerColor),
+                ],
+              ),
+            ),
+            if (recentGrid.isNotEmpty) ...[
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(20, 28, 20, 14),
+                sliver: SliverToBoxAdapter(
+                  child: Text(
+                    'Nghe gần đây',
+                    style: TextStyle(
+                      fontFamily: AppleTypography.displayFont,
+                      fontSize: 20,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.4,
+                      color: p.textPrimary,
                     ),
                   ),
                 ),
-                SliverPadding(
-                  padding: const EdgeInsets.symmetric(horizontal: 18),
-                  sliver: SliverToBoxAdapter(
-                    child: SizedBox(
-                      height: 112,
-                      child: ListView.separated(
-                        scrollDirection: Axis.horizontal,
-                        physics: const BouncingScrollPhysics(),
-                        itemCount: state.followedArtists.length,
-                        separatorBuilder: (_, __) => const SizedBox(width: 14),
-                        itemBuilder: (_, idx) {
-                          final artist = state.followedArtists[idx];
-                          return GestureDetector(
-                            onTap: () {
-                              HapticFeedback.lightImpact();
-                              openArtistProfileScreen(
-                                context,
-                                artistName: artist.name,
-                                browseId: artist.id.startsWith('UC')
-                                    ? artist.id
-                                    : null,
-                                initialArtworkUrl: artist.avatar,
+              ),
+              SliverPadding(
+                padding: const EdgeInsets.fromLTRB(20, 0, 20, 48),
+                sliver: SliverGrid(
+                  delegate: SliverChildBuilderDelegate(
+                    (_, idx) {
+                      final track = recentGrid[idx];
+                      return GestureDetector(
+                        onTap: () {
+                          HapticFeedback.lightImpact();
+                          ref.read(appStateProvider).playTrack(
+                                track,
+                                contextQueue: state.history,
                               );
-                            },
-                            child: SizedBox(
-                              width: 78,
-                              child: Column(
-                                children: [
-                                  ArtworkImage(
-                                    url: artist.avatar,
-                                    size: 72,
-                                    isCircle: true,
-                                    memCacheSize: 160,
-                                  ),
-                                  const SizedBox(height: 6),
-                                  Text(
-                                    artist.name,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    textAlign: TextAlign.center,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      fontWeight: FontWeight.w600,
-                                      color: p.textPrimary,
-                                    ),
-                                  ),
-                                ],
+                        },
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            AspectRatio(
+                              aspectRatio: 1,
+                              child: LayoutBuilder(
+                                builder: (_, box) => ArtworkImage(
+                                  url: track.artworkUrl,
+                                  size: box.maxWidth,
+                                  borderRadius: 10,
+                                  memCacheSize: 420,
+                                ),
                               ),
                             ),
-                          );
-                        },
-                      ),
-                    ),
+                            const SizedBox(height: 7),
+                            Text(
+                              track.title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: FontWeight.w600,
+                                color: p.textPrimary,
+                              ),
+                            ),
+                            const SizedBox(height: 1),
+                            Text(
+                              track.artist,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: p.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    },
+                    childCount: recentGrid.length,
+                  ),
+                  gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
+                    crossAxisCount: 2,
+                    mainAxisSpacing: 16,
+                    crossAxisSpacing: 14,
+                    childAspectRatio: 0.78,
                   ),
                 ),
-              ],
-              if (state.history.isNotEmpty) ...[
-                SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(18, 20, 18, 10),
-                  sliver: SliverToBoxAdapter(
-                    child: Text(
-                      'Lịch sử nghe gần đây',
-                      style: AppleTypography.sectionTitle(p.textPrimary),
-                    ),
-                  ),
-                ),
-                SliverPadding(
-                  padding: const EdgeInsets.fromLTRB(18, 0, 18, 32),
-                  sliver: SliverList.separated(
-                    itemCount: state.history.take(12).length,
-                    separatorBuilder: (_, __) => Divider(
-                      height: 0.5,
-                      thickness: 0.5,
-                      indent: 74,
-                      color: p.border,
-                    ),
-                    itemBuilder: (_, idx) => TrackTile(
-                      track: state.history[idx],
-                      contextQueue: state.history,
-                      appleMusicStyle: true,
-                    ),
-                  ),
-                ),
-              ],
-              const SliverToBoxAdapter(child: SizedBox(height: 90)),
+              ),
             ],
-          ),
+            const SliverToBoxAdapter(child: SizedBox(height: 48)),
+          ],
+        ),
+      ),
+    );
+  }
+
+  void _openStatsSheet(
+    BuildContext context, {
+    required List<PlayHistoryRecord> records,
+    required List<Track> fallbackTracks,
+  }) {
+    final p = context.palette;
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      backgroundColor: p.panel,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      builder: (_) => Padding(
+        padding: const EdgeInsets.fromLTRB(18, 16, 18, 32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 38,
+              height: 4.5,
+              decoration: BoxDecoration(
+                color: p.textSecondary.withValues(alpha: 0.35),
+                borderRadius: BorderRadius.circular(999),
+              ),
+            ),
+            const SizedBox(height: 16),
+            GenreMultiRingChart(
+              records: records,
+              fallbackTracks: fallbackTracks,
+            ),
+          ],
         ),
       ),
     );
@@ -670,70 +690,80 @@ class _UserProfileScreenState extends ConsumerState<UserProfileScreen> {
   }
 }
 
-class _QuickStatCard extends StatelessWidget {
+class _AppleLibraryRow extends StatelessWidget {
   final IconData icon;
-  final Color color;
-  final String label;
+  final Color iconColor;
+  final String title;
   final String count;
+  final Color dividerColor;
+  final bool showDivider;
   final VoidCallback onTap;
 
-  const _QuickStatCard({
+  const _AppleLibraryRow({
     required this.icon,
-    required this.color,
-    required this.label,
+    required this.iconColor,
+    required this.title,
     required this.count,
+    required this.dividerColor,
+    this.showDivider = true,
     required this.onTap,
   });
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return GestureDetector(
-      onTap: () {
-        HapticFeedback.selectionClick();
-        onTap();
-      },
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 11),
-        decoration: BoxDecoration(
-          color: p.card,
-          borderRadius: BorderRadius.circular(15),
-          border: Border.all(color: p.border),
-        ),
-        child: Row(
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap();
+        },
+        child: Column(
           children: [
-            Container(
-              width: 34,
-              height: 34,
-              decoration: BoxDecoration(
-                color: color.withValues(alpha: 0.16),
-                borderRadius: BorderRadius.circular(10),
-              ),
-              child: Icon(icon, size: 18, color: color),
-            ),
-            const SizedBox(width: 10),
-            Expanded(
-              child: Column(
-                mainAxisAlignment: MainAxisAlignment.center,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                      color: p.textPrimary,
+            SizedBox(
+              height: 54,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 20),
+                child: Row(
+                  children: [
+                    Icon(icon, size: 22, color: iconColor),
+                    const SizedBox(width: 14),
+                    Expanded(
+                      child: Text(
+                        title,
+                        style: TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w500,
+                          color: p.textPrimary,
+                        ),
+                      ),
                     ),
-                  ),
-                  Text(
-                    count,
-                    style: TextStyle(fontSize: 11.5, color: p.textSecondary),
-                  ),
-                ],
+                    Text(
+                      count,
+                      style: TextStyle(
+                        fontSize: 15,
+                        color: p.textSecondary,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
+                    ),
+                    const SizedBox(width: 6),
+                    Icon(
+                      CupertinoIcons.chevron_forward,
+                      size: 16,
+                      color: p.textSecondary.withValues(alpha: 0.55),
+                    ),
+                  ],
+                ),
               ),
             ),
+            if (showDivider)
+              Divider(
+                height: 0.5,
+                thickness: 0.5,
+                indent: 56,
+                color: dividerColor,
+              ),
           ],
         ),
       ),
