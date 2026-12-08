@@ -1131,10 +1131,48 @@ class MusicApiService {
     final merged = <String>[];
     final seen = <String>{};
 
+    const spamKeywords = [
+      'karaoke',
+      'kara',
+      'beat',
+      'tone nam',
+      'tone nu',
+      'tone nữ',
+      'hop am',
+      'hợp âm',
+      'loi bai hat',
+      'lời bài hát',
+      'lyric',
+      '1 gio',
+      '1 giờ',
+      '1 hour',
+      'sped up',
+      'speed up',
+      'slowed',
+      'nightcore',
+      '8d',
+      'nhac chuong',
+      'nhạc chuông',
+      'cover',
+    ];
+
+    bool isCleanSuggestion(String s) {
+      if (s.contains('\uFFFD') || s.contains('?')) return false;
+      final lower = s.toLowerCase();
+      for (final kw in spamKeywords) {
+        if (lower.contains(kw) && !qLower.contains(kw)) {
+          return false;
+        }
+      }
+      return true;
+    }
+
     void addCandidate(String s) {
       final clean = s.trim();
       final key = clean.toLowerCase();
-      if (clean.isEmpty || seen.contains(key)) return;
+      if (clean.isEmpty || seen.contains(key) || !isCleanSuggestion(clean)) {
+        return;
+      }
       seen.add(key);
       merged.add(clean);
     }
@@ -1148,22 +1186,24 @@ class MusicApiService {
     }
 
     try {
-      final res = await _dio.get<String>(
+      final res = await _dio.get<List<int>>(
         'https://suggestqueries-clients6.youtube.com/complete/search',
         queryParameters: {
-          'client': 'youtube',
+          'client': 'firefox',
           'ds': 'yt',
           'hl': 'vi',
           'gl': 'vn',
+          'ie': 'utf-8',
+          'oe': 'utf-8',
           'q': trimmed,
         },
         options: Options(
-          responseType: ResponseType.plain,
-          receiveTimeout: const Duration(milliseconds: 1600),
+          responseType: ResponseType.bytes,
+          receiveTimeout: const Duration(milliseconds: 1800),
         ),
       );
       if (res.statusCode == 200 && res.data != null) {
-        var body = res.data!.trim();
+        var body = utf8.decode(res.data!, allowMalformed: true).trim();
         final openParen = body.indexOf('(');
         final closeParen = body.lastIndexOf(')');
         if (openParen != -1 && closeParen > openParen) {
@@ -1176,13 +1216,13 @@ class MusicApiService {
                 ? item.first.toString()
                 : item.toString();
             addCandidate(text);
-            if (merged.length >= 8) break;
+            if (merged.length >= 6) break;
           }
         }
       }
     } catch (_) {}
 
-    return merged.take(8).toList();
+    return merged.take(6).toList();
   }
 
   static int _parseDurationText(String text) {

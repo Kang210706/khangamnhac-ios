@@ -70,14 +70,24 @@ class HybridMusicResolver {
     if (track.id.startsWith('sc-') || track.source == 'soundcloud') {
       final sc = await SoundCloudService.resolveStreamUrl(track);
       if (cancelToken?.isCancelled ?? false) return null;
-      if (sc != null && sc.url.isNotEmpty) {
-        sw.stop();
-        return HybridResolvedSource(
-          url: sc.url,
-          headers: sc.headers,
-          source: 'SOUNDCLOUD_DIRECT',
-          resolvedMs: sw.elapsedMilliseconds,
-        );
+      if (sc != null) {
+        if (sc.localFilePath != null && File(sc.localFilePath!).existsSync()) {
+          sw.stop();
+          return HybridResolvedSource(
+            localFilePath: sc.localFilePath,
+            source: 'SOUNDCLOUD_HLS_FILE',
+            resolvedMs: sw.elapsedMilliseconds,
+          );
+        }
+        if (sc.url.isNotEmpty) {
+          sw.stop();
+          return HybridResolvedSource(
+            url: sc.url,
+            headers: sc.headers,
+            source: 'SOUNDCLOUD_DIRECT',
+            resolvedMs: sw.elapsedMilliseconds,
+          );
+        }
       }
     }
 

@@ -185,6 +185,12 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     );
   }
 
+  Widget _miniDot(Color color) => Container(
+        width: 7,
+        height: 7,
+        decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+      );
+
   Widget _segBtn(BuildContext context, int index, String label) {
     final p = context.palette;
     final active = _segment == index;
@@ -259,6 +265,76 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       onTap: () => _openDownloadsDetail(context),
     );
 
+    final importPlatformCard = GestureDetector(
+      onTap: () => showPlaylistImportSheet(context, state),
+      child: GlassContainer(
+        borderRadius: 16,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+        child: Row(
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                gradient: const LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [Color(0xFF1DB954), Color(0xFFFF5500)],
+                ),
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: const Icon(
+                CupertinoIcons.link,
+                color: Colors.white,
+                size: 20,
+              ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Nhập Playlist từ nền tảng khác',
+                    style: TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w800,
+                      color: p.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 3),
+                  Row(
+                    children: [
+                      _miniDot(const Color(0xFF1DB954)),
+                      Text(
+                        ' Spotify  ',
+                        style: TextStyle(fontSize: 11.5, color: p.textSecondary),
+                      ),
+                      _miniDot(const Color(0xFFFF0033)),
+                      Text(
+                        ' YouTube  ',
+                        style: TextStyle(fontSize: 11.5, color: p.textSecondary),
+                      ),
+                      _miniDot(const Color(0xFFFF5500)),
+                      Text(
+                        ' SoundCloud',
+                        style: TextStyle(fontSize: 11.5, color: p.textSecondary),
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            Icon(
+              CupertinoIcons.chevron_forward,
+              size: 16,
+              color: p.textSecondary,
+            ),
+          ],
+        ),
+      ),
+    );
+
     return ListView(
       physics: const BouncingScrollPhysics(
         parent: AlwaysScrollableScrollPhysics(),
@@ -278,6 +354,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
           const SizedBox(height: 10),
           downloadsCard,
         ],
+        const SizedBox(height: 10),
+        importPlatformCard,
         if (state.followedArtists.isNotEmpty) ...[
           const SizedBox(height: 22),
           Row(
@@ -601,7 +679,25 @@ class _TrackCollectionPage extends ConsumerWidget {
           ),
         ),
         actions: [
-          if (tracks.isNotEmpty)
+          if (tracks.isNotEmpty) ...[
+            IconButton(
+              tooltip: 'Tải toàn bộ offline',
+              onPressed: () {
+                final id = playlistId ?? 'col-${title.hashCode.abs()}';
+                state.downloadFullAlbum(
+                  albumId: id,
+                  albumTitle: title,
+                  coverUrl: tracks.first.artworkUrl,
+                  artist: 'Playlist',
+                  tracks: tracks,
+                );
+              },
+              icon: Icon(
+                CupertinoIcons.arrow_down_circle,
+                size: 20,
+                color: p.accent,
+              ),
+            ),
             TextButton.icon(
               onPressed: () =>
                   state.playTrack(tracks.first, contextQueue: tracks),
@@ -611,6 +707,7 @@ class _TrackCollectionPage extends ConsumerWidget {
                 style: TextStyle(color: p.accent, fontWeight: FontWeight.w700),
               ),
             ),
+          ],
         ],
       ),
       body: AmbientStudioBackdrop(

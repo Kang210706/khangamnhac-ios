@@ -93,28 +93,38 @@ class KhangBrandWordmark extends StatelessWidget {
 
     return Row(
       mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.center,
       children: [
         KhangLogo(size: logoSize, showBorder: isLight),
         const SizedBox(width: 10),
-        Text(
-          'Khang',
-          style: TextStyle(
-            fontSize: fontSize,
-            fontWeight: FontWeight.w800,
-            letterSpacing: -0.5,
-            color: khangColor,
-            height: 1.0,
+        Text.rich(
+          TextSpan(
+            children: [
+              TextSpan(
+                text: 'Khang',
+                style: TextStyle(
+                  fontSize: fontSize,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: -0.5,
+                  color: khangColor,
+                  height: 1.0,
+                ),
+              ),
+              TextSpan(
+                text: '  MUSIC',
+                style: TextStyle(
+                  fontSize: fontSize * 0.56,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: 1.8,
+                  color: musicColor,
+                  height: 1.0,
+                ),
+              ),
+            ],
           ),
-        ),
-        const SizedBox(width: 6),
-        Text(
-          'MUSIC',
-          style: TextStyle(
-            fontSize: fontSize * 0.62,
-            fontWeight: FontWeight.w600,
-            letterSpacing: 1.8,
-            color: musicColor,
-            height: 1.0,
+          textHeightBehavior: const TextHeightBehavior(
+            applyHeightToFirstAscent: false,
+            applyHeightToLastDescent: false,
           ),
         ),
       ],

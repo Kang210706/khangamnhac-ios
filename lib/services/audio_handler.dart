@@ -8,6 +8,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
 import '../models/music_models.dart';
+import 'dsp_service.dart';
 import 'local_hybrid_audio_proxy.dart';
 import 'youtube_stream_service.dart';
 
@@ -213,6 +214,16 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   void _bindDeckStreams(bool isDeckA, AudioPlayer deck) {
     bool isActive() => isDeckA == _isPlayerAActive && !_disposed;
     final deckSubs = isDeckA ? _subsA : _subsB;
+
+    if (Platform.isAndroid) {
+      deckSubs.add(
+        deck.androidAudioSessionIdStream.listen((sid) {
+          if (sid != null && sid > 0 && isActive()) {
+            unawaited(DspService.instance.attachToSession(sid));
+          }
+        }),
+      );
+    }
 
     deckSubs.add(
       deck.playerStateStream.listen((state) {

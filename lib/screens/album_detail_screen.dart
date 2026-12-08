@@ -366,7 +366,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
                                   ? 'Đang tải ${dlProgress.completed}/${dlProgress.total} bài...'
                                   : (isFullyDownloaded
                                       ? 'Đã tải album & lưu Playlist'
-                                      : 'Tải Album'),
+                                      : 'Tải toàn bộ Album'),
                               filled: false,
                               accent: isFullyDownloaded
                                   ? const Color(0xFF34D399)

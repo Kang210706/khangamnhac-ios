@@ -416,15 +416,15 @@ class _MorphingLiquidDockState extends ConsumerState<_MorphingLiquidDock>
                                           colors: p.isLight
                                               ? [
                                                   Colors.white
-                                                      .withValues(alpha: 0.88),
+                                                      .withValues(alpha: 0.92),
                                                   Colors.white
-                                                      .withValues(alpha: 0.72),
+                                                      .withValues(alpha: 0.84),
                                                 ]
                                               : [
-                                                  Colors.white
-                                                      .withValues(alpha: 0.13),
-                                                  Colors.white
-                                                      .withValues(alpha: 0.05),
+                                                  const Color(0xFF141419)
+                                                      .withValues(alpha: 0.92),
+                                                  const Color(0xFF0C0C10)
+                                                      .withValues(alpha: 0.88),
                                                 ],
                                         ),
                                         borderRadius: BorderRadius.circular(32),

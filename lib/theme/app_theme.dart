@@ -2,8 +2,8 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 
 class AppleTypography {
-  static const String displayFont = '.SF Pro Display';
-  static const String textFont = '.SF Pro Text';
+  static const String? displayFont = null;
+  static const String? textFont = null;
 
   static TextStyle largeTitle(Color color) => TextStyle(
         fontFamily: displayFont,

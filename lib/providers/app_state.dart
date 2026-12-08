@@ -15,6 +15,7 @@ import '../services/album_download_service.dart';
 import '../services/audio_handler.dart';
 import '../services/auto_radio_service.dart';
 import '../services/backup_stream_service.dart';
+import '../services/dsp_service.dart';
 import '../services/hive_cache_service.dart';
 import '../services/hybrid_music_resolver.dart';
 import '../services/lyrics_service.dart';
@@ -247,6 +248,7 @@ class AppState extends ChangeNotifier {
   bool get autoplayRadioEnabled => _autoplayRadioEnabled;
   bool get dynamicPlayerBgEnabled => _dynamicPlayerBgEnabled;
   bool get backupStreamEnabled => _backupStreamEnabled;
+  DspConfig get dspConfig => DspService.instance.config;
   String? get userAvatarPath => _userAvatarPath;
   String get searchCategory => _searchCategory;
   List<Track> get searchPodcasts => _searchPodcasts;
@@ -477,6 +479,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _loadLocalState() async {
+    await DspService.instance.loadSavedConfig();
     final prefs = await SharedPreferences.getInstance();
     _isLightTheme = prefs.getString(_kThemeKey) == 'light';
     _crossfadeEnabled = prefs.getBool(_kCrossfadeEnabledKey) ?? true;
@@ -2069,6 +2072,80 @@ class AppState extends ChangeNotifier {
       SharedPreferences.getInstance()
           .then((p) => p.setBool(_kBackupStreamKey, enabled)),
     );
+  }
+
+  Future<void> setEqEnabled(bool enabled) async {
+    await DspService.instance.updateConfig(
+      dspConfig.copyWith(eqEnabled: enabled),
+    );
+    notifyListeners();
+  }
+
+  Future<void> setEqPreset(String presetName) async {
+    final bands = DspService.eqPresets[presetName];
+    if (bands == null) return;
+    await DspService.instance.updateConfig(
+      dspConfig.copyWith(
+        eqEnabled: true,
+        eqPreset: presetName,
+        eqBands: List<double>.from(bands),
+      ),
+    );
+    notifyListeners();
+  }
+
+  Future<void> setEqBand(int index, double db) async {
+    if (index < 0 || index >= 10) return;
+    final nextBands = List<double>.from(dspConfig.eqBands);
+    nextBands[index] = db.clamp(-12.0, 12.0);
+    await DspService.instance.updateConfig(
+      dspConfig.copyWith(
+        eqEnabled: true,
+        eqPreset: 'Custom',
+        eqBands: nextBands,
+      ),
+    );
+    notifyListeners();
+  }
+
+  Future<void> setReverbEnabled(bool enabled) async {
+    await DspService.instance.updateConfig(
+      dspConfig.copyWith(reverbEnabled: enabled),
+    );
+    notifyListeners();
+  }
+
+  Future<void> setReverbMode(String mode) async {
+    await DspService.instance.updateConfig(
+      dspConfig.copyWith(reverbEnabled: true, reverbMode: mode),
+    );
+    notifyListeners();
+  }
+
+  Future<void> setBassBoost(int strength) async {
+    await DspService.instance.updateConfig(
+      dspConfig.copyWith(bassBoost: strength.clamp(0, 1000)),
+    );
+    notifyListeners();
+  }
+
+  Future<void> setAudio8DEnabled(bool enabled) async {
+    await DspService.instance.updateConfig(
+      dspConfig.copyWith(audio8DEnabled: enabled),
+    );
+    notifyListeners();
+  }
+
+  Future<void> setLoudnessGain(int gainMb) async {
+    await DspService.instance.updateConfig(
+      dspConfig.copyWith(loudnessGainMb: gainMb.clamp(0, 600)),
+    );
+    notifyListeners();
+  }
+
+  Future<void> resetDsp() async {
+    await DspService.instance.updateConfig(const DspConfig());
+    notifyListeners();
   }
 
   void toggleShuffle() {

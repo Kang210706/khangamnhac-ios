@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
+import '../services/dsp_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/khang_logo.dart';
@@ -23,7 +24,7 @@ class SettingsScreen extends ConsumerStatefulWidget {
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   static const List<(String id, String label, IconData icon)> _tabs = [
     ('general', 'Chung', CupertinoIcons.slider_horizontal_3),
-    ('audio', 'Âm thanh', CupertinoIcons.waveform),
+    ('audio', 'Âm thanh & DSP', CupertinoIcons.waveform),
     ('network', 'Mạng', CupertinoIcons.wifi),
     ('storage', 'Lưu trữ', CupertinoIcons.tray_full),
     ('about', 'Giới thiệu', CupertinoIcons.info_circle),
@@ -237,7 +238,228 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final p = context.palette;
     switch (_activeTab) {
       case 'audio':
+        final dsp = state.dspConfig;
         return [
+          _DesktopCard(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  children: [
+                    Icon(CupertinoIcons.waveform_path_ecg,
+                        size: 18, color: p.accent),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Bộ xử lý âm thanh & DSP (Android Native)',
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w800,
+                          color: p.textPrimary,
+                        ),
+                      ),
+                    ),
+                    if (dsp.hasAnyActive)
+                      GestureDetector(
+                        onTap: state.resetDsp,
+                        child: Text(
+                          'Đặt lại',
+                          style: TextStyle(
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
+                            color: p.accent,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+                Divider(color: p.border, height: 22),
+                _DesktopToggleTile(
+                  icon: Icons.equalizer_rounded,
+                  title: 'Equalizer (10 dải tần)',
+                  subtitle: dsp.eqEnabled
+                      ? 'Preset: ${dsp.eqPreset}'
+                      : 'Chỉnh dải tần 32Hz – 16KHz theo gu nghe',
+                  value: dsp.eqEnabled,
+                  onChanged: state.setEqEnabled,
+                ),
+                const SizedBox(height: 10),
+                SizedBox(
+                  height: 34,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    physics: const BouncingScrollPhysics(),
+                    itemCount: DspService.eqPresets.length,
+                    separatorBuilder: (_, __) => const SizedBox(width: 8),
+                    itemBuilder: (_, idx) {
+                      final name = DspService.eqPresets.keys.elementAt(idx);
+                      final selected = dsp.eqEnabled && dsp.eqPreset == name;
+                      return InteractiveFilterChip(
+                        label: name,
+                        selected: selected,
+                        onTap: () => state.setEqPreset(name),
+                      );
+                    },
+                  ),
+                ),
+                const SizedBox(height: 14),
+                SizedBox(
+                  height: 158,
+                  child: Row(
+                    crossAxisAlignment: CrossAxisAlignment.end,
+                    children: List.generate(10, (i) {
+                      final val = dsp.eqBands[i];
+                      return Expanded(
+                        child: Column(
+                          children: [
+                            Text(
+                              '${val >= 0 ? '+' : ''}${val.round()}',
+                              style: TextStyle(
+                                fontSize: 9.5,
+                                fontWeight: FontWeight.w700,
+                                color: dsp.eqEnabled
+                                    ? p.accent
+                                    : p.textSecondary,
+                              ),
+                            ),
+                            Expanded(
+                              child: RotatedBox(
+                                quarterTurns: 3,
+                                child: SliderTheme(
+                                  data: SliderTheme.of(context).copyWith(
+                                    trackHeight: 3,
+                                    thumbShape: const RoundSliderThumbShape(
+                                        enabledThumbRadius: 6),
+                                    overlayShape: const RoundSliderOverlayShape(
+                                        overlayRadius: 12),
+                                  ),
+                                  child: Slider(
+                                    value: val,
+                                    min: -12,
+                                    max: 12,
+                                    activeColor: dsp.eqEnabled
+                                        ? p.accent
+                                        : p.textSecondary.withValues(alpha: 0.4),
+                                    inactiveColor:
+                                        p.textSecondary.withValues(alpha: 0.2),
+                                    onChanged: (v) => state.setEqBand(i, v),
+                                  ),
+                                ),
+                              ),
+                            ),
+                            Text(
+                              DspService.eqLabels[i],
+                              style: TextStyle(
+                                fontSize: 10,
+                                fontWeight: FontWeight.w600,
+                                color: p.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      );
+                    }),
+                  ),
+                ),
+                Divider(color: p.border, height: 22),
+                _DesktopToggleTile(
+                  icon: CupertinoIcons.sparkles,
+                  title: 'Hiệu ứng Vang (Reverb)',
+                  subtitle: 'Tạo chiều sâu không gian phòng nghe / sân khấu',
+                  value: dsp.reverbEnabled,
+                  onChanged: state.setReverbEnabled,
+                ),
+                if (dsp.reverbEnabled) ...[
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      ('room', 'Phòng nhỏ'),
+                      ('hall', 'Hội trường'),
+                      ('plate', 'Plate Studio'),
+                    ].map((entry) {
+                      return InteractiveFilterChip(
+                        label: entry.$2,
+                        selected: dsp.reverbMode == entry.$1,
+                        onTap: () => state.setReverbMode(entry.$1),
+                      );
+                    }).toList(),
+                  ),
+                ],
+                Divider(color: p.border, height: 22),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Tăng Bass (Bass Boost)',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: p.textPrimary,
+                      ),
+                    ),
+                    Text(
+                      '${(dsp.bassBoost / 10).round()}%',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: p.accent,
+                      ),
+                    ),
+                  ],
+                ),
+                Slider(
+                  value: dsp.bassBoost.toDouble(),
+                  min: 0,
+                  max: 1000,
+                  divisions: 20,
+                  activeColor: p.accent,
+                  inactiveColor: p.textSecondary.withValues(alpha: 0.2),
+                  onChanged: (v) => state.setBassBoost(v.round()),
+                ),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      'Khuếch đại âm lượng (Loudness)',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w700,
+                        color: p.textPrimary,
+                      ),
+                    ),
+                    Text(
+                      '+${(dsp.loudnessGainMb / 100).toStringAsFixed(1)} dB',
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        color: p.accent,
+                      ),
+                    ),
+                  ],
+                ),
+                Slider(
+                  value: dsp.loudnessGainMb.toDouble(),
+                  min: 0,
+                  max: 600,
+                  divisions: 12,
+                  activeColor: p.accent,
+                  inactiveColor: p.textSecondary.withValues(alpha: 0.2),
+                  onChanged: (v) => state.setLoudnessGain(v.round()),
+                ),
+                Divider(color: p.border, height: 18),
+                _DesktopToggleTile(
+                  icon: CupertinoIcons.headphones,
+                  title: 'Âm thanh 8D / Không gian (Virtualizer)',
+                  subtitle: 'Mở rộng âm trường vòm nổi khối khi đeo tai nghe',
+                  value: dsp.audio8DEnabled,
+                  onChanged: state.setAudio8DEnabled,
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
           _DesktopCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
