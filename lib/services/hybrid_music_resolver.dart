@@ -1,8 +1,11 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:dio/dio.dart';
 import '../models/music_models.dart';
+import 'backup_stream_service.dart';
 import 'offline_download_service.dart';
 import 'progressive_audio_cache_service.dart';
+import 'soundcloud_service.dart';
 import 'youtube_stream_service.dart';
 
 class HybridResolvedSource {
@@ -64,6 +67,20 @@ class HybridMusicResolver {
       }
     }
 
+    if (track.id.startsWith('sc-') || track.source == 'soundcloud') {
+      final sc = await SoundCloudService.resolveStreamUrl(track);
+      if (cancelToken?.isCancelled ?? false) return null;
+      if (sc != null && sc.url.isNotEmpty) {
+        sw.stop();
+        return HybridResolvedSource(
+          url: sc.url,
+          headers: sc.headers,
+          source: 'SOUNDCLOUD_DIRECT',
+          resolvedMs: sw.elapsedMilliseconds,
+        );
+      }
+    }
+
     final vid = await YoutubeStreamService.instance.resolveVideoId(track);
     if (cancelToken?.isCancelled ?? false) return null;
     final streamKey = vid ?? track.id;
@@ -86,8 +103,43 @@ class HybridMusicResolver {
       forceRefresh: forceRefresh,
       preferMuxed: preferMuxed,
     );
-    if (entry == null || entry.url.isEmpty || (cancelToken?.isCancelled ?? false)) {
+    if (cancelToken?.isCancelled ?? false) return null;
+
+    if (entry == null || entry.url.isEmpty) {
+      final backup = await BackupStreamService.resolveBackupStream(
+        track,
+        videoId: vid,
+      );
+      sw.stop();
+      if (backup != null) {
+        return HybridResolvedSource(
+          url: backup.url,
+          headers: backup.headers,
+          source: 'BACKUP_${backup.source}',
+          resolvedMs: sw.elapsedMilliseconds,
+        );
+      }
       return null;
+    }
+
+    if (Platform.isAndroid) {
+      sw.stop();
+      unawaited(
+        ProgressiveAudioCacheService.instance.getOrDownloadTrack(
+          streamKey,
+          entry.url,
+          entry.contentLength,
+        ),
+      );
+      return HybridResolvedSource(
+        url: entry.url,
+        source: 'ANDROID_DIRECT',
+        resolvedMs: sw.elapsedMilliseconds,
+        headers: const {
+          'User-Agent': ProgressiveAudioCacheService.androidYoutubeUserAgent,
+          'Accept': '*/*',
+        },
+      );
     }
 
     final downloadedFile =

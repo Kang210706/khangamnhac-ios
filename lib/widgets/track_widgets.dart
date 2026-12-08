@@ -37,58 +37,16 @@ class ArtworkImage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final int? computedCache = highQuality
+    final bool useOriginalCache = highQuality || size > 56;
+    final int? computedCache = useOriginalCache
         ? null
-        : (memCacheSize ??
-            (size <= 64
-                ? 160
-                : (size <= 200 ? 420 : null)));
-    final upgradeSize = highQuality ? 1200 : (size >= 180 ? 1200 : 600);
+        : (memCacheSize ?? 256);
+    final upgradeSize = highQuality ? 1000 : (size >= 140 ? 1000 : 600);
     final resolved = HighResArtworkHelper.upgrade(url, size: upgradeSize);
-    final fallbackUrl = HighResArtworkHelper.fallbackYoutubeThumb(resolved);
-    final fq = highQuality ? FilterQuality.high : FilterQuality.medium;
-    final img = CachedNetworkImage(
-      imageUrl: resolved,
-      width: size,
-      height: size,
-      fit: BoxFit.cover,
-      filterQuality: fq,
-      memCacheWidth: computedCache,
-      memCacheHeight: computedCache,
-      fadeInDuration: const Duration(milliseconds: 200),
-      placeholder: (_, __) => Container(
-        width: size,
-        height: size,
-        color: p.card,
-        child: Icon(
-          CupertinoIcons.music_note,
-          size: size * 0.4,
-          color: p.textSecondary,
-        ),
-      ),
-      errorWidget: (_, __, ___) {
-        if (fallbackUrl != resolved && fallbackUrl != kFallbackArtwork) {
-          return CachedNetworkImage(
-            imageUrl: fallbackUrl,
-            width: size,
-            height: size,
-            fit: BoxFit.cover,
-            filterQuality: fq,
-            memCacheWidth: computedCache,
-            memCacheHeight: computedCache,
-            errorWidget: (_, __, ___) => Container(
-              width: size,
-              height: size,
-              color: p.card,
-              child: Icon(
-                CupertinoIcons.music_note,
-                size: size * 0.4,
-                color: p.textSecondary,
-              ),
-            ),
-          );
-        }
-        return Container(
+    final chain = HighResArtworkHelper.fallbackChain(resolved);
+    final fq = (highQuality || size > 56) ? FilterQuality.high : FilterQuality.medium;
+
+    Widget buildPlaceholder() => Container(
           width: size,
           height: size,
           color: p.card,
@@ -98,7 +56,32 @@ class ArtworkImage extends StatelessWidget {
             color: p.textSecondary,
           ),
         );
-      },
+
+    Widget buildFallbackAt(int idx) {
+      if (idx >= chain.length) return buildPlaceholder();
+      return CachedNetworkImage(
+        imageUrl: chain[idx],
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        filterQuality: fq,
+        memCacheWidth: computedCache,
+        memCacheHeight: computedCache,
+        errorWidget: (_, __, ___) => buildFallbackAt(idx + 1),
+      );
+    }
+
+    final img = CachedNetworkImage(
+      imageUrl: resolved,
+      width: size,
+      height: size,
+      fit: BoxFit.cover,
+      filterQuality: fq,
+      memCacheWidth: computedCache,
+      memCacheHeight: computedCache,
+      fadeInDuration: const Duration(milliseconds: 180),
+      placeholder: (_, __) => buildPlaceholder(),
+      errorWidget: (_, __, ___) => buildFallbackAt(0),
     );
 
     return RepaintBoundary(

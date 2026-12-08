@@ -39,7 +39,7 @@ class _WrappedStoryScreenState extends ConsumerState<WrappedStoryScreen> {
       MethodChannel('khang_music/photo_saver');
 
   final PageController _pageController = PageController();
-  final List<GlobalKey> _cardKeys = List.generate(4, (_) => GlobalKey());
+  final List<GlobalKey> _cardKeys = List.generate(5, (_) => GlobalKey());
   int _currentPage = 0;
   bool _saving = false;
 
@@ -50,7 +50,7 @@ class _WrappedStoryScreenState extends ConsumerState<WrappedStoryScreen> {
   }
 
   void _goToPage(int index) {
-    final target = index.clamp(0, 3);
+    final target = index.clamp(0, 4);
     if (target == _currentPage) return;
     HapticFeedback.selectionClick();
     _pageController.animateToPage(
@@ -131,9 +131,12 @@ class _WrappedStoryScreenState extends ConsumerState<WrappedStoryScreen> {
     final liked = state.likedSongs;
 
     int totalSeconds = 0;
-    final trackCounts = <String, ({Track track, int plays})>{};
-    final artistCounts = <String, ({String name, String avatar, int plays})>{};
+    final trackCounts = <String, ({Track track, int plays, int seconds})>{};
+    final artistCounts = <String, ({String name, String avatar, int plays, int seconds})>{};
     final genreCounts = <String, int>{};
+    final hourBuckets = [0, 0, 0, 0];
+    final monthSeconds = List<int>.filled(12, 0);
+    final activeDaySet = <String>{};
 
     void recordGenre(String title, String artist, int dur) {
       final hay = '$title $artist'.toLowerCase();
@@ -157,7 +160,8 @@ class _WrappedStoryScreenState extends ConsumerState<WrappedStoryScreen> {
 
     if (records.isNotEmpty) {
       for (final r in records) {
-        totalSeconds += r.durationListened > 0 ? r.durationListened : 180;
+        final dur = r.durationListened > 0 ? r.durationListened : 180;
+        totalSeconds += dur;
         final prevT = trackCounts[r.trackId];
         trackCounts[r.trackId] = (
           track: prevT?.track ??
@@ -167,9 +171,10 @@ class _WrappedStoryScreenState extends ConsumerState<WrappedStoryScreen> {
                 artist: r.artist,
                 album: r.album,
                 artworkUrl: r.artworkUrl,
-                duration: r.durationListened > 0 ? r.durationListened : 210,
+                duration: dur,
               ),
           plays: (prevT?.plays ?? 0) + 1,
+          seconds: (prevT?.seconds ?? 0) + dur,
         );
 
         final artistKey = r.artist.split(',').first.trim();
@@ -179,16 +184,35 @@ class _WrappedStoryScreenState extends ConsumerState<WrappedStoryScreen> {
             name: prevA?.name ?? artistKey,
             avatar: prevA?.avatar ?? r.artworkUrl,
             plays: (prevA?.plays ?? 0) + 1,
+            seconds: (prevA?.seconds ?? 0) + dur,
           );
         }
+        final dt = DateTime.fromMillisecondsSinceEpoch(r.playedAt);
+        final hr = dt.hour;
+        if (hr >= 5 && hr < 12) {
+          hourBuckets[0]++;
+        } else if (hr >= 12 && hr < 17) {
+          hourBuckets[1]++;
+        } else if (hr >= 17 && hr < 22) {
+          hourBuckets[2]++;
+        } else {
+          hourBuckets[3]++;
+        }
+        monthSeconds[(dt.month - 1).clamp(0, 11)] += dur;
+        activeDaySet.add('${dt.year}-${dt.month}-${dt.day}');
         recordGenre(r.title, r.artist, r.durationListened);
       }
     } else {
       final fallback = [...history, ...liked];
       for (final t in fallback) {
-        totalSeconds += t.duration > 0 ? t.duration : 210;
+        final dur = t.duration > 0 ? t.duration : 210;
+        totalSeconds += dur;
         final prevT = trackCounts[t.id];
-        trackCounts[t.id] = (track: t, plays: (prevT?.plays ?? 0) + 1);
+        trackCounts[t.id] = (
+          track: t,
+          plays: (prevT?.plays ?? 0) + 1,
+          seconds: (prevT?.seconds ?? 0) + dur,
+        );
         final artistKey = t.artist.split(',').first.trim();
         if (artistKey.isNotEmpty) {
           final prevA = artistCounts[artistKey.toLowerCase()];
@@ -196,6 +220,7 @@ class _WrappedStoryScreenState extends ConsumerState<WrappedStoryScreen> {
             name: prevA?.name ?? artistKey,
             avatar: prevA?.avatar ?? t.artworkUrl,
             plays: (prevA?.plays ?? 0) + 1,
+            seconds: (prevA?.seconds ?? 0) + dur,
           );
         }
         recordGenre(t.title, t.artist, t.duration);
@@ -203,22 +228,86 @@ class _WrappedStoryScreenState extends ConsumerState<WrappedStoryScreen> {
     }
 
     final sortedTracks = trackCounts.values.toList()
-      ..sort((a, b) => b.plays.compareTo(a.plays));
+      ..sort((a, b) => b.plays != a.plays
+          ? b.plays.compareTo(a.plays)
+          : b.seconds.compareTo(a.seconds));
     final sortedArtists = artistCounts.values.toList()
-      ..sort((a, b) => b.plays.compareTo(a.plays));
+      ..sort((a, b) => b.plays != a.plays
+          ? b.plays.compareTo(a.plays)
+          : b.seconds.compareTo(a.seconds));
     final sortedGenres = genreCounts.entries.toList()
       ..sort((a, b) => b.value.compareTo(a.value));
 
+    var peakBucket = 2;
+    var maxBucketVal = -1;
+    for (var i = 0; i < 4; i++) {
+      if (hourBuckets[i] > maxBucketVal) {
+        maxBucketVal = hourBuckets[i];
+        peakBucket = i;
+      }
+    }
+
+    var peakMonthIdx = DateTime.now().month - 1;
+    var maxMonthVal = -1;
+    for (var m = 0; m < 12; m++) {
+      if (monthSeconds[m] > maxMonthVal) {
+        maxMonthVal = monthSeconds[m];
+        peakMonthIdx = m;
+      }
+    }
+
+    const rhythmLabels = [
+      'Buổi sáng (05:00 – 12:00)',
+      'Buổi chiều (12:00 – 17:00)',
+      'Buổi tối (17:00 – 22:00)',
+      'Đêm khuya (22:00 – 05:00)',
+    ];
+
+    final totalPlays = records.isNotEmpty
+        ? records.length
+        : (history.isNotEmpty ? history.length : liked.length);
+
+    var personaTitle = 'Nhà thám hiểm âm thanh';
+    var personaDesc =
+        'Bạn cân bằng giữa những giai điệu mới mẻ và các bản hit quen thuộc theo từng khoảnh khắc.';
+    if (peakBucket == 3 && maxBucketVal > 0) {
+      personaTitle = 'Tâm hồn đồng điệu đêm khuya';
+      personaDesc =
+          'Những giờ nghe nhạc sâu lắng nhất của bạn luôn diễn ra khi màn đêm buông xuống.';
+    } else if (artistCounts.length >= 15) {
+      personaTitle = 'Người sưu tầm đa sắc';
+      personaDesc =
+          'Bạn đã đi qua ${artistCounts.length} nghệ sĩ khác nhau với gu thưởng thức rộng mở.';
+    } else if (sortedArtists.isNotEmpty &&
+        totalPlays > 0 &&
+        sortedArtists.first.plays / totalPlays >= 0.35) {
+      personaTitle = 'Tín đồ trung thành';
+      personaDesc =
+          '${sortedArtists.first.name} là thanh âm định hình nên năm ${DateTime.now().year} của bạn.';
+    }
+
+    final topArtistSharePct = (sortedArtists.isNotEmpty && totalPlays > 0)
+        ? ((sortedArtists.first.plays / totalPlays) * 100).round().clamp(1, 100)
+        : 0;
+
     return _WrappedStats(
+      year: DateTime.now().year,
       totalMinutes: (totalSeconds / 60).round(),
-      totalPlays: records.isNotEmpty
-          ? records.length
-          : (history.isNotEmpty ? history.length : liked.length),
+      totalPlays: totalPlays,
+      activeDays: activeDaySet.isNotEmpty ? activeDaySet.length : (totalPlays > 0 ? 1 : 0),
       uniqueSongs: trackCounts.length,
+      uniqueArtists: artistCounts.length,
       topTrack: sortedTracks.isNotEmpty ? sortedTracks.first.track : null,
       topTrackPlays: sortedTracks.isNotEmpty ? sortedTracks.first.plays : 0,
-      topArtists: sortedArtists.take(3).toList(),
+      top5Tracks: sortedTracks.take(5).toList(),
+      topArtists: sortedArtists.take(5).toList(),
+      topArtistSharePct: topArtistSharePct,
       topGenre: sortedGenres.isNotEmpty ? sortedGenres.first.key : 'V-Pop',
+      monthSeconds: monthSeconds,
+      peakMonthIdx: peakMonthIdx,
+      rhythmLabel: rhythmLabels[peakBucket],
+      personaTitle: personaTitle,
+      personaDesc: personaDesc,
     );
   }
 
@@ -241,12 +330,12 @@ class _WrappedStoryScreenState extends ConsumerState<WrappedStoryScreen> {
               child: Column(
                 children: [
                   Row(
-                    children: List.generate(4, (i) {
+                    children: List.generate(5, (i) {
                       final active = i <= _currentPage;
                       return Expanded(
                         child: Container(
                           height: 3.2,
-                          margin: EdgeInsets.only(right: i < 3 ? 6 : 0),
+                          margin: EdgeInsets.only(right: i < 4 ? 6 : 0),
                           decoration: BoxDecoration(
                             color: active
                                 ? Colors.white
@@ -339,6 +428,15 @@ class _WrappedStoryScreenState extends ConsumerState<WrappedStoryScreen> {
                     ),
                     _buildCardFrame(
                       key: _cardKeys[3],
+                      gradientColors: [
+                        Color.lerp(const Color(0xFF38BDF8), c2, 0.4)!,
+                        const Color(0xFF0E1726),
+                        const Color(0xFF07080D),
+                      ],
+                      child: _RhythmPersonaCard(stats: stats),
+                    ),
+                    _buildCardFrame(
+                      key: _cardKeys[4],
                       gradientColors: [
                         Color.lerp(const Color(0xFF0A84FF), c1, 0.5)!,
                         Color.lerp(const Color(0xFF5E5CE6), c2, 0.5)!,
@@ -447,22 +545,42 @@ class _WrappedStoryScreenState extends ConsumerState<WrappedStoryScreen> {
 }
 
 class _WrappedStats {
+  final int year;
   final int totalMinutes;
   final int totalPlays;
+  final int activeDays;
   final int uniqueSongs;
+  final int uniqueArtists;
   final Track? topTrack;
   final int topTrackPlays;
-  final List<({String name, String avatar, int plays})> topArtists;
+  final List<({Track track, int plays, int seconds})> top5Tracks;
+  final List<({String name, String avatar, int plays, int seconds})> topArtists;
+  final int topArtistSharePct;
   final String topGenre;
+  final List<int> monthSeconds;
+  final int peakMonthIdx;
+  final String rhythmLabel;
+  final String personaTitle;
+  final String personaDesc;
 
   const _WrappedStats({
+    required this.year,
     required this.totalMinutes,
     required this.totalPlays,
+    required this.activeDays,
     required this.uniqueSongs,
+    required this.uniqueArtists,
     required this.topTrack,
     required this.topTrackPlays,
+    required this.top5Tracks,
     required this.topArtists,
+    required this.topArtistSharePct,
     required this.topGenre,
+    required this.monthSeconds,
+    required this.peakMonthIdx,
+    required this.rhythmLabel,
+    required this.personaTitle,
+    required this.personaDesc,
   });
 }
 
@@ -754,6 +872,162 @@ class _TopArtistsCard extends StatelessWidget {
               ),
             );
           }),
+      ],
+    );
+  }
+}
+
+class _RhythmPersonaCard extends StatelessWidget {
+  final _WrappedStats stats;
+  const _RhythmPersonaCard({required this.stats});
+
+  @override
+  Widget build(BuildContext context) {
+    const monthLabels = [
+      'T1', 'T2', 'T3', 'T4', 'T5', 'T6',
+      'T7', 'T8', 'T9', 'T10', 'T11', 'T12',
+    ];
+    final maxMonth = stats.monthSeconds.fold<int>(1, (a, b) => a > b ? a : b);
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'NHỊP ĐIỆU & CÁ TÍNH ${stats.year}',
+          style: TextStyle(
+            fontSize: 11.5,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 1.5,
+            color: Colors.white.withValues(alpha: 0.72),
+          ),
+        ),
+        const SizedBox(height: 16),
+        Text(
+          stats.personaTitle,
+          style: const TextStyle(
+            fontFamily: AppleTypography.displayFont,
+            fontSize: 28,
+            fontWeight: FontWeight.w800,
+            height: 1.15,
+            letterSpacing: -0.6,
+            color: Colors.white,
+          ),
+        ),
+        const SizedBox(height: 10),
+        Text(
+          stats.personaDesc,
+          style: TextStyle(
+            fontSize: 14,
+            height: 1.45,
+            color: Colors.white.withValues(alpha: 0.8),
+          ),
+        ),
+        const SizedBox(height: 22),
+        Container(
+          width: double.infinity,
+          padding: const EdgeInsets.all(14),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: 0.10),
+            borderRadius: BorderRadius.circular(16),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'KHUNG GIỜ VÀNG',
+                style: TextStyle(
+                  fontSize: 10,
+                  fontWeight: FontWeight.w800,
+                  letterSpacing: 1.2,
+                  color: Colors.white.withValues(alpha: 0.65),
+                ),
+              ),
+              const SizedBox(height: 4),
+              Text(
+                stats.rhythmLabel,
+                style: const TextStyle(
+                  fontSize: 16,
+                  fontWeight: FontWeight.w800,
+                  color: Colors.white,
+                ),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 18),
+        Text(
+          'BIỂU ĐỒ 12 THÁNG (ĐỈNH: ${monthLabels[stats.peakMonthIdx]})',
+          style: TextStyle(
+            fontSize: 10.5,
+            fontWeight: FontWeight.w800,
+            letterSpacing: 1.1,
+            color: Colors.white.withValues(alpha: 0.68),
+          ),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          height: 110,
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: List.generate(12, (i) {
+              final ratio = stats.monthSeconds[i] / maxMonth;
+              final barH = (12.0 + ratio * 74.0).clamp(12.0, 86.0);
+              final isPeak = i == stats.peakMonthIdx;
+              return Expanded(
+                child: Column(
+                  mainAxisAlignment: MainAxisAlignment.end,
+                  children: [
+                    Container(
+                      height: barH,
+                      margin: const EdgeInsets.symmetric(horizontal: 2.5),
+                      decoration: BoxDecoration(
+                        color: isPeak
+                            ? const Color(0xFF38BDF8)
+                            : Colors.white.withValues(alpha: 0.28),
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      monthLabels[i],
+                      style: TextStyle(
+                        fontSize: 9.5,
+                        fontWeight: isPeak ? FontWeight.w800 : FontWeight.w600,
+                        color: isPeak
+                            ? const Color(0xFF38BDF8)
+                            : Colors.white.withValues(alpha: 0.6),
+                      ),
+                    ),
+                  ],
+                ),
+              );
+            }),
+          ),
+        ),
+        const Spacer(),
+        Row(
+          children: [
+            Expanded(
+              child: Text(
+                '${stats.activeDays} ngày hoạt động',
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w700,
+                  color: Colors.white.withValues(alpha: 0.8),
+                ),
+              ),
+            ),
+            Text(
+              '${stats.uniqueArtists} nghệ sĩ',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: Colors.white.withValues(alpha: 0.8),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 30),
       ],
     );
   }

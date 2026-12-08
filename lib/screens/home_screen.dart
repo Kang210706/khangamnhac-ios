@@ -8,6 +8,8 @@ import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/glass_components.dart';
+import '../widgets/khang_logo.dart';
+import '../widgets/scifi_cover_transition.dart';
 import '../widgets/track_widgets.dart';
 import 'album_detail_screen.dart';
 import 'user_profile_screen.dart';
@@ -46,6 +48,9 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     );
     final recommendedTracks = ref.watch(
       appStateProvider.select((s) => s.recommendedTracks),
+    );
+    final madeForYouShelves = ref.watch(
+      appStateProvider.select((s) => s.madeForYouShelves),
     );
     final homeAlbums = ref.watch(
       appStateProvider.select((s) => s.homeAlbums),
@@ -163,20 +168,29 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         children: [
                           Row(
                             children: [
+                              const Expanded(
+                                child: Align(
+                                  alignment: Alignment.centerLeft,
+                                  child: KhangBrandWordmark(
+                                    logoSize: 32,
+                                    fontSize: 20,
+                                  ),
+                                ),
+                              ),
                               GestureDetector(
                                 onTap: () {
                                   HapticFeedback.lightImpact();
                                   openUserProfileScreen(context);
                                 },
                                 child: Container(
-                                  width: 38,
-                                  height: 38,
+                                  width: 34,
+                                  height: 34,
                                   decoration: BoxDecoration(
                                     shape: BoxShape.circle,
-                                    color: p.accent.withValues(alpha: 0.16),
+                                    color: p.card,
                                     border: Border.all(
-                                      color: p.accent.withValues(alpha: 0.55),
-                                      width: 1.4,
+                                      color: p.border,
+                                      width: 1.0,
                                     ),
                                   ),
                                   child: ClipOval(
@@ -184,8 +198,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                         ? Image.file(
                                             File(avatarPath),
                                             fit: BoxFit.cover,
-                                            width: 38,
-                                            height: 38,
+                                            width: 34,
+                                            height: 34,
                                           )
                                         : Center(
                                             child: Text(
@@ -195,22 +209,16 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                               style: TextStyle(
                                                 fontFamily:
                                                     AppleTypography.displayFont,
-                                                fontSize: 16,
+                                                fontSize: 14,
                                                 fontWeight: FontWeight.w800,
-                                                color: p.accent,
+                                                color: p.textPrimary,
                                               ),
                                             ),
                                           ),
                                   ),
                                 ),
                               ),
-                              const SizedBox(width: 11),
-                              const Expanded(
-                                child: ShimmerGradientTitle(
-                                  text: 'Khang Music',
-                                  fontSize: 28,
-                                ),
-                              ),
+                              const SizedBox(width: 8),
                               _HeaderQuickAction(
                                 icon: CupertinoIcons.chart_bar_alt_fill,
                                 tooltip: 'Thống kê',
@@ -428,6 +436,18 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                           ),
                         ),
                       ),
+                    for (final mfy in madeForYouShelves.take(3))
+                      if (mfy.tracks.isNotEmpty)
+                        SliverPadding(
+                          padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
+                          sliver: SliverToBoxAdapter(
+                            child: _ShelfSection(
+                              title: mfy.name,
+                              tracks: mfy.tracks.take(10).toList(),
+                              isWide: isWide,
+                            ),
+                          ),
+                        ),
                     if (trendingCount > 0)
                       SliverPadding(
                         padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
@@ -844,11 +864,13 @@ class _ForYouSpotlightBanner extends ConsumerWidget {
               scale: isHovered ? 1.03 : 1.0,
               duration: kMicroDuration,
               curve: kMicroCurve,
-              child: ArtworkImage(
+              child: SciFiCoverTransition(
                 url: featuredTrack.artworkUrl,
+                trackKey: featuredTrack.id,
                 size: artSize,
                 borderRadius: 12,
-                memCacheSize: 240,
+                highQuality: true,
+                laserHeight: 2.5,
               ),
             ),
             SizedBox(width: isWide ? 20 : 14),

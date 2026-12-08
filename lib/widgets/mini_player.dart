@@ -9,6 +9,7 @@ import '../providers/app_state.dart';
 import '../screens/now_playing_screen.dart';
 import '../theme/app_theme.dart';
 import 'glass_components.dart';
+import 'scifi_cover_transition.dart';
 import 'track_widgets.dart';
 
 class MiniPlayer extends ConsumerStatefulWidget {
@@ -163,44 +164,13 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
                           child: Row(
                             children: [
                             RepaintBoundary(
-                              child: AnimatedSwitcher(
-                                duration: const Duration(milliseconds: 250),
-                                switchInCurve: Curves.easeOutQuart,
-                                switchOutCurve: Curves.easeInCubic,
-                                transitionBuilder: (child, animation) {
-                                  final isIncoming = child.key ==
-                                      ValueKey<String>('mini_art_${track.id}');
-                                  final slideAnim = Tween<Offset>(
-                                    begin: Offset(
-                                      isIncoming
-                                          ? (isNext ? 0.14 : -0.14)
-                                          : (isNext ? -0.10 : 0.10),
-                                      0.0,
-                                    ),
-                                    end: Offset.zero,
-                                  ).animate(animation);
-                                  final scaleAnim = Tween<double>(
-                                    begin: 0.92,
-                                    end: 1.0,
-                                  ).animate(animation);
-                                  return FadeTransition(
-                                    opacity: animation,
-                                    child: SlideTransition(
-                                      position: slideAnim,
-                                      child: ScaleTransition(
-                                        scale: scaleAnim,
-                                        child: child,
-                                      ),
-                                    ),
-                                  );
-                                },
-                                child: ArtworkImage(
-                                  key: ValueKey<String>('mini_art_${track.id}'),
-                                  url: track.artworkUrl,
-                                  size: isCompact ? 38 : 42,
-                                  borderRadius: isCompact ? 19 : 12,
-                                  memCacheSize: 160,
-                                ),
+                              child: SciFiCoverTransition(
+                                url: track.artworkUrl,
+                                trackKey: track.id,
+                                size: isCompact ? 38 : 42,
+                                borderRadius: isCompact ? 19 : 12,
+                                highQuality: false,
+                                laserHeight: 1.5,
                               ),
                             ),
                             SizedBox(width: isCompact ? 9 : 11),

@@ -25,6 +25,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
   static const List<String> _tabs = [
     'Tất cả',
     'Bài hát',
+    'SoundCloud',
     'Album',
     'Nghệ sĩ',
   ];
@@ -403,6 +404,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
 
     final suggestions = state.autocompleteSuggestions;
     final showSongs = _activeTab == 'Tất cả' || _activeTab == 'Bài hát';
+    final showSoundCloud =
+        _activeTab == 'Tất cả' || _activeTab == 'SoundCloud';
     final showAlbums = _activeTab == 'Tất cả' || _activeTab == 'Album';
     final showArtists = _activeTab == 'Tất cả' || _activeTab == 'Nghệ sĩ';
 
@@ -469,6 +472,98 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                         appleMusicStyle: true,
                         onTapOverride: () {
                           state.playTrackFromSearch(t);
+                          openNowPlayingSheet(context);
+                        },
+                      ),
+                    )
+                    .toList(),
+              ),
+            ),
+          const SizedBox(height: 22),
+        ],
+        if (showSoundCloud &&
+            (state.soundCloudResults.isNotEmpty ||
+                _activeTab == 'SoundCloud')) ...[
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Row(
+                children: [
+                  Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 7,
+                      vertical: 3,
+                    ),
+                    decoration: BoxDecoration(
+                      color: const Color(0xFFFF5500).withValues(alpha: 0.18),
+                      borderRadius: BorderRadius.circular(6),
+                      border: Border.all(
+                        color: const Color(0xFFFF5500).withValues(alpha: 0.45),
+                      ),
+                    ),
+                    child: const Text(
+                      'SC',
+                      style: TextStyle(
+                        fontSize: 10,
+                        fontWeight: FontWeight.w900,
+                        color: Color(0xFFFF6A00),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Text(
+                    'SoundCloud',
+                    style: TextStyle(
+                      fontSize: 17,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: -0.3,
+                      color: p.textPrimary,
+                    ),
+                  ),
+                ],
+              ),
+              if (_activeTab == 'Tất cả' && state.soundCloudResults.length > 4)
+                GestureDetector(
+                  onTap: () => setState(() => _activeTab = 'SoundCloud'),
+                  child: Text(
+                    'Xem tất cả',
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: p.accent,
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+          if (state.soundCloudResults.isEmpty)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 20),
+              child: Center(
+                child: Text(
+                  'Không tìm thấy bài hát SoundCloud phù hợp.',
+                  style: TextStyle(color: p.textSecondary, fontSize: 13.5),
+                ),
+              ),
+            )
+          else
+            GlassContainer(
+              borderRadius: 20,
+              padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 6),
+              child: Column(
+                children: (_activeTab == 'Tất cả'
+                        ? state.soundCloudResults.take(4)
+                        : state.soundCloudResults)
+                    .map(
+                      (t) => TrackTile(
+                        track: t,
+                        appleMusicStyle: true,
+                        onTapOverride: () {
+                          state.playTrack(
+                            t,
+                            contextQueue: state.soundCloudResults,
+                          );
                           openNowPlayingSheet(context);
                         },
                       ),

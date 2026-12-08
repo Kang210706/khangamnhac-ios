@@ -133,6 +133,11 @@ class SleepTimerService {
           onStartGentleFadeOut?.call();
         }
         _emit(const SleepTimerState());
+        Future<void>.delayed(const Duration(seconds: 5), () {
+          if (_state.mode == SleepTimerMode.off) {
+            onTimerCompleted?.call();
+          }
+        });
         return;
       }
       if (rem.inSeconds <= 5 && !_fadeTriggered) {

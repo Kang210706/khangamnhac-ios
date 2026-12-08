@@ -8,6 +8,7 @@ import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
 import '../widgets/genre_multi_ring_chart.dart';
 import '../widgets/glass_components.dart';
+import '../widgets/playlist_import_sheet.dart';
 import '../widgets/track_widgets.dart';
 import 'album_detail_screen.dart';
 import 'artist_profile_screen.dart';
@@ -71,41 +72,83 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                           'Thư viện',
                           style: AppleTypography.largeTitle(p.textPrimary),
                         ),
-                        MouseRegion(
-                          cursor: SystemMouseCursors.click,
-                          child: GestureDetector(
-                            onTap: () => showCreatePlaylistDialog(context, state),
-                            child: Container(
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 14,
-                                vertical: 8,
-                              ),
-                              decoration: BoxDecoration(
-                                color: p.accent,
-                                borderRadius: BorderRadius.circular(999),
-                                boxShadow: p.accentGlowShadows,
-                              ),
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(
-                                    CupertinoIcons.add,
-                                    size: 14,
-                                    color: p.accentContrast,
+                        Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            MouseRegion(
+                              cursor: SystemMouseCursors.click,
+                              child: GestureDetector(
+                                onTap: () => showPlaylistImportSheet(context, state),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 12,
+                                    vertical: 8,
                                   ),
-                                  const SizedBox(width: 4),
-                                  Text(
-                                    'Tạo playlist',
-                                    style: TextStyle(
-                                      fontSize: 12.5,
-                                      fontWeight: FontWeight.w800,
-                                      color: p.accentContrast,
-                                    ),
+                                  decoration: BoxDecoration(
+                                    color: p.card,
+                                    borderRadius: BorderRadius.circular(999),
+                                    border: Border.all(color: p.border),
                                   ),
-                                ],
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        CupertinoIcons.link,
+                                        size: 13,
+                                        color: p.accent,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        'Nhập link',
+                                        style: TextStyle(
+                                          fontSize: 12,
+                                          fontWeight: FontWeight.w700,
+                                          color: p.textPrimary,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
                               ),
                             ),
-                          ),
+                            const SizedBox(width: 8),
+                            MouseRegion(
+                              cursor: SystemMouseCursors.click,
+                              child: GestureDetector(
+                                onTap: () => showCreatePlaylistDialog(context, state),
+                                child: Container(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 14,
+                                    vertical: 8,
+                                  ),
+                                  decoration: BoxDecoration(
+                                    color: p.accent,
+                                    borderRadius: BorderRadius.circular(999),
+                                    boxShadow: p.accentGlowShadows,
+                                  ),
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(
+                                        CupertinoIcons.add,
+                                        size: 14,
+                                        color: p.accentContrast,
+                                      ),
+                                      const SizedBox(width: 4),
+                                      Text(
+                                        'Tạo playlist',
+                                        style: TextStyle(
+                                          fontSize: 12.5,
+                                          fontWeight: FontWeight.w800,
+                                          color: p.accentContrast,
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
                         ),
                       ],
                     ),

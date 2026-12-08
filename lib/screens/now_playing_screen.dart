@@ -7,9 +7,11 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
+import '../services/artist_info_service.dart';
 import '../services/lyrics_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/glass_components.dart';
+import '../widgets/scifi_cover_transition.dart';
 import '../widgets/sleep_timer_sheet.dart';
 import '../widgets/track_widgets.dart';
 import 'artist_profile_screen.dart';
@@ -212,21 +214,9 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
         ? mediaQuery.viewPadding.top
         : 0.0;
 
-    return GestureDetector(
-      behavior: HitTestBehavior.translucent,
-      onVerticalDragUpdate: widget.onHeaderDragUpdate,
-      onVerticalDragEnd: (details) {
-        final v = details.primaryVelocity ?? 0;
-        if (v < -350) {
-          HapticFeedback.lightImpact();
-          _showLyricsSheet(context);
-          return;
-        }
-        widget.onHeaderDragEnd(details);
-      },
-      child: ClipRRect(
-        borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
-        child: Stack(
+    return ClipRRect(
+      borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+      child: Stack(
         children: [
           Positioned.fill(
             child: dynamicBg
@@ -354,15 +344,24 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                             ],
                           ),
                         ),
-                        const SizedBox(height: 14),
+                        const SizedBox(height: 10),
                         Expanded(
-                          child: GestureDetector(
-                            key: const ValueKey('artwork'),
-                            onHorizontalDragUpdate:
-                                _onArtHorizontalDragUpdate,
-                            onHorizontalDragEnd: _onArtHorizontalDragEnd,
-                            onHorizontalDragCancel: () =>
-                                _artSwipeDx.value = 0.0,
+                          child: SingleChildScrollView(
+                            physics: const BouncingScrollPhysics(),
+                            padding: const EdgeInsets.only(bottom: 36),
+                            child: Column(
+                              children: [
+                                GestureDetector(
+                                  key: const ValueKey('artwork'),
+                                  onHorizontalDragUpdate:
+                                      _onArtHorizontalDragUpdate,
+                                  onHorizontalDragEnd:
+                                      _onArtHorizontalDragEnd,
+                                  onHorizontalDragCancel: () =>
+                                      _artSwipeDx.value = 0.0,
+                                  child: Padding(
+                                    padding: const EdgeInsets.symmetric(
+                                        vertical: 8),
                                     child: Center(
                                       child: ValueListenableBuilder<double>(
                                         valueListenable: _artSwipeDx,
@@ -373,65 +372,37 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                         ),
                                         child: RepaintBoundary(
                                           child: AnimatedScale(
-                                            scale: isPlaying ? 1.0 : 0.84,
+                                            scale: isPlaying ? 1.0 : 0.88,
                                             duration: const Duration(
                                               milliseconds: 350,
                                             ),
                                             curve: Curves.easeOutCubic,
-                                            child: AnimatedSwitcher(
-                                              duration: const Duration(
-                                                milliseconds: 240,
-                                              ),
-                                              switchInCurve:
-                                                  Curves.easeOutCubic,
-                                              switchOutCurve:
-                                                  Curves.easeInCubic,
-                                              transitionBuilder:
-                                                  (child, animation) {
-                                                final scaleAnim = Tween<double>(
-                                                  begin: 0.95,
-                                                  end: 1.0,
-                                                ).animate(animation);
-                                                return FadeTransition(
-                                                  opacity: animation,
-                                                  child: ScaleTransition(
-                                                    scale: scaleAnim,
-                                                    child: child,
-                                                  ),
-                                                );
-                                              },
-                                              child: Container(
-                                                key: ValueKey<String>(track.id),
-                                                decoration: BoxDecoration(
-                                                  borderRadius:
-                                                      BorderRadius.circular(
-                                                    16.0,
-                                                  ),
-                                                  border: Border.all(
-                                                    color: Colors.white
+                                            child: Container(
+                                              decoration: BoxDecoration(
+                                                borderRadius:
+                                                    BorderRadius.circular(16.0),
+                                                border: Border.all(
+                                                  color: Colors.white
+                                                      .withValues(alpha: 0.14),
+                                                  width: 1.0,
+                                                ),
+                                                boxShadow: [
+                                                  BoxShadow(
+                                                    color: Colors.black
                                                         .withValues(
-                                                      alpha: 0.14,
-                                                    ),
-                                                    width: 1.0,
+                                                            alpha: 0.34),
+                                                    blurRadius: 16,
+                                                    offset: const Offset(0, 8),
                                                   ),
-                                                  boxShadow: [
-                                                    BoxShadow(
-                                                      color: Colors.black
-                                                          .withValues(
-                                                        alpha: 0.32,
-                                                      ),
-                                                      blurRadius: 12,
-                                                      offset:
-                                                          const Offset(0, 6),
-                                                    ),
-                                                  ],
-                                                ),
-                                                child: ArtworkImage(
-                                                  url: track.artworkUrl,
-                                                  size: maxArtSize,
-                                                  borderRadius: 15.0,
-                                                  highQuality: true,
-                                                ),
+                                                ],
+                                              ),
+                                              child: SciFiCoverTransition(
+                                                url: track.artworkUrl,
+                                                trackKey: track.id,
+                                                size: maxArtSize,
+                                                borderRadius: 15.0,
+                                                highQuality: true,
+                                                laserHeight: 2.5,
                                               ),
                                             ),
                                           ),
@@ -439,220 +410,228 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                       ),
                                     ),
                                   ),
-                        ),
-                        const SizedBox(height: 20),
-                        Row(
-                          crossAxisAlignment: CrossAxisAlignment.center,
-                          children: [
-                            Expanded(
-                              child: Column(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      if (isPlaying) ...[
-                                        MiniEqualizer(
-                                          color: p.accent,
-                                          height: 14,
-                                        ),
-                                        const SizedBox(width: 8),
-                                      ],
-                                      Expanded(
-                                        child: _NowPlayingMarquee(
-                                          text: track.title,
-                                          active: isPlaying,
-                                          style: AppleTypography.nowPlayingTitle(
-                                            Colors.white,
-                                          ),
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                  const SizedBox(height: 3),
-                                  GestureDetector(
-                                    behavior: HitTestBehavior.opaque,
-                                    onTap: () {
-                                      HapticFeedback.selectionClick();
-                                      openArtistProfileScreen(
-                                        context,
-                                        artistName: track.artist,
-                                        fallbackTrackTitle: track.title,
-                                        initialArtworkUrl: track.artworkUrl,
-                                      );
-                                    },
-                                    child: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        Flexible(
-                                          child: Text(
-                                            track.artist,
-                                            maxLines: 1,
-                                            overflow: TextOverflow.ellipsis,
-                                            style: AppleTypography
-                                                .nowPlayingArtist(),
-                                          ),
-                                        ),
-                                        const SizedBox(width: 3),
-                                        Icon(
-                                          CupertinoIcons.chevron_forward,
-                                          size: 13,
-                                          color: Colors.white
-                                              .withValues(alpha: 0.55),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ],
-                              ),
-                            ),
-                            OfflineDownloadButton(
-                              track: track,
-                              size: 23,
-                              inactiveColor:
-                                  Colors.white.withValues(alpha: 0.65),
-                            ),
-                            const SizedBox(width: 4),
-                            _PressScaleIconButton(
-                              icon: isLiked
-                                  ? CupertinoIcons.heart_fill
-                                  : CupertinoIcons.heart,
-                              size: 23,
-                              color: isLiked
-                                  ? p.accent
-                                  : Colors.white.withValues(alpha: 0.65),
-                              onTap: () =>
-                                  ref.read(appStateProvider).toggleLike(track),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 18),
-                        const RepaintBoundary(child: TrackScrubberWidget()),
-                        const SizedBox(height: 18),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                          children: [
-                            _PressScaleIconButton(
-                              icon: CupertinoIcons.shuffle,
-                              size: 20,
-                              color: isShuffle
-                                  ? p.accent
-                                  : Colors.white.withValues(alpha: 0.55),
-                              onTap: () =>
-                                  ref.read(appStateProvider).toggleShuffle(),
-                            ),
-                            _PressScaleIconButton(
-                              icon: CupertinoIcons.backward_fill,
-                              size: 36,
-                              color: Colors.white,
-                              onTap: () =>
-                                  ref.read(appStateProvider).skipPrevious(),
-                            ),
-                            showSpinner
-                                ? const SizedBox(
-                                    width: 64,
-                                    height: 64,
-                                    child: Center(
-                                      child: SizedBox(
-                                        width: 26,
-                                        height: 26,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2.5,
-                                          color: Colors.white,
-                                        ),
-                                      ),
-                                    ),
-                                  )
-                                : _PressScaleIconButton(
-                                    icon: isPlaying
-                                        ? CupertinoIcons.pause_fill
-                                        : CupertinoIcons.play_fill,
-                                    size: 52,
-                                    buttonExtent: 64,
-                                    color: Colors.white,
-                                    onTap: () => ref
-                                        .read(appStateProvider)
-                                        .togglePlayPause(),
-                                  ),
-                            _PressScaleIconButton(
-                              icon: CupertinoIcons.forward_fill,
-                              size: 36,
-                              color: Colors.white,
-                              onTap: () =>
-                                  ref.read(appStateProvider).skipNext(),
-                            ),
-                            _PressScaleIconButton(
-                              icon: repeatMode == RepeatMode.one
-                                  ? CupertinoIcons.repeat_1
-                                  : CupertinoIcons.repeat,
-                              size: 20,
-                              color: repeatMode != RepeatMode.off
-                                  ? p.accent
-                                  : Colors.white.withValues(alpha: 0.55),
-                              onTap: () =>
-                                  ref.read(appStateProvider).cycleRepeatMode(),
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 22),
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                          children: [
-                            _AirPlayButtonPill(accentColor: p.accent),
-                            _nowPlayingActionPill(
-                              icon: sleepTimer.isActive
-                                  ? Icons.timer_rounded
-                                  : Icons.bedtime_rounded,
-                              label: sleepTimer.isActive
-                                  ? sleepTimer.formattedLabel
-                                  : 'Hẹn giờ',
-                              active: sleepTimer.isActive,
-                              accentColor: p.accent,
-                              onTap: () {
-                                HapticFeedback.lightImpact();
-                                showSleepTimerSheet(context);
-                              },
-                            ),
-                            _nowPlayingActionPill(
-                              icon: Icons.queue_music_rounded,
-                              label: 'Chờ ($queueLength)',
-                              active: false,
-                              onTap: () {
-                                HapticFeedback.lightImpact();
-                                _showQueueSheet(context);
-                              },
-                            ),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTap: () {
-                            HapticFeedback.lightImpact();
-                            _showLyricsSheet(context);
-                          },
-                          child: Padding(
-                            padding: const EdgeInsets.symmetric(vertical: 4),
-                            child: Column(
-                              children: [
-                                Icon(
-                                  CupertinoIcons.chevron_up,
-                                  size: 14,
-                                  color: Colors.white.withValues(alpha: 0.45),
                                 ),
-                                const SizedBox(height: 1),
-                                Text(
-                                  'Vuốt lên để xem lời bài hát',
-                                  style: TextStyle(
-                                    fontSize: 11.5,
-                                    fontWeight: FontWeight.w600,
-                                    color: Colors.white.withValues(alpha: 0.52),
+                                const SizedBox(height: 18),
+                                Row(
+                                  crossAxisAlignment: CrossAxisAlignment.center,
+                                  children: [
+                                    Expanded(
+                                      child: Column(
+                                        crossAxisAlignment:
+                                            CrossAxisAlignment.start,
+                                        children: [
+                                          Row(
+                                            children: [
+                                              if (isPlaying) ...[
+                                                MiniEqualizer(
+                                                  color: p.accent,
+                                                  height: 14,
+                                                ),
+                                                const SizedBox(width: 8),
+                                              ],
+                                              Expanded(
+                                                child: _NowPlayingMarquee(
+                                                  text: track.title,
+                                                  active: isPlaying,
+                                                  style: AppleTypography
+                                                      .nowPlayingTitle(
+                                                    Colors.white,
+                                                  ),
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                          const SizedBox(height: 3),
+                                          GestureDetector(
+                                            behavior: HitTestBehavior.opaque,
+                                            onTap: () {
+                                              HapticFeedback.selectionClick();
+                                              openArtistProfileScreen(
+                                                context,
+                                                artistName: track.artist,
+                                                fallbackTrackTitle: track.title,
+                                                initialArtworkUrl:
+                                                    track.artworkUrl,
+                                              );
+                                            },
+                                            child: Row(
+                                              mainAxisSize: MainAxisSize.min,
+                                              children: [
+                                                Flexible(
+                                                  child: Text(
+                                                    track.artist,
+                                                    maxLines: 1,
+                                                    overflow:
+                                                        TextOverflow.ellipsis,
+                                                    style: AppleTypography
+                                                        .nowPlayingArtist(),
+                                                  ),
+                                                ),
+                                                const SizedBox(width: 3),
+                                                Icon(
+                                                  CupertinoIcons
+                                                      .chevron_forward,
+                                                  size: 13,
+                                                  color: Colors.white
+                                                      .withValues(alpha: 0.55),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    OfflineDownloadButton(
+                                      track: track,
+                                      size: 23,
+                                      inactiveColor:
+                                          Colors.white.withValues(alpha: 0.65),
+                                    ),
+                                    const SizedBox(width: 4),
+                                    _PressScaleIconButton(
+                                      icon: isLiked
+                                          ? CupertinoIcons.heart_fill
+                                          : CupertinoIcons.heart,
+                                      size: 23,
+                                      color: isLiked
+                                          ? p.accent
+                                          : Colors.white
+                                              .withValues(alpha: 0.65),
+                                      onTap: () => ref
+                                          .read(appStateProvider)
+                                          .toggleLike(track),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 16),
+                                const RepaintBoundary(
+                                    child: TrackScrubberWidget()),
+                                const SizedBox(height: 16),
+                                Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceBetween,
+                                  children: [
+                                    _PressScaleIconButton(
+                                      icon: CupertinoIcons.shuffle,
+                                      size: 20,
+                                      color: isShuffle
+                                          ? p.accent
+                                          : Colors.white
+                                              .withValues(alpha: 0.55),
+                                      onTap: () => ref
+                                          .read(appStateProvider)
+                                          .toggleShuffle(),
+                                    ),
+                                    _PressScaleIconButton(
+                                      icon: CupertinoIcons.backward_fill,
+                                      size: 36,
+                                      color: Colors.white,
+                                      onTap: () => ref
+                                          .read(appStateProvider)
+                                          .skipPrevious(),
+                                    ),
+                                    showSpinner
+                                        ? const SizedBox(
+                                            width: 64,
+                                            height: 64,
+                                            child: Center(
+                                              child: SizedBox(
+                                                width: 26,
+                                                height: 26,
+                                                child:
+                                                    CircularProgressIndicator(
+                                                  strokeWidth: 2.5,
+                                                  color: Colors.white,
+                                                ),
+                                              ),
+                                            ),
+                                          )
+                                        : _PressScaleIconButton(
+                                            icon: isPlaying
+                                                ? CupertinoIcons.pause_fill
+                                                : CupertinoIcons.play_fill,
+                                            size: 52,
+                                            buttonExtent: 64,
+                                            color: Colors.white,
+                                            onTap: () => ref
+                                                .read(appStateProvider)
+                                                .togglePlayPause(),
+                                          ),
+                                    _PressScaleIconButton(
+                                      icon: CupertinoIcons.forward_fill,
+                                      size: 36,
+                                      color: Colors.white,
+                                      onTap: () => ref
+                                          .read(appStateProvider)
+                                          .skipNext(),
+                                    ),
+                                    _PressScaleIconButton(
+                                      icon: repeatMode == RepeatMode.one
+                                          ? CupertinoIcons.repeat_1
+                                          : CupertinoIcons.repeat,
+                                      size: 20,
+                                      color: repeatMode != RepeatMode.off
+                                          ? p.accent
+                                          : Colors.white
+                                              .withValues(alpha: 0.55),
+                                      onTap: () => ref
+                                          .read(appStateProvider)
+                                          .cycleRepeatMode(),
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 18),
+                                Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceEvenly,
+                                  children: [
+                                    _AirPlayButtonPill(accentColor: p.accent),
+                                    _nowPlayingActionPill(
+                                      icon: sleepTimer.isActive
+                                          ? Icons.timer_rounded
+                                          : Icons.bedtime_rounded,
+                                      label: sleepTimer.isActive
+                                          ? sleepTimer.formattedLabel
+                                          : 'Hẹn giờ',
+                                      active: sleepTimer.isActive,
+                                      accentColor: p.accent,
+                                      onTap: () {
+                                        HapticFeedback.lightImpact();
+                                        showSleepTimerSheet(context);
+                                      },
+                                    ),
+                                    _nowPlayingActionPill(
+                                      icon: Icons.queue_music_rounded,
+                                      label: 'Chờ ($queueLength)',
+                                      active: false,
+                                      onTap: () {
+                                        HapticFeedback.lightImpact();
+                                        _showQueueSheet(context);
+                                      },
+                                    ),
+                                  ],
+                                ),
+                                const SizedBox(height: 24),
+                                RepaintBoundary(
+                                  child: _InlineSyncedLyricsCard(
+                                    accentColor: p.accent,
+                                    onExpand: () {
+                                      HapticFeedback.lightImpact();
+                                      _showLyricsSheet(context);
+                                    },
+                                  ),
+                                ),
+                                const SizedBox(height: 16),
+                                RepaintBoundary(
+                                  child: _ArtistInfoCard(
+                                    track: track,
+                                    accentColor: p.accent,
                                   ),
                                 ),
                               ],
                             ),
                           ),
                         ),
-                        const SizedBox(height: 6),
                       ],
                     ),
                   ),
@@ -662,7 +641,6 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
           ),
         ],
       ),
-    ),
     );
   }
 
@@ -1866,6 +1844,463 @@ class _NowPlayingMarqueeState extends State<_NowPlayingMarquee> {
       scrollDirection: Axis.horizontal,
       physics: const NeverScrollableScrollPhysics(),
       child: Text(widget.text, maxLines: 1, style: widget.style),
+    );
+  }
+}
+
+class _InlineSyncedLyricsCard extends ConsumerStatefulWidget {
+  final Color accentColor;
+  final VoidCallback onExpand;
+
+  const _InlineSyncedLyricsCard({
+    required this.accentColor,
+    required this.onExpand,
+  });
+
+  @override
+  ConsumerState<_InlineSyncedLyricsCard> createState() =>
+      _InlineSyncedLyricsCardState();
+}
+
+class _InlineSyncedLyricsCardState
+    extends ConsumerState<_InlineSyncedLyricsCard> {
+  final ScrollController _scrollController = ScrollController();
+  bool _userScrolling = false;
+  Timer? _resumeTimer;
+  int _lastActiveIdx = -1;
+
+  @override
+  void dispose() {
+    _resumeTimer?.cancel();
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _scrollToActive(int idx) {
+    if (_userScrolling || !_scrollController.hasClients || idx < 0) return;
+    final target = (idx * 40.0 - 96.0).clamp(
+      0.0,
+      _scrollController.position.maxScrollExtent,
+    );
+    _scrollController.animateTo(
+      target,
+      duration: const Duration(milliseconds: 340),
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final isLoading = ref.watch(
+      appStateProvider.select((s) => s.isLoadingLyrics),
+    );
+    final lyrics = ref.watch(
+      appStateProvider.select((s) => s.currentLyrics),
+    );
+    final pos = ref.watch(positionProvider).valueOrNull ?? Duration.zero;
+    final activeIdx = lyrics.synced.isNotEmpty
+        ? LyricsService.findActiveLineIndex(lyrics.synced, pos)
+        : -1;
+
+    if (activeIdx != _lastActiveIdx && activeIdx >= 0) {
+      _lastActiveIdx = activeIdx;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _scrollToActive(activeIdx);
+      });
+    }
+
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+      ),
+      padding: const EdgeInsets.fromLTRB(16, 14, 16, 14),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                CupertinoIcons.quote_bubble_fill,
+                size: 16,
+                color: widget.accentColor,
+              ),
+              const SizedBox(width: 8),
+              const Expanded(
+                child: Text(
+                  'Lời bài hát',
+                  style: TextStyle(
+                    fontSize: 15,
+                    fontWeight: FontWeight.w800,
+                    color: Colors.white,
+                  ),
+                ),
+              ),
+              GestureDetector(
+                onTap: widget.onExpand,
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: Colors.white.withValues(alpha: 0.10),
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: const Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        CupertinoIcons.arrow_up_left_arrow_down_right,
+                        size: 12,
+                        color: Colors.white,
+                      ),
+                      SizedBox(width: 4),
+                      Text(
+                        'Mở rộng',
+                        style: TextStyle(
+                          fontSize: 11,
+                          fontWeight: FontWeight.w700,
+                          color: Colors.white,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 12),
+          if (isLoading)
+            const Padding(
+              padding: EdgeInsets.symmetric(vertical: 28),
+              child: Center(
+                child: SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white70,
+                  ),
+                ),
+              ),
+            )
+          else if (lyrics.synced.isNotEmpty)
+            SizedBox(
+              height: 260,
+              child: NotificationListener<ScrollNotification>(
+                onNotification: (n) {
+                  if (n is ScrollStartNotification && n.dragDetails != null) {
+                    _userScrolling = true;
+                    _resumeTimer?.cancel();
+                  } else if (n is ScrollEndNotification && _userScrolling) {
+                    _resumeTimer?.cancel();
+                    _resumeTimer = Timer(const Duration(seconds: 3), () {
+                      _userScrolling = false;
+                    });
+                  }
+                  return false;
+                },
+                child: ListView.builder(
+                  controller: _scrollController,
+                  physics: const BouncingScrollPhysics(),
+                  itemCount: lyrics.synced.length,
+                  itemBuilder: (_, idx) {
+                    final line = lyrics.synced[idx];
+                    final isCurrent = idx == activeIdx;
+                    return GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        ref.read(appStateProvider).seekTo(line.timestamp);
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: AnimatedDefaultTextStyle(
+                          duration: const Duration(milliseconds: 220),
+                          style: TextStyle(
+                            fontSize: isCurrent ? 18 : 15,
+                            height: 1.38,
+                            fontWeight:
+                                isCurrent ? FontWeight.w800 : FontWeight.w600,
+                            color: isCurrent
+                                ? Colors.white
+                                : (idx < activeIdx
+                                    ? Colors.white.withValues(alpha: 0.42)
+                                    : Colors.white.withValues(alpha: 0.56)),
+                          ),
+                          child: Text(line.text),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            )
+          else if (lyrics.plain != null &&
+              lyrics.plain!.trim().isNotEmpty)
+            SizedBox(
+              height: 220,
+              child: SingleChildScrollView(
+                physics: const BouncingScrollPhysics(),
+                child: Text(
+                  lyrics.plain!,
+                  style: TextStyle(
+                    fontSize: 15,
+                    height: 1.55,
+                    fontWeight: FontWeight.w500,
+                    color: Colors.white.withValues(alpha: 0.85),
+                  ),
+                ),
+              ),
+            )
+          else
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 18),
+              child: Text(
+                'Chưa có lời bài hát cho ca khúc này.',
+                style: TextStyle(
+                  fontSize: 13,
+                  color: Colors.white.withValues(alpha: 0.55),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _ArtistInfoCard extends ConsumerStatefulWidget {
+  final Track track;
+  final Color accentColor;
+
+  const _ArtistInfoCard({
+    required this.track,
+    required this.accentColor,
+  });
+
+  @override
+  ConsumerState<_ArtistInfoCard> createState() => _ArtistInfoCardState();
+}
+
+class _ArtistInfoCardState extends ConsumerState<_ArtistInfoCard> {
+  TrackArtistDetails? _details;
+  bool _loading = true;
+  bool _descExpanded = false;
+  String? _loadedTrackId;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ArtistInfoCard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.track.id != widget.track.id) {
+      _descExpanded = false;
+      _load();
+    }
+  }
+
+  Future<void> _load() async {
+    final tid = widget.track.id;
+    _loadedTrackId = tid;
+    setState(() => _loading = true);
+    final res = await ArtistInfoService.getTrackDetails(widget.track);
+    if (!mounted || _loadedTrackId != tid) return;
+    setState(() {
+      _details = res;
+      _loading = false;
+    });
+  }
+
+  String _formatViews(int views) {
+    if (views >= 1000000) {
+      return '${(views / 1000000).toStringAsFixed(1)}M lượt xem';
+    }
+    if (views >= 1000) {
+      return '${(views / 1000).toStringAsFixed(1)}K lượt xem';
+    }
+    return views > 0 ? '$views lượt xem' : '';
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final artistName = _details?.artistName ?? widget.track.artist;
+    final avatarUrl = (_details?.artistBanner.isNotEmpty == true)
+        ? _details!.artistBanner
+        : widget.track.artworkUrl;
+    final isFollowed = ref.watch(
+      appStateProvider.select((s) => s.isArtistFollowed(artistName)),
+    );
+    final viewsText = _formatViews(_details?.viewCount ?? 0);
+    final metaParts = <String>[
+      if (_details?.subscriberCount.isNotEmpty == true)
+        _details!.subscriberCount,
+      if (viewsText.isNotEmpty) viewsText,
+      if (_details?.publishDate.isNotEmpty == true)
+        'Phát hành ${_details!.publishDate}',
+    ];
+
+    return Container(
+      width: double.infinity,
+      decoration: BoxDecoration(
+        color: Colors.white.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(color: Colors.white.withValues(alpha: 0.12)),
+      ),
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Icon(
+                CupertinoIcons.person_crop_circle_fill,
+                size: 16,
+                color: widget.accentColor,
+              ),
+              const SizedBox(width: 8),
+              const Text(
+                'Về nghệ sĩ',
+                style: TextStyle(
+                  fontSize: 15,
+                  fontWeight: FontWeight.w800,
+                  color: Colors.white,
+                ),
+              ),
+            ],
+          ),
+          const SizedBox(height: 14),
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: () {
+              HapticFeedback.selectionClick();
+              openArtistProfileScreen(
+                context,
+                artistName: artistName,
+                fallbackTrackTitle: widget.track.title,
+                initialArtworkUrl: avatarUrl,
+              );
+            },
+            child: Row(
+              children: [
+                ArtworkImage(
+                  url: avatarUrl,
+                  size: 62,
+                  isCircle: true,
+                  highQuality: true,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        artistName,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: const TextStyle(
+                          fontSize: 16,
+                          fontWeight: FontWeight.w800,
+                          color: Colors.white,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      if (_loading && metaParts.isEmpty)
+                        Text(
+                          'Đang tải thông tin nghệ sĩ...',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Colors.white.withValues(alpha: 0.55),
+                          ),
+                        )
+                      else if (metaParts.isNotEmpty)
+                        Text(
+                          metaParts.join(' • '),
+                          maxLines: 2,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: Colors.white.withValues(alpha: 0.68),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+                const SizedBox(width: 8),
+                GestureDetector(
+                  onTap: () {
+                    ref.read(appStateProvider).toggleFollowArtist(
+                          id: 'artist-${artistName.toLowerCase().hashCode.abs()}',
+                          name: artistName,
+                          avatar: avatarUrl,
+                          subscribers: _details?.subscriberCount,
+                        );
+                  },
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: isFollowed
+                          ? Colors.white.withValues(alpha: 0.14)
+                          : widget.accentColor,
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    child: Text(
+                      isFollowed ? 'Đang theo dõi' : 'Theo dõi',
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w800,
+                        color: isFollowed ? Colors.white : Colors.black,
+                      ),
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          if (_details?.description.trim().isNotEmpty == true) ...[
+            const SizedBox(height: 12),
+            GestureDetector(
+              onTap: () => setState(() => _descExpanded = !_descExpanded),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    _details!.description.trim(),
+                    maxLines: _descExpanded ? null : 3,
+                    overflow: _descExpanded
+                        ? TextOverflow.visible
+                        : TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      height: 1.45,
+                      color: Colors.white.withValues(alpha: 0.72),
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                  Text(
+                    _descExpanded ? 'Thu gọn' : 'Xem thêm',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w700,
+                      color: widget.accentColor,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }

@@ -62,6 +62,8 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   Duration _position = Duration.zero;
   Duration _buffered = Duration.zero;
   Duration _duration = Duration.zero;
+  DateTime _lastPositionBroadcastAt = DateTime.fromMillisecondsSinceEpoch(0);
+  LoopMode _loopMode = LoopMode.off;
   bool _disposed = false;
 
   KhangAudioHandler() {
@@ -329,7 +331,11 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
           }
         }
         if (!_positionCtrl.isClosed) _positionCtrl.add(pos);
-        _broadcastState();
+        final now = DateTime.now();
+        if (now.difference(_lastPositionBroadcastAt).inMilliseconds >= 1000) {
+          _lastPositionBroadcastAt = now;
+          _broadcastState();
+        }
       }),
     );
 
@@ -337,7 +343,6 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
       deck.bufferedPositionStream.listen((buf) {
         if (!isActive()) return;
         _buffered = buf;
-        _broadcastState();
       }),
     );
 
@@ -740,6 +745,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
           ..add(track);
       }
       await active.setAudioSource(playlist, preload: true);
+      await active.setLoopMode(_loopMode);
       if (openGen != _openGeneration || _disposed) return;
       unawaited(active.play());
       if (!isLocal && openGen == _openGeneration) {
@@ -860,6 +866,16 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
 
   Future<void> setNormalizedVolume(bool normalize) async {
     await _activePlayer.setVolume(normalize ? 0.85 : 1.0);
+  }
+
+  Future<void> setNativeLoopMode(RepeatMode mode) async {
+    _loopMode = mode == RepeatMode.one ? LoopMode.one : LoopMode.off;
+    try {
+      await _playerA.setLoopMode(_loopMode);
+    } catch (_) {}
+    try {
+      await _playerB.setLoopMode(_loopMode);
+    } catch (_) {}
   }
 
   void _broadcastState() {

@@ -2,98 +2,122 @@ import 'package:flutter/material.dart';
 
 class KhangLogo extends StatelessWidget {
   final double size;
-  final double borderRadius;
+  final double? borderRadius;
   final bool showBorder;
 
   const KhangLogo({
     super.key,
     this.size = 36,
-    this.borderRadius = 10,
-    this.showBorder = true,
+    this.borderRadius,
+    this.showBorder = false,
   });
 
   @override
   Widget build(BuildContext context) {
+    final radius = borderRadius ?? size * 0.24;
     return Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(borderRadius),
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(radius),
         border: showBorder
-            ? Border.all(color: Colors.white.withValues(alpha: 0.14))
+            ? Border.all(color: Colors.black.withValues(alpha: 0.08))
             : null,
         boxShadow: [
           BoxShadow(
-            color: const Color(0xFF38BDF8).withValues(alpha: 0.25),
-            blurRadius: 14,
-            offset: const Offset(0, 4),
+            color: Colors.black.withValues(alpha: 0.22),
+            blurRadius: 10,
+            offset: const Offset(0, 3),
           ),
         ],
       ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(borderRadius),
-        child: Image.asset(
-          'assets/images/khang_logo.png',
-          width: size,
-          height: size,
-          fit: BoxFit.cover,
-          errorBuilder: (_, __, ___) => CustomPaint(
-            size: Size(size, size),
-            painter: _KhangVectorMarkPainter(),
-          ),
-        ),
+      child: CustomPaint(
+        size: Size(size, size),
+        painter: const _KhangBarsLogoPainter(),
       ),
     );
   }
 }
 
-class _KhangVectorMarkPainter extends CustomPainter {
+class _KhangBarsLogoPainter extends CustomPainter {
+  const _KhangBarsLogoPainter();
+
   @override
   void paint(Canvas canvas, Size size) {
-    final sx = size.width / 120;
-    final sy = size.height / 120;
+    final s = size.width;
+    final barPaint = Paint()
+      ..color = const Color(0xFF09090B)
+      ..style = PaintingStyle.fill;
 
-    canvas.drawRect(
-      Offset.zero & size,
-      Paint()..color = const Color(0xFF09090B),
-    );
+    final bw = s * 0.088;
+    final gap = s * 0.085;
+    final totalW = bw * 3 + gap * 2;
+    final startX = (s - totalW) / 2;
+    final bottomY = s * 0.74;
+    final heights = [s * 0.28, s * 0.48, s * 0.36];
+    final radius = Radius.circular(bw / 2);
 
-    final kPaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 7.5 * sx
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round
-      ..shader = const LinearGradient(
-        begin: Alignment.topLeft,
-        end: Alignment.bottomRight,
-        colors: [Color(0xFFF4F4F5), Color(0xFF38BDF8)],
-      ).createShader(Offset.zero & size);
-
-    final kPath = Path()
-      ..moveTo(36 * sx, 24 * sy)
-      ..lineTo(36 * sx, 96 * sy)
-      ..moveTo(36 * sx, 60 * sy)
-      ..lineTo(78 * sx, 24 * sy)
-      ..moveTo(48 * sx, 50 * sy)
-      ..lineTo(82 * sx, 96 * sy);
-    canvas.drawPath(kPath, kPaint);
-
-    final wavePaint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = 4.0 * sx
-      ..strokeCap = StrokeCap.round
-      ..color = const Color(0xFF38BDF8);
-
-    final wavePath = Path()
-      ..moveTo(20 * sx, 48 * sy)
-      ..lineTo(20 * sx, 72 * sy)
-      ..moveTo(96 * sx, 42 * sy)
-      ..lineTo(96 * sx, 78 * sy)
-      ..moveTo(106 * sx, 52 * sy)
-      ..lineTo(106 * sx, 68 * sy);
-    canvas.drawPath(wavePath, wavePaint);
+    for (int i = 0; i < 3; i++) {
+      final x = startX + i * (bw + gap);
+      final h = heights[i];
+      final rect = RRect.fromRectAndRadius(
+        Rect.fromLTWH(x, bottomY - h, bw, h),
+        radius,
+      );
+      canvas.drawRRect(rect, barPaint);
+    }
   }
 
   @override
   bool shouldRepaint(covariant CustomPainter oldDelegate) => false;
+}
+
+class KhangBrandWordmark extends StatelessWidget {
+  final double logoSize;
+  final double fontSize;
+
+  const KhangBrandWordmark({
+    super.key,
+    this.logoSize = 32,
+    this.fontSize = 20,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isLight = Theme.of(context).brightness == Brightness.light;
+    final khangColor =
+        isLight ? const Color(0xFF111827) : const Color(0xFFF4F4F5);
+    final musicColor =
+        isLight ? const Color(0xFF6B7280) : const Color(0xFFA1A1AA);
+
+    return Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        KhangLogo(size: logoSize, showBorder: isLight),
+        const SizedBox(width: 10),
+        Text(
+          'Khang',
+          style: TextStyle(
+            fontSize: fontSize,
+            fontWeight: FontWeight.w800,
+            letterSpacing: -0.5,
+            color: khangColor,
+            height: 1.0,
+          ),
+        ),
+        const SizedBox(width: 6),
+        Text(
+          'MUSIC',
+          style: TextStyle(
+            fontSize: fontSize * 0.62,
+            fontWeight: FontWeight.w600,
+            letterSpacing: 1.8,
+            color: musicColor,
+            height: 1.0,
+          ),
+        ),
+      ],
+    );
+  }
 }

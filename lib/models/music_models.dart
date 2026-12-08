@@ -17,6 +17,8 @@ class Track {
   final String? dateAdded;
   final int? plays;
   final String? dominantColor;
+  final String? source;
+  final String? permalinkUrl;
 
   const Track({
     required this.id,
@@ -30,6 +32,8 @@ class Track {
     this.dateAdded,
     this.plays,
     this.dominantColor,
+    this.source,
+    this.permalinkUrl,
   });
 
   Track copyWith({
@@ -44,6 +48,8 @@ class Track {
     String? dateAdded,
     int? plays,
     String? dominantColor,
+    String? source,
+    String? permalinkUrl,
   }) {
     return Track(
       id: id ?? this.id,
@@ -57,6 +63,8 @@ class Track {
       dateAdded: dateAdded ?? this.dateAdded,
       plays: plays ?? this.plays,
       dominantColor: dominantColor ?? this.dominantColor,
+      source: source ?? this.source,
+      permalinkUrl: permalinkUrl ?? this.permalinkUrl,
     );
   }
 
@@ -84,6 +92,8 @@ class Track {
       dateAdded: json['dateAdded']?.toString(),
       plays: json['plays'] is num ? (json['plays'] as num).toInt() : null,
       dominantColor: json['dominantColor']?.toString(),
+      source: json['source']?.toString(),
+      permalinkUrl: json['permalinkUrl']?.toString(),
     );
   }
 
@@ -101,8 +111,38 @@ class Track {
     if (dateAdded != null) map['dateAdded'] = dateAdded;
     if (plays != null) map['plays'] = plays;
     if (dominantColor != null) map['dominantColor'] = dominantColor;
+    if (source != null) map['source'] = source;
+    if (permalinkUrl != null) map['permalinkUrl'] = permalinkUrl;
     return map;
   }
+}
+
+class PlaylistImportResult {
+  final bool ok;
+  final String? error;
+  final String? message;
+  final String? source;
+  final String? playlistId;
+  final String? name;
+  final String? coverUrl;
+  final List<Track> tracks;
+  final bool updated;
+  final int addedCount;
+  final int totalCount;
+
+  const PlaylistImportResult({
+    required this.ok,
+    this.error,
+    this.message,
+    this.source,
+    this.playlistId,
+    this.name,
+    this.coverUrl,
+    this.tracks = const [],
+    this.updated = false,
+    this.addedCount = 0,
+    this.totalCount = 0,
+  });
 }
 
 class Playlist {

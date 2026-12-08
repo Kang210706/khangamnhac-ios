@@ -14,17 +14,21 @@ import '../models/music_models.dart';
 import '../services/album_download_service.dart';
 import '../services/audio_handler.dart';
 import '../services/auto_radio_service.dart';
+import '../services/backup_stream_service.dart';
 import '../services/hive_cache_service.dart';
 import '../services/hybrid_music_resolver.dart';
 import '../services/lyrics_service.dart';
 import '../services/music_api_service.dart';
 import '../services/offline_download_service.dart';
+import '../services/playlist_import_service.dart';
 import '../services/progressive_audio_cache_service.dart';
 import '../services/recommendation_service.dart';
 import '../services/sleep_timer_service.dart';
+import '../services/soundcloud_service.dart';
 import '../services/sponsorblock_service.dart';
 import '../services/supabase_sync_service.dart';
 import '../services/youtube_stream_service.dart';
+import '../utils/search_matcher.dart';
 
 final appStateProvider = ChangeNotifierProvider<AppState>((ref) {
   throw UnimplementedError('appStateProvider must be overridden in ProviderScope');
@@ -118,6 +122,7 @@ class AppState extends ChangeNotifier {
   static const String _kSkipSponsorIntroKey = 'khang_skip_sponsor_intro';
   static const String _kAutoplayRadioKey = 'khang_autoplay_radio';
   static const String _kDynamicPlayerBgKey = 'khang_dynamic_player_bg';
+  static const String _kBackupStreamKey = 'khang_backup_stream_enabled';
   static const String _kLikedSongsKey = 'khang_liked_songs';
   static const String _kPlaylistsKey = 'khang_custom_playlists';
   static const String _kHistoryKey = 'khang_history';
@@ -132,6 +137,7 @@ class AppState extends ChangeNotifier {
   bool _skipSponsorIntroEnabled = true;
   bool _autoplayRadioEnabled = true;
   bool _dynamicPlayerBgEnabled = true;
+  bool _backupStreamEnabled = true;
   int _settingsUpdatedAt = 0;
 
   String? _userAvatarPath;
@@ -145,6 +151,7 @@ class AppState extends ChangeNotifier {
   final List<StreamSubscription<dynamic>> _playerSubs = [];
 
   List<Playlist> _homeShelves = [];
+  List<Playlist> _madeForYouShelves = [];
   List<Track> _recommendedTracks = [];
   List<AlbumSummary> _homeAlbums = [];
   bool _homeCacheFresh = false;
@@ -160,11 +167,23 @@ class AppState extends ChangeNotifier {
   String _searchQuery = '';
   List<String> _autocompleteSuggestions = [];
   List<Track> _searchTracks = [];
+  List<Track> _soundCloudResults = [];
   List<ArtistSearchResult> _searchArtists = [];
   List<AlbumSummary> _searchAlbums = [];
   List<Playlist> _searchPlaylists = [];
   bool _isSearching = false;
   Timer? _searchDebounce;
+  int _searchRequestSeq = 0;
+  final Map<
+      String,
+      ({
+        DateTime ts,
+        List<Track> tracks,
+        List<Track> soundCloud,
+        List<ArtistSearchResult> artists,
+        List<AlbumSummary> albums,
+        List<Playlist> playlists,
+      })> _searchCache = {};
 
   List<DownloadRecord> _downloads = [];
   List<OfflineAlbumRecord> _offlineAlbums = [];
@@ -227,6 +246,7 @@ class AppState extends ChangeNotifier {
   bool get skipSponsorIntroEnabled => _skipSponsorIntroEnabled;
   bool get autoplayRadioEnabled => _autoplayRadioEnabled;
   bool get dynamicPlayerBgEnabled => _dynamicPlayerBgEnabled;
+  bool get backupStreamEnabled => _backupStreamEnabled;
   String? get userAvatarPath => _userAvatarPath;
   String get searchCategory => _searchCategory;
   List<Track> get searchPodcasts => _searchPodcasts;
@@ -236,6 +256,7 @@ class AppState extends ChangeNotifier {
   CloudSyncStatus get syncStatus => _syncStatus;
 
   List<Playlist> get homeShelves => _homeShelves;
+  List<Playlist> get madeForYouShelves => _madeForYouShelves;
   List<Track> get recommendedTracks => _recommendedTracks;
   List<AlbumSummary> get homeAlbums => _homeAlbums;
   bool get isLoadingHome => _isLoadingHome;
@@ -251,6 +272,7 @@ class AppState extends ChangeNotifier {
   String get searchQuery => _searchQuery;
   List<String> get autocompleteSuggestions => _autocompleteSuggestions;
   List<Track> get searchTracks => _searchTracks;
+  List<Track> get soundCloudResults => _soundCloudResults;
   List<ArtistSearchResult> get searchArtists => _searchArtists;
   List<AlbumSummary> get searchAlbums => _searchAlbums;
   List<Playlist> get searchPlaylists => _searchPlaylists;
@@ -465,6 +487,8 @@ class AppState extends ChangeNotifier {
     _skipSponsorIntroEnabled = prefs.getBool(_kSkipSponsorIntroKey) ?? true;
     _autoplayRadioEnabled = prefs.getBool(_kAutoplayRadioKey) ?? true;
     _dynamicPlayerBgEnabled = prefs.getBool(_kDynamicPlayerBgKey) ?? true;
+    _backupStreamEnabled = prefs.getBool(_kBackupStreamKey) ?? true;
+    BackupStreamService.enabled = _backupStreamEnabled;
     _settingsUpdatedAt = prefs.getInt(_kSettingsUpdatedAtKey) ?? 0;
     _userAvatarPath = HiveCacheService.getUserAvatarPathSync();
 
@@ -812,6 +836,19 @@ class AppState extends ChangeNotifier {
       if (albums.isNotEmpty) {
         _homeAlbums = albums;
       }
+      unawaited(
+        RecommendationService.buildMadeForYouShelves(
+          localRecords: _playRecords,
+          recentHistory: _history,
+          likedSongs: _likedSongs,
+          fallbackPool: fallbackPool,
+        ).then((mfy) {
+          if (mfy.isNotEmpty) {
+            _madeForYouShelves = mfy;
+            notifyListeners();
+          }
+        }).catchError((_) {}),
+      );
       _homeCacheFresh = true;
       await HiveCacheService.saveHomeFeedCache(
         shelves: _homeShelves,
@@ -958,6 +995,76 @@ class AppState extends ChangeNotifier {
     return pl;
   }
 
+  Future<PlaylistImportResult> importPlaylistFromUrl(String rawUrl) async {
+    final res = await PlaylistImportService.importFromUrl(rawUrl);
+    if (!res.ok || res.tracks.isEmpty) return res;
+
+    final sourcePrefix = (res.source ?? 'import').toLowerCase();
+    final importId = 'pl-$sourcePrefix-${res.playlistId ?? DateTime.now().millisecondsSinceEpoch}';
+    final existingIdx = _customPlaylists.indexWhere(
+      (p) =>
+          p.id == importId ||
+          p.name.trim().toLowerCase() == (res.name ?? '').trim().toLowerCase(),
+    );
+
+    if (existingIdx >= 0) {
+      final existing = _customPlaylists[existingIdx];
+      final existingIds = existing.tracks.map((t) => t.id).toSet();
+      final additions =
+          res.tracks.where((t) => !existingIds.contains(t.id)).toList();
+      final merged = [...existing.tracks, ...additions];
+      final updatedPl = existing.copyWith(
+        tracks: merged,
+        artworkUrl: existing.artworkUrl ?? res.coverUrl,
+      );
+      final next = [..._customPlaylists];
+      next[existingIdx] = updatedPl;
+      _customPlaylists = next;
+      notifyListeners();
+      unawaited(_persistLocalLibrary());
+      _triggerAutoCloudSync();
+      return PlaylistImportResult(
+        ok: true,
+        source: res.source,
+        playlistId: updatedPl.id,
+        name: updatedPl.name,
+        coverUrl: updatedPl.artworkUrl,
+        tracks: merged,
+        updated: true,
+        addedCount: additions.length,
+        totalCount: merged.length,
+      );
+    }
+
+    final newPl = Playlist(
+      id: importId,
+      name: (res.name ?? 'Imported Playlist').trim(),
+      description: 'Đã nhập từ ${(res.source ?? 'link').toUpperCase()}',
+      owner: _authUser?.displayName ?? 'You',
+      artworkUrl: (res.coverUrl != null && res.coverUrl!.isNotEmpty)
+          ? res.coverUrl
+          : res.tracks.first.artworkUrl,
+      tracks: res.tracks,
+      type: 'playlist',
+    );
+    _customPlaylists = [newPl, ..._customPlaylists];
+    notifyListeners();
+    unawaited(_persistLocalLibrary());
+    _triggerAutoCloudSync();
+    showNotice('Đã nhập "${newPl.name}" (${newPl.tracks.length} bài)');
+    return PlaylistImportResult(
+      ok: true,
+      source: res.source,
+      playlistId: newPl.id,
+      name: newPl.name,
+      coverUrl: newPl.artworkUrl,
+      tracks: newPl.tracks,
+      updated: false,
+      addedCount: newPl.tracks.length,
+      totalCount: newPl.tracks.length,
+    );
+  }
+
   void renamePlaylist(String playlistId, String newName) {
     final trimmed = newName.trim();
     if (trimmed.isEmpty) return;
@@ -1072,32 +1179,130 @@ class AppState extends ChangeNotifier {
 
   Future<void> performSearch(String query, {bool saveToHistory = false}) async {
     final trimmed = query.trim();
-    if (trimmed.isEmpty) return;
+    final mySeq = ++_searchRequestSeq;
+    if (trimmed.isEmpty) {
+      _searchTracks = [];
+      _soundCloudResults = [];
+      _searchArtists = [];
+      _searchAlbums = [];
+      _searchPlaylists = [];
+      _isSearching = false;
+      notifyListeners();
+      return;
+    }
+
     _searchQuery = trimmed;
+    final cacheKey = SearchMatcher.normalizeQuery(trimmed).lower.isNotEmpty
+        ? SearchMatcher.normalizeQuery(trimmed).lower
+        : trimmed.toLowerCase();
+
+    if (_searchCategory != 'podcast') {
+      final cached = _searchCache[cacheKey];
+      if (cached != null &&
+          DateTime.now().difference(cached.ts).inMinutes < 5) {
+        _searchTracks = cached.tracks;
+        _soundCloudResults = cached.soundCloud;
+        _searchArtists = cached.artists;
+        _searchAlbums = cached.albums;
+        _searchPlaylists = cached.playlists;
+        _isSearching = false;
+        notifyListeners();
+        return;
+      }
+    }
+
     _isSearching = true;
     notifyListeners();
 
     try {
       if (_searchCategory == 'podcast') {
         final podcasts = await MusicApiService.searchPodcasts(trimmed);
-        if (_searchQuery.trim() == trimmed) {
+        if (_searchQuery.trim() == trimmed && mySeq == _searchRequestSeq) {
           _searchPodcasts = podcasts;
         }
       } else {
-        final res = await MusicApiService.searchMusic(
+        List<Track> latestMainTracks = const [];
+        List<Track> latestScTracks = const [];
+        List<ArtistSearchResult> latestArtists = const [];
+        List<AlbumSummary> latestAlbums = const [];
+        List<Playlist> latestPlaylists = const [];
+
+        void publish({bool done = false}) {
+          if (_searchQuery.trim() != trimmed || mySeq != _searchRequestSeq) {
+            return;
+          }
+          final rankedMain = [...latestMainTracks];
+          final topIndex = <String, int>{};
+          for (var i = 0; i < rankedMain.length && i < 5; i++) {
+            topIndex[rankedMain[i].id] = i;
+          }
+          rankedMain.sort((a, b) {
+            final bonusA = topIndex.containsKey(a.id)
+                ? 35 - topIndex[a.id]! * 5
+                : 0;
+            final bonusB = topIndex.containsKey(b.id)
+                ? 35 - topIndex[b.id]! * 5
+                : 0;
+            final scoreA =
+                SearchMatcher.scoreTrackRelevance(a, trimmed) + bonusA;
+            final scoreB =
+                SearchMatcher.scoreTrackRelevance(b, trimmed) + bonusB;
+            return scoreB.compareTo(scoreA);
+          });
+
+          final rankedSc = [...latestScTracks]..sort(
+              (a, b) => SearchMatcher.scoreTrackRelevance(b, trimmed)
+                  .compareTo(SearchMatcher.scoreTrackRelevance(a, trimmed)),
+            );
+
+          _searchTracks = rankedMain;
+          _soundCloudResults = rankedSc;
+          _searchArtists = latestArtists;
+          _searchAlbums = latestAlbums;
+          _searchPlaylists = latestPlaylists;
+          _isSearching =
+              done ? false : (rankedMain.isEmpty && rankedSc.isEmpty);
+          notifyListeners();
+
+          if (done && (rankedMain.isNotEmpty || rankedSc.isNotEmpty)) {
+            if (_searchCache.length >= 30) {
+              _searchCache.remove(_searchCache.keys.first);
+            }
+            _searchCache[cacheKey] = (
+              ts: DateTime.now(),
+              tracks: rankedMain,
+              soundCloud: rankedSc,
+              artists: latestArtists,
+              albums: latestAlbums,
+              playlists: latestPlaylists,
+            );
+          }
+        }
+
+        final pMain = MusicApiService.searchMusic(
           trimmed,
           preferredArtists: _buildPreferredArtists(),
-        );
-        if (_searchQuery.trim() == trimmed) {
-          _searchTracks = res.tracks;
-          _searchArtists = res.artists;
-          _searchAlbums = res.albums;
-          _searchPlaylists = res.playlists;
-        }
+        ).then((res) {
+          latestMainTracks = res.tracks;
+          latestArtists = res.artists;
+          latestAlbums = res.albums;
+          latestPlaylists = res.playlists;
+          if (res.tracks.isNotEmpty) publish(done: false);
+        }).catchError((_) {});
+
+        final pSc = SoundCloudService.searchTracks(trimmed, limit: 20).then((sc) {
+          latestScTracks = sc;
+          if (sc.isNotEmpty) publish(done: false);
+        }).catchError((_) {});
+
+        await Future.wait([pMain, pSc]);
+        publish(done: true);
       }
     } finally {
-      _isSearching = false;
-      notifyListeners();
+      if (mySeq == _searchRequestSeq) {
+        _isSearching = false;
+        notifyListeners();
+      }
     }
   }
 
@@ -1536,6 +1741,8 @@ class AppState extends ChangeNotifier {
     }
 
     if (!_isAppInBackground &&
+        _repeatMode != RepeatMode.one &&
+        _sleepTimer.state.mode != SleepTimerMode.endOfTrack &&
         _crossfadeEnabled &&
         _crossfadeDuration > 0 &&
         _duration.inSeconds > 15 &&
@@ -1853,6 +2060,17 @@ class AppState extends ChangeNotifier {
     await audioHandler.seek(pos);
   }
 
+  void setBackupStreamEnabled(bool enabled) {
+    HapticFeedback.selectionClick();
+    _backupStreamEnabled = enabled;
+    BackupStreamService.enabled = enabled;
+    notifyListeners();
+    unawaited(
+      SharedPreferences.getInstance()
+          .then((p) => p.setBool(_kBackupStreamKey, enabled)),
+    );
+  }
+
   void toggleShuffle() {
     HapticFeedback.lightImpact();
     _isShuffle = !_isShuffle;
@@ -1864,14 +2082,18 @@ class AppState extends ChangeNotifier {
     switch (_repeatMode) {
       case RepeatMode.off:
         _repeatMode = RepeatMode.all;
+        showNotice('Lặp lại toàn bộ danh sách');
         break;
       case RepeatMode.all:
         _repeatMode = RepeatMode.one;
+        showNotice('Lặp lại 1 bài hát');
         break;
       case RepeatMode.one:
         _repeatMode = RepeatMode.off;
+        showNotice('Đã tắt lặp lại');
         break;
     }
+    unawaited(audioHandler.setNativeLoopMode(_repeatMode));
     notifyListeners();
   }
 
