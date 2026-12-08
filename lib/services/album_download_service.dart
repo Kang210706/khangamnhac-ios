@@ -8,7 +8,7 @@ import 'offline_download_service.dart';
 import 'youtube_stream_service.dart';
 
 class AlbumDownloadManager {
-  static const int maxConcurrency = 2;
+  static const int maxConcurrency = 3;
 
   static final Dio _artDio = Dio(
     BaseOptions(
@@ -88,47 +88,59 @@ class AlbumDownloadManager {
     final artFuture = _downloadAlbumArtwork(album);
 
     try {
-      for (int i = 0; i < pendingTracks.length; i++) {
-        if (_cancelledAlbums.contains(album.id)) break;
-        final track = pendingTracks[i];
+      int cursor = 0;
+      final workerCount = pendingTracks.length < maxConcurrency
+          ? pendingTracks.length
+          : maxConcurrency;
 
-        if (OfflineDownloadService.getLocalPathIfExists(track.id) != null) {
-          completed++;
-          if (!downloadedTrackIds.contains(track.id)) {
-            downloadedTrackIds.add(track.id);
+      Future<void> runWorker() async {
+        while (true) {
+          if (_cancelledAlbums.contains(album.id)) break;
+          if (cursor >= pendingTracks.length) break;
+          final track = pendingTracks[cursor++];
+
+          if (OfflineDownloadService.getLocalPathIfExists(track.id) != null) {
+            completed++;
+            if (!downloadedTrackIds.contains(track.id)) {
+              downloadedTrackIds.add(track.id);
+            }
+            onAlbumProgress(completed, total);
+            continue;
           }
-          onAlbumProgress(completed, total);
-          continue;
-        }
 
-        _activeAlbumTrackIds[album.id]?.add(track.id);
-        onTrackProgress(track.id, 1);
+          _activeAlbumTrackIds[album.id]?.add(track.id);
+          onTrackProgress(track.id, 1);
 
-        DownloadRecord? record;
-        try {
-          record = await OfflineDownloadService.downloadTrack(
-            track,
-            onProgress: (pct) {
-              if (!_cancelledAlbums.contains(album.id)) {
-                onTrackProgress(track.id, pct);
-              }
-            },
-          );
-        } catch (_) {
-          record = null;
-        } finally {
-          _activeAlbumTrackIds[album.id]?.remove(track.id);
-          onTrackProgress(track.id, null);
-        }
-
-        if (record != null) {
-          completed++;
-          if (!downloadedTrackIds.contains(track.id)) {
-            downloadedTrackIds.add(track.id);
+          DownloadRecord? record;
+          try {
+            record = await OfflineDownloadService.downloadTrack(
+              track,
+              onProgress: (pct) {
+                if (!_cancelledAlbums.contains(album.id)) {
+                  onTrackProgress(track.id, pct);
+                }
+              },
+            );
+          } catch (_) {
+            record = null;
+          } finally {
+            _activeAlbumTrackIds[album.id]?.remove(track.id);
+            onTrackProgress(track.id, null);
           }
-          onTrackDownloaded(record);
-          onAlbumProgress(completed, total);
+
+          if (record != null) {
+            completed++;
+            if (!downloadedTrackIds.contains(track.id)) {
+              downloadedTrackIds.add(track.id);
+            }
+            onTrackDownloaded(record);
+            onAlbumProgress(completed, total);
+          }
         }
+      }
+
+      if (workerCount > 0) {
+        await Future.wait(List.generate(workerCount, (_) => runWorker()));
       }
 
       final artLocalPath = await artFuture;

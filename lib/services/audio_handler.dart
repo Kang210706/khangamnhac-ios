@@ -419,7 +419,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
       return AudioSource.file(localFilePath);
     }
     if (proxyUri != null) {
-      return AudioSource.uri(proxyUri);
+      return AudioSource.uri(proxyUri, headers: headers);
     }
     return AudioSource.uri(
       Uri.parse(audioUrl!),

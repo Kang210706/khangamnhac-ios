@@ -46,10 +46,25 @@ class LocalHybridAudioProxy {
   HttpServer? _server;
   int _port = 0;
   final Map<String, _RegisteredStreamMeta> _registry = {};
+  final Map<String, ({String m3u8Text, DateTime expiresAt})> _hlsPlaylists = {};
   final Map<String, Set<HttpClientRequest>> _activeRequests = {};
   final Map<String, int> _cancelledStreamEpoch = {};
 
   int get port => _port;
+
+  Future<Uri> registerHlsPlaylist({
+    required String key,
+    required String m3u8Text,
+  }) async {
+    final port = await ensureStarted();
+    _hlsPlaylists[key] = (
+      m3u8Text: m3u8Text,
+      expiresAt: DateTime.now().add(const Duration(minutes: 45)),
+    );
+    return Uri.parse(
+      'http://127.0.0.1:$port/hls/${Uri.encodeComponent(key)}.m3u8',
+    );
+  }
 
   Future<int> ensureStarted() async {
     if (_server != null && _port > 0) return _port;
@@ -185,6 +200,24 @@ class LocalHybridAudioProxy {
         res.headers.set('Access-Control-Allow-Origin', '*');
         res.headers.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
         res.headers.set('Access-Control-Allow-Headers', 'Range');
+        await res.close();
+        return;
+      }
+
+      if (req.uri.path.startsWith('/hls/') &&
+          req.uri.path.endsWith('.m3u8')) {
+        var key = Uri.decodeComponent(req.uri.path.substring('/hls/'.length));
+        key = key.substring(0, key.length - '.m3u8'.length);
+        final entry = _hlsPlaylists[key];
+        if (entry == null || DateTime.now().isAfter(entry.expiresAt)) {
+          res.statusCode = HttpStatus.notFound;
+          await res.close();
+          return;
+        }
+        res.statusCode = HttpStatus.ok;
+        res.headers.set('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
+        res.headers.set('Cache-Control', 'no-cache');
+        res.write(entry.m3u8Text);
         await res.close();
         return;
       }

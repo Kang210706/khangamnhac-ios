@@ -185,12 +185,6 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     );
   }
 
-  Widget _miniDot(Color color) => Container(
-        width: 7,
-        height: 7,
-        decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-      );
-
   Widget _segBtn(BuildContext context, int index, String label) {
     final p = context.palette;
     final active = _segment == index;
@@ -276,17 +270,17 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
               width: 44,
               height: 44,
               decoration: BoxDecoration(
-                gradient: const LinearGradient(
-                  begin: Alignment.topLeft,
-                  end: Alignment.bottomRight,
-                  colors: [Color(0xFF1DB954), Color(0xFFFF5500)],
-                ),
+                color: p.card,
                 borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: p.accent.withValues(alpha: 0.30),
+                  width: 0.9,
+                ),
               ),
-              child: const Icon(
+              child: Icon(
                 CupertinoIcons.link,
-                color: Colors.white,
-                size: 20,
+                color: p.accent,
+                size: 19,
               ),
             ),
             const SizedBox(width: 12),
@@ -295,39 +289,28 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'Nhập Playlist từ nền tảng khác',
+                    'Nhập Playlist từ liên kết',
                     style: TextStyle(
                       fontSize: 14.5,
-                      fontWeight: FontWeight.w800,
+                      fontWeight: FontWeight.w700,
                       color: p.textPrimary,
                     ),
                   ),
-                  const SizedBox(height: 3),
-                  Row(
-                    children: [
-                      _miniDot(const Color(0xFF1DB954)),
-                      Text(
-                        ' Spotify  ',
-                        style: TextStyle(fontSize: 11.5, color: p.textSecondary),
-                      ),
-                      _miniDot(const Color(0xFFFF0033)),
-                      Text(
-                        ' YouTube  ',
-                        style: TextStyle(fontSize: 11.5, color: p.textSecondary),
-                      ),
-                      _miniDot(const Color(0xFFFF5500)),
-                      Text(
-                        ' SoundCloud',
-                        style: TextStyle(fontSize: 11.5, color: p.textSecondary),
-                      ),
-                    ],
+                  const SizedBox(height: 2),
+                  Text(
+                    'Spotify · YouTube · SoundCloud',
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: FontWeight.w500,
+                      color: p.textSecondary,
+                    ),
                   ),
                 ],
               ),
             ),
             Icon(
               CupertinoIcons.chevron_forward,
-              size: 16,
+              size: 15,
               color: p.textSecondary,
             ),
           ],

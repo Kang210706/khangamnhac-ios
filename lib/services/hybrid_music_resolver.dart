@@ -71,11 +71,12 @@ class HybridMusicResolver {
       final sc = await SoundCloudService.resolveStreamUrl(track);
       if (cancelToken?.isCancelled ?? false) return null;
       if (sc != null) {
-        if (sc.localFilePath != null && File(sc.localFilePath!).existsSync()) {
+        if (sc.proxyUri != null) {
           sw.stop();
           return HybridResolvedSource(
-            localFilePath: sc.localFilePath,
-            source: 'SOUNDCLOUD_HLS_FILE',
+            proxyUri: sc.proxyUri,
+            headers: sc.headers,
+            source: 'SOUNDCLOUD_HLS_PROXY',
             resolvedMs: sw.elapsedMilliseconds,
           );
         }

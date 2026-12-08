@@ -1,21 +1,19 @@
 import 'dart:async';
-import 'dart:io';
-import 'dart:typed_data';
 import 'package:dio/dio.dart';
-import 'package:path_provider/path_provider.dart';
 import '../models/music_models.dart';
 import '../utils/high_res_artwork.dart';
+import 'local_hybrid_audio_proxy.dart';
 
 class SoundCloudResolvedStream {
   final String url;
-  final String? localFilePath;
+  final Uri? proxyUri;
   final Map<String, String> headers;
   final String mimeType;
   final DateTime expiresAt;
 
   const SoundCloudResolvedStream({
     required this.url,
-    this.localFilePath,
+    this.proxyUri,
     required this.headers,
     required this.mimeType,
     required this.expiresAt,
@@ -248,7 +246,7 @@ class SoundCloudService {
       }
     }
 
-    // 2. Fallback to HLS (.m3u8) — download & concatenate segments into local MP3/M4A file
+    // 2. Native HLS (.m3u8) served via LocalHybridAudioProxy so ExoPlayer parses full duration & seeks natively
     final hlsCandidates = [
       ...transcodings.where((t) =>
           t['format']?['protocol'] == 'hls' &&
@@ -279,101 +277,30 @@ class SoundCloudService {
         final m3u8Url = (metaRes.data['url'] ?? '').toString();
         if (m3u8Url.isEmpty) continue;
 
-        final mime = (tr['format']?['mime_type'] ?? '').toString();
-        final isMp4 = mime.contains('mp4');
-        final ext = isMp4 ? 'm4a' : 'mp3';
-        final tempDir = await getTemporaryDirectory();
-        final cacheDir = Directory('${tempDir.path}/audio_cache');
-        if (!await cacheDir.exists()) {
-          await cacheDir.create(recursive: true);
-        }
-        final outFile = File('${cacheDir.path}/sc_$scNumericId.$ext');
-        if (outFile.existsSync() && outFile.lengthSync() > 16384) {
-          return (
-            status: 200,
-            stream: SoundCloudResolvedStream(
-              url: m3u8Url,
-              localFilePath: outFile.path,
-              headers: const {'User-Agent': _scUa},
-              mimeType: isMp4 ? 'audio/mp4' : 'audio/mpeg',
-              expiresAt: DateTime.now().add(const Duration(minutes: 45)),
-            ),
-          );
-        }
-
         final m3u8Res = await _dio.get<String>(
           m3u8Url,
           options: Options(responseType: ResponseType.plain),
         );
         if (m3u8Res.statusCode != 200 || m3u8Res.data == null) continue;
         final m3u8Text = m3u8Res.data!;
-        final segments = <String>[];
-        final mapMatch =
-            RegExp(r'#EXT-X-MAP:URI="([^"]+)"', caseSensitive: false)
-                .firstMatch(m3u8Text);
-        if (mapMatch != null && mapMatch.group(1) != null) {
-          segments.add(mapMatch.group(1)!);
-        }
-        for (final line in m3u8Text.split(RegExp(r'\r?\n'))) {
-          final trimmedLine = line.trim();
-          if (trimmedLine.isNotEmpty &&
-              !trimmedLine.startsWith('#') &&
-              RegExp(r'^https?://', caseSensitive: false)
-                  .hasMatch(trimmedLine)) {
-            segments.add(trimmedLine);
-          }
-        }
-        if (segments.isEmpty) continue;
+        if (!m3u8Text.contains('#EXTINF')) continue;
 
-        final downloadedChunks =
-            List<Uint8List?>.filled(segments.length, null);
-        var segCursor = 0;
-        final workers = List.generate(
-          segments.length < 6 ? segments.length : 6,
-          (_) async {
-            while (segCursor < segments.length) {
-              final idx = segCursor++;
-              try {
-                final segRes = await _dio.get<List<int>>(
-                  segments[idx],
-                  options: Options(responseType: ResponseType.bytes),
-                );
-                if (segRes.statusCode == 200 && segRes.data != null) {
-                  downloadedChunks[idx] = Uint8List.fromList(segRes.data!);
-                }
-              } catch (_) {}
-            }
-          },
+        final hlsProxyUri = await LocalHybridAudioProxy.instance
+            .registerHlsPlaylist(
+          key: 'sc_$scNumericId',
+          m3u8Text: m3u8Text,
         );
-        await Future.wait(workers);
 
-        final sink = outFile.openWrite();
-        var totalBytes = 0;
-        for (final chunk in downloadedChunks) {
-          if (chunk != null && chunk.isNotEmpty) {
-            sink.add(chunk);
-            totalBytes += chunk.length;
-          }
-        }
-        await sink.flush();
-        await sink.close();
-
-        if (totalBytes > 16384) {
-          return (
-            status: 200,
-            stream: SoundCloudResolvedStream(
-              url: m3u8Url,
-              localFilePath: outFile.path,
-              headers: const {'User-Agent': _scUa},
-              mimeType: isMp4 ? 'audio/mp4' : 'audio/mpeg',
-              expiresAt: DateTime.now().add(const Duration(minutes: 45)),
-            ),
-          );
-        } else {
-          try {
-            if (outFile.existsSync()) outFile.deleteSync();
-          } catch (_) {}
-        }
+        return (
+          status: 200,
+          stream: SoundCloudResolvedStream(
+            url: m3u8Url,
+            proxyUri: hlsProxyUri,
+            headers: const {'User-Agent': _scUa},
+            mimeType: 'application/vnd.apple.mpegurl',
+            expiresAt: DateTime.now().add(const Duration(minutes: 45)),
+          ),
+        );
       } catch (_) {}
     }
 
@@ -386,15 +313,33 @@ class SoundCloudService {
     var permalinkUrl = track.permalinkUrl ?? '';
 
     if (!isExplicitSc && scNumericId.isEmpty && permalinkUrl.isEmpty) {
-      final primaryArtist = track.artist
+      var primaryArtist = track.artist
           .split(RegExp(r'[,&•|/]|\s+(?:feat\.?|ft\.?|x|with)\s+',
               caseSensitive: false))
           .first
           .trim();
-      final found = await searchTracks(
-        '${track.title} ${primaryArtist.isNotEmpty ? primaryArtist : track.artist}',
-        limit: 5,
-      );
+      final lowerArtist = primaryArtist.toLowerCase();
+      if (lowerArtist == 'đĩa nhạc' ||
+          lowerArtist == 'đĩa đơn' ||
+          lowerArtist.startsWith('đĩa nhạc mở rộng') ||
+          lowerArtist == 'album' ||
+          lowerArtist == 'single' ||
+          lowerArtist == 'ep' ||
+          lowerArtist == 'unknown' ||
+          lowerArtist == 'unknown artist' ||
+          lowerArtist == 'various artists' ||
+          lowerArtist == 'nghệ sĩ') {
+        primaryArtist = '';
+      }
+      final query = primaryArtist.isNotEmpty
+          ? '${track.title} $primaryArtist'
+          : (track.album.isNotEmpty && track.album != track.title
+              ? '${track.title} ${track.album}'
+              : track.title);
+      var found = await searchTracks(query, limit: 5);
+      if (found.isEmpty && query != track.title) {
+        found = await searchTracks(track.title, limit: 5);
+      }
       if (found.isNotEmpty) {
         scNumericId = found.first.id.substring(3);
         permalinkUrl = found.first.permalinkUrl ?? '';
