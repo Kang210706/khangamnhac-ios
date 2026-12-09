@@ -5,6 +5,9 @@ on:
     branches: [ main ]
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
   build-ios:
     name: Build Unsigned IPA
@@ -25,14 +28,27 @@ jobs:
       - name: Build iOS without codesigning
         run: flutter build ios --release --no-codesign
 
-      - name: Package Runner.ipa
+      - name: Package KhangMusic-iOS.ipa
         run: |
           mkdir -p build/ios/ipa/Payload
           cp -r build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
-          cd build/ios/ipa && zip -r Runner.ipa Payload
+          cd build/ios/ipa && zip -r KhangMusic-iOS.ipa Payload
+          cp build/ios/ipa/KhangMusic-iOS.ipa build/ios/ipa/Runner.ipa
 
-      - name: Upload Runner.ipa artifact
+      - name: Upload KhangMusic-iOS.ipa artifact
         uses: actions/upload-artifact@v4
         with:
           name: KhangMusic-iOS-IPA
-          path: build/ios/ipa/Runner.ipa
+          path: build/ios/ipa/KhangMusic-iOS.ipa
+
+      - name: Publish iOS Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTES="Unsigned iOS IPA built from commit ${GITHUB_SHA}."
+          if gh release view ios-latest >/dev/null 2>&1; then
+            gh release upload ios-latest build/ios/ipa/KhangMusic-iOS.ipa --clobber
+            gh release edit ios-latest --title "Khang Music iOS (Latest)" --notes "$NOTES" --target "${GITHUB_SHA}"
+          else
+            gh release create ios-latest build/ios/ipa/KhangMusic-iOS.ipa --title "Khang Music iOS (Latest)" --notes "$NOTES" --target "${GITHUB_SHA}"
+          fi

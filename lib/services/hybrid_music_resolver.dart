@@ -212,7 +212,7 @@ class HybridMusicResolver {
       return null;
     }
 
-    if (Platform.isAndroid) {
+    if (Platform.isAndroid || Platform.isIOS) {
       sw.stop();
       final clientParam = Uri.tryParse(entry.url)?.queryParameters['c'] ?? '';
       final Map<String, String> directHeaders;
