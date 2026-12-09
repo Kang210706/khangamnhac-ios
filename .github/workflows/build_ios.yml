@@ -32,7 +32,7 @@ jobs:
         run: |
           mkdir -p build/ios/ipa/Payload
           cp -r build/ios/iphoneos/Runner.app build/ios/ipa/Payload/
-          cd build/ios/ipa && zip -r KhangMusic-iOS.ipa Payload
+          (cd build/ios/ipa && zip -r KhangMusic-iOS.ipa Payload)
           cp build/ios/ipa/KhangMusic-iOS.ipa build/ios/ipa/Runner.ipa
 
       - name: Upload KhangMusic-iOS.ipa artifact
