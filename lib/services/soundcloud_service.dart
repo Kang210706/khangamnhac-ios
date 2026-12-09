@@ -27,6 +27,7 @@ class SoundCloudService {
   static String? _cachedClientId;
   static DateTime _clientIdFetchedAt = DateTime.fromMillisecondsSinceEpoch(0);
   static Future<String?>? _clientIdInFlight;
+  static final Map<String, SoundCloudResolvedStream> _resolvedStreamCache = {};
 
   static final Dio _dio = Dio(
     BaseOptions(
@@ -141,7 +142,7 @@ class SoundCloudService {
 
         final durMs = (item['duration'] as num?)?.toInt() ?? 0;
         final fullDurMs = (item['full_duration'] as num?)?.toInt() ?? durMs;
-        if (durMs < 35000 || (fullDurMs > durMs + 10000 && durMs <= 45000)) {
+        if (durMs < 35000 || (fullDurMs > durMs + 10000 && durMs <= 95000)) {
           continue;
         }
 
@@ -308,6 +309,10 @@ class SoundCloudService {
   }
 
   static Future<SoundCloudResolvedStream?> resolveStreamUrl(Track track) async {
+    final cached = _resolvedStreamCache[track.id];
+    if (cached != null && DateTime.now().isBefore(cached.expiresAt)) {
+      return cached;
+    }
     final isExplicitSc = track.id.startsWith('sc-');
     var scNumericId = isExplicitSc ? track.id.substring(3) : '';
     var permalinkUrl = track.permalinkUrl ?? '';
@@ -336,13 +341,14 @@ class SoundCloudService {
           : (track.album.isNotEmpty && track.album != track.title
               ? '${track.title} ${track.album}'
               : track.title);
-      var found = await searchTracks(query, limit: 5);
+      var found = await searchTracks(query, limit: 12);
       if (found.isEmpty && query != track.title) {
-        found = await searchTracks(track.title, limit: 5);
+        found = await searchTracks(track.title, limit: 12);
       }
-      if (found.isNotEmpty) {
-        scNumericId = found.first.id.substring(3);
-        permalinkUrl = found.first.permalinkUrl ?? '';
+      final bestMatch = _pickStrictBackupMatch(track, found);
+      if (bestMatch != null) {
+        scNumericId = bestMatch.id.substring(3);
+        permalinkUrl = bestMatch.permalinkUrl ?? '';
       }
     }
 
@@ -367,7 +373,10 @@ class SoundCloudService {
     if (clientId == null) return null;
 
     final firstTry = await _resolveByNumericIdWithClient(scNumericId, clientId);
-    if (firstTry.stream != null) return firstTry.stream;
+    if (firstTry.stream != null) {
+      _resolvedStreamCache[track.id] = firstTry.stream!;
+      return firstTry.stream;
+    }
 
     if (firstTry.status == 401 || firstTry.status == 403 || firstTry.status == 404) {
       invalidateClientId();
@@ -375,10 +384,59 @@ class SoundCloudService {
       if (clientId != null) {
         final secondTry =
             await _resolveByNumericIdWithClient(scNumericId, clientId);
-        if (secondTry.stream != null) return secondTry.stream;
+        if (secondTry.stream != null) {
+          _resolvedStreamCache[track.id] = secondTry.stream!;
+          return secondTry.stream;
+        }
       }
     }
 
+    return null;
+  }
+
+  static Track? _pickStrictBackupMatch(Track target, List<Track> candidates) {
+    if (candidates.isEmpty) return null;
+    final targetTitleLower = target.title.toLowerCase();
+    const bannedTags = [
+      'cover', 'remix', 'lofi', 'lo-fi', 'sped up', 'slowed',
+      'nightcore', 'karaoke', '8d', 'mashup', 'live', 'instrumental',
+    ];
+    final targetNorm = targetTitleLower
+        .replaceAll(RegExp(r'\([^)]*\)|\[[^\]]*\]'), ' ')
+        .replaceAll(RegExp(r'[^\w\s\u00C0-\u1EF9]'), ' ')
+        .trim();
+    final targetWords = targetNorm
+        .split(RegExp(r'\s+'))
+        .where((w) => w.length >= 2)
+        .toList();
+
+    for (final cand in candidates) {
+      final candLower = cand.title.toLowerCase();
+      if (bannedTags.any(
+        (tag) => candLower.contains(tag) && !targetTitleLower.contains(tag),
+      )) {
+        continue;
+      }
+      if (target.duration > 60 && cand.duration > 0) {
+        if (cand.duration < target.duration * 0.78 ||
+            cand.duration > target.duration * 1.28) {
+          continue;
+        }
+      }
+      if (targetWords.isNotEmpty) {
+        final candNorm = candLower
+            .replaceAll(RegExp(r'\([^)]*\)|\[[^\]]*\]'), ' ')
+            .replaceAll(RegExp(r'[^\w\s\u00C0-\u1EF9]'), ' ');
+        int matched = 0;
+        for (final w in targetWords) {
+          if (candNorm.contains(w)) matched++;
+        }
+        if (matched / targetWords.length < 0.6) {
+          continue;
+        }
+      }
+      return cand;
+    }
     return null;
   }
 

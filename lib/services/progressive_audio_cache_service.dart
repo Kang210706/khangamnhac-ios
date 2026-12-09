@@ -19,7 +19,7 @@ class ProgressiveAudioCacheService {
   static const int maxCacheBytes = 150 * 1024 * 1024;
   static const int _parallelChunks = 4;
   static const String androidYoutubeUserAgent =
-      'com.google.android.youtube/19.45.38 (Linux; U; Android 14; vi_VN) gzip';
+      'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip';
 
   static Map<String, String> get _downloadHeaders => const {
         'User-Agent': androidYoutubeUserAgent,

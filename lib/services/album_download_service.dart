@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/music_models.dart';
 import 'hive_cache_service.dart';
@@ -113,14 +114,18 @@ class AlbumDownloadManager {
 
           DownloadRecord? record;
           try {
-            record = await OfflineDownloadService.downloadTrack(
-              track,
-              onProgress: (pct) {
-                if (!_cancelledAlbums.contains(album.id)) {
-                  onTrackProgress(track.id, pct);
-                }
-              },
-            );
+            for (int attempt = 0; attempt < 2; attempt++) {
+              if (_cancelledAlbums.contains(album.id)) break;
+              record = await OfflineDownloadService.downloadTrack(
+                track,
+                onProgress: (pct) {
+                  if (!_cancelledAlbums.contains(album.id)) {
+                    onTrackProgress(track.id, pct);
+                  }
+                },
+              ).timeout(const Duration(seconds: 45), onTimeout: () => null);
+              if (record != null) break;
+            }
           } catch (_) {
             record = null;
           } finally {
@@ -133,6 +138,9 @@ class AlbumDownloadManager {
             if (!downloadedTrackIds.contains(track.id)) {
               downloadedTrackIds.add(track.id);
             }
+            debugPrint(
+              '[AlbumDownload] "${album.title}" progress $completed/$total',
+            );
             onTrackDownloaded(record);
             onAlbumProgress(completed, total);
           }

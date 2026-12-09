@@ -3,6 +3,8 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import '../models/music_models.dart';
 import 'backup_stream_service.dart';
+import 'encrypted_smart_cache_service.dart';
+import 'local_hybrid_audio_proxy.dart';
 import 'offline_download_service.dart';
 import 'progressive_audio_cache_service.dart';
 import 'soundcloud_service.dart';
@@ -53,10 +55,32 @@ class HybridMusicResolver {
       }
 
       final cachedVid = YoutubeStreamService.instance.getCachedVideoIdSync(track);
+      final smartKey = EncryptedSmartCacheService.instance.smartKeyForTrack(
+        track,
+        resolvedVideoId: cachedVid,
+      );
+      final encFile = EncryptedSmartCacheService.instance
+          .getCachedEncryptedFileSync(smartKey);
+      if (encFile != null) {
+        EncryptedSmartCacheService.instance.recordPlay(smartKey);
+        final encUri =
+            await LocalHybridAudioProxy.instance.buildEncryptedCacheUri(smartKey);
+        sw.stop();
+        return HybridResolvedSource(
+          proxyUri: encUri,
+          source: 'SMART_ENC_CACHE',
+          resolvedMs: sw.elapsedMilliseconds,
+        );
+      }
+
       if (cachedVid != null) {
         final cachedFile =
             ProgressiveAudioCacheService.instance.getCachedFileSync(cachedVid);
         if (cachedFile != null) {
+          unawaited(
+            EncryptedSmartCacheService.instance
+                .saveEncryptedFromFile(smartKey, cachedFile),
+          );
           sw.stop();
           return HybridResolvedSource(
             localFilePath: cachedFile.path,
@@ -72,6 +96,13 @@ class HybridMusicResolver {
       if (cancelToken?.isCancelled ?? false) return null;
       if (sc != null) {
         if (sc.proxyUri != null) {
+          unawaited(
+            EncryptedSmartCacheService.instance.cacheHlsInBackground(
+              key: track.id,
+              m3u8Url: sc.url,
+              headers: sc.headers,
+            ),
+          );
           sw.stop();
           return HybridResolvedSource(
             proxyUri: sc.proxyUri,
@@ -81,6 +112,13 @@ class HybridMusicResolver {
           );
         }
         if (sc.url.isNotEmpty) {
+          unawaited(
+            EncryptedSmartCacheService.instance.cacheStreamUrlInBackground(
+              key: track.id,
+              url: sc.url,
+              headers: sc.headers,
+            ),
+          );
           sw.stop();
           return HybridResolvedSource(
             url: sc.url,
@@ -95,11 +133,33 @@ class HybridMusicResolver {
     final vid = await YoutubeStreamService.instance.resolveVideoId(track);
     if (cancelToken?.isCancelled ?? false) return null;
     final streamKey = vid ?? track.id;
+    final smartKey = EncryptedSmartCacheService.instance.smartKeyForTrack(
+      track,
+      resolvedVideoId: vid,
+    );
 
     if (!forceRefresh) {
+      final encFile = EncryptedSmartCacheService.instance
+          .getCachedEncryptedFileSync(smartKey);
+      if (encFile != null) {
+        EncryptedSmartCacheService.instance.recordPlay(smartKey);
+        final encUri =
+            await LocalHybridAudioProxy.instance.buildEncryptedCacheUri(smartKey);
+        sw.stop();
+        return HybridResolvedSource(
+          proxyUri: encUri,
+          source: 'SMART_ENC_CACHE',
+          resolvedMs: sw.elapsedMilliseconds,
+        );
+      }
+
       final cachedFile =
           ProgressiveAudioCacheService.instance.getCachedFileSync(streamKey);
       if (cachedFile != null) {
+        unawaited(
+          EncryptedSmartCacheService.instance
+              .saveEncryptedFromFile(smartKey, cachedFile),
+        );
         sw.stop();
         return HybridResolvedSource(
           localFilePath: cachedFile.path,
@@ -109,6 +169,7 @@ class HybridMusicResolver {
       }
     }
 
+    // Always resolve exact YouTube videoId first (never hijack onto random SoundCloud tracks)
     final entry = await YoutubeStreamService.instance.resolveStreamEntry(
       track,
       forceRefresh: forceRefresh,
@@ -123,10 +184,28 @@ class HybridMusicResolver {
       );
       sw.stop();
       if (backup != null) {
+        if (backup.proxyUri != null && backup.url.isNotEmpty) {
+          unawaited(
+            EncryptedSmartCacheService.instance.cacheHlsInBackground(
+              key: smartKey,
+              m3u8Url: backup.url,
+              headers: backup.headers,
+            ),
+          );
+        } else if (backup.url.isNotEmpty && !backup.url.contains('.m3u8')) {
+          unawaited(
+            EncryptedSmartCacheService.instance.cacheStreamUrlInBackground(
+              key: smartKey,
+              url: backup.url,
+              headers: backup.headers,
+            ),
+          );
+        }
         return HybridResolvedSource(
-          url: backup.url,
+          url: backup.proxyUri != null ? null : backup.url,
+          proxyUri: backup.proxyUri,
           headers: backup.headers,
-          source: 'BACKUP_${backup.source}',
+          source: backup.proxyUri != null ? backup.source : 'BACKUP_${backup.source}',
           resolvedMs: sw.elapsedMilliseconds,
         );
       }
@@ -135,21 +214,43 @@ class HybridMusicResolver {
 
     if (Platform.isAndroid) {
       sw.stop();
+      final clientParam = Uri.tryParse(entry.url)?.queryParameters['c'] ?? '';
+      final Map<String, String> directHeaders;
+      if (clientParam == 'IOS') {
+        directHeaders = YoutubeStreamService.iosPlaybackHeaders;
+      } else if (clientParam.startsWith('TV')) {
+        directHeaders = const {
+          'User-Agent':
+              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          'Referer': 'https://www.youtube.com/',
+          'Origin': 'https://www.youtube.com',
+          'Accept': '*/*',
+        };
+      } else {
+        directHeaders = const {
+          'User-Agent': YoutubeStreamService.android20UserAgent,
+          'Accept': '*/*',
+        };
+      }
       unawaited(
-        ProgressiveAudioCacheService.instance.getOrDownloadTrack(
-          streamKey,
-          entry.url,
-          entry.contentLength,
-        ),
+        ProgressiveAudioCacheService.instance
+            .getOrDownloadTrack(
+              streamKey,
+              entry.url,
+              entry.contentLength,
+            )
+            .then((file) {
+          if (file != null) {
+            return EncryptedSmartCacheService.instance
+                .saveEncryptedFromFile(smartKey, file);
+          }
+        }),
       );
       return HybridResolvedSource(
         url: entry.url,
-        source: 'ANDROID_DIRECT',
+        source: 'YT_ANDROID20_FULL',
         resolvedMs: sw.elapsedMilliseconds,
-        headers: const {
-          'User-Agent': ProgressiveAudioCacheService.androidYoutubeUserAgent,
-          'Accept': '*/*',
-        },
+        headers: directHeaders,
       );
     }
 

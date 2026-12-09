@@ -67,9 +67,34 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   LoopMode _loopMode = LoopMode.off;
   bool _disposed = false;
 
+  static AudioPlayer _createConfiguredPlayer() {
+    if (Platform.isAndroid) {
+      return AudioPlayer(
+        handleInterruptions: false,
+        audioLoadConfiguration: const AudioLoadConfiguration(
+          androidLoadControl: AndroidLoadControl(
+            minBufferDuration: Duration(seconds: 12),
+            maxBufferDuration: Duration(seconds: 45),
+            bufferForPlaybackDuration: Duration(milliseconds: 150),
+            bufferForPlaybackAfterRebufferDuration: Duration(milliseconds: 400),
+          ),
+        ),
+      );
+    }
+    return AudioPlayer(handleInterruptions: false);
+  }
+
+  void _attachDspNow() {
+    if (!Platform.isAndroid || _disposed) return;
+    final sid = _activePlayer.androidAudioSessionId;
+    if (sid != null && sid > 0) {
+      unawaited(DspService.instance.attachToSession(sid));
+    }
+  }
+
   KhangAudioHandler() {
-    _playerA = AudioPlayer(handleInterruptions: false);
-    _playerB = AudioPlayer(handleInterruptions: false);
+    _playerA = _createConfiguredPlayer();
+    _playerB = _createConfiguredPlayer();
     _init();
   }
 
@@ -190,7 +215,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
       await oldPlayer.dispose();
     } catch (_) {}
 
-    final fresh = AudioPlayer(handleInterruptions: false);
+    final fresh = _createConfiguredPlayer();
     if (targetIsA) {
       _playerA = fresh;
     } else {
@@ -332,6 +357,10 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
             debugPrint(
               '[CommercialStream] $vid | Source: $_activeSourceLabel | First audio frame in ${firstFrameMs}ms (resolve ${_lastResolvedMs}ms)',
             );
+            debugPrint(
+              '[Perf] Play "${_activeTrack?.title ?? vid}" ready in ${firstFrameMs}ms (source=$_activeSourceLabel)',
+            );
+            _attachDspNow();
           }
           if (_isBuffering) {
             _emitBuffering(false);
@@ -609,6 +638,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
         onCompleteSwap: () {
           if (openGen != _openGeneration || _disposed) return;
           _isPlayerAActive = !_isPlayerAActive;
+          _attachDspNow();
           _standbyTrackId = null;
           _standbyReady = false;
           _activeTrack = track;
@@ -716,6 +746,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
       _standbyReady = false;
       await _activePlayer.setVolume(targetVolume);
       if (openGen != _openGeneration || _disposed) return;
+      _attachDspNow();
       unawaited(_activePlayer.play());
       unawaited(outgoing.stop());
       return;
@@ -758,7 +789,9 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
       await active.setAudioSource(playlist, preload: true);
       await active.setLoopMode(_loopMode);
       if (openGen != _openGeneration || _disposed) return;
+      _attachDspNow();
       unawaited(active.play());
+      _attachDspNow();
       if (!isLocal && openGen == _openGeneration) {
         _startStallWatchdog(track);
       }

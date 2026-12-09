@@ -9,6 +9,7 @@ import 'package:path_provider/path_provider.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../services/dsp_service.dart';
+import '../services/encrypted_smart_cache_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/khang_logo.dart';
@@ -33,6 +34,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   static const List<int> _crossfadePresets = [0, 3, 5, 8, 10];
 
   String _activeTab = 'general';
+  final ScrollController _scrollController = ScrollController();
+  final Map<String, GlobalKey> _sectionKeys = {
+    'general': GlobalKey(),
+    'audio': GlobalKey(),
+    'network': GlobalKey(),
+    'storage': GlobalKey(),
+    'about': GlobalKey(),
+  };
   double _cacheSizeMb = 0.0;
   bool _loadingCache = true;
   bool _clearingCache = false;
@@ -45,12 +54,32 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _refreshCacheSize();
   }
 
+  @override
+  void dispose() {
+    _scrollController.dispose();
+    super.dispose();
+  }
+
+  void _scrollToSection(String id) {
+    setState(() => _activeTab = id);
+    final ctx = _sectionKeys[id]?.currentContext;
+    if (ctx != null) {
+      Scrollable.ensureVisible(
+        ctx,
+        duration: const Duration(milliseconds: 280),
+        curve: Curves.easeOutCubic,
+        alignment: 0.02,
+      );
+    }
+  }
+
   Future<void> _refreshCacheSize() async {
     try {
       final tempDir = await getTemporaryDirectory();
       final dirs = [
         Directory('${tempDir.path}/audio_cache'),
         Directory('${tempDir.path}/head_cache'),
+        Directory('${tempDir.path}/smart_enc_cache'),
       ];
       int totalBytes = 0;
       for (final dir in dirs) {
@@ -84,6 +113,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       final dirs = [
         Directory('${tempDir.path}/audio_cache'),
         Directory('${tempDir.path}/head_cache'),
+        Directory('${tempDir.path}/smart_enc_cache'),
       ];
       for (final dir in dirs) {
         if (await dir.exists()) {
@@ -94,6 +124,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           }
         }
       }
+      await EncryptedSmartCacheService.instance.clearAll();
       PaintingBinding.instance.imageCache.clear();
       PaintingBinding.instance.imageCache.clearLiveImages();
     } catch (_) {}
@@ -177,7 +208,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     return GestureDetector(
                       onTap: () {
                         HapticFeedback.selectionClick();
-                        setState(() => _activeTab = tab.$1);
+                        _scrollToSection(tab.$1);
                       },
                       child: AnimatedContainer(
                         duration: const Duration(milliseconds: 160),
@@ -219,12 +250,43 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
               const SizedBox(height: 14),
               Expanded(
-                child: ListView(
+                child: SingleChildScrollView(
+                  controller: _scrollController,
                   physics: const BouncingScrollPhysics(
                     parent: AlwaysScrollableScrollPhysics(),
                   ),
                   padding: const EdgeInsets.fromLTRB(18, 4, 18, 150),
-                  children: _buildTabBody(context, state),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      for (final tab in _tabs) ...[
+                        Padding(
+                          key: _sectionKeys[tab.$1],
+                          padding: EdgeInsets.only(
+                            top: tab.$1 == 'general' ? 4 : 20,
+                            bottom: 10,
+                            left: 4,
+                          ),
+                          child: Row(
+                            children: [
+                              Icon(tab.$3, size: 16, color: p.accent),
+                              const SizedBox(width: 8),
+                              Text(
+                                tab.$2.toUpperCase(),
+                                style: TextStyle(
+                                  fontSize: 12,
+                                  fontWeight: FontWeight.w800,
+                                  letterSpacing: 0.9,
+                                  color: p.textSecondary,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        ..._buildTabBodyForSection(context, state, tab.$1),
+                      ],
+                    ],
+                  ),
                 ),
               ),
             ],
@@ -234,9 +296,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  List<Widget> _buildTabBody(BuildContext context, AppState state) {
+  List<Widget> _buildTabBodyForSection(
+    BuildContext context,
+    AppState state,
+    String sectionId,
+  ) {
     final p = context.palette;
-    switch (_activeTab) {
+    switch (sectionId) {
       case 'audio':
         final dsp = state.dspConfig;
         return [
@@ -274,6 +340,57 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ],
                 ),
                 Divider(color: p.border, height: 22),
+                if (Platform.isAndroid) ...[
+                  Container(
+                    width: double.infinity,
+                    margin: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: (DspService.instance.activeSessionId != null &&
+                              DspService.instance.activeSessionId! > 0)
+                          ? p.accent.withValues(alpha: 0.12)
+                          : p.card,
+                      borderRadius: BorderRadius.circular(10),
+                      border: Border.all(
+                        color: (DspService.instance.activeSessionId != null &&
+                                DspService.instance.activeSessionId! > 0)
+                            ? p.accent.withValues(alpha: 0.35)
+                            : p.border,
+                      ),
+                    ),
+                    child: Row(
+                      children: [
+                        Icon(
+                          Icons.graphic_eq_rounded,
+                          size: 16,
+                          color: (DspService.instance.activeSessionId != null &&
+                                  DspService.instance.activeSessionId! > 0)
+                              ? p.accent
+                              : p.textSecondary,
+                        ),
+                        const SizedBox(width: 8),
+                        Expanded(
+                          child: Text(
+                            DspService.instance.activeSessionId != null &&
+                                    DspService.instance.activeSessionId! > 0
+                                ? 'DSP Native đang gắn session #${DspService.instance.activeSessionId}'
+                                    '${DspService.instance.lastStatus?['reverbActive'] == true ? ' · Vang bật' : ''}'
+                                    '${DspService.instance.lastStatus?['dpActive'] == true ? ' · DynamicsProcessing' : (DspService.instance.lastStatus?['eqActive'] == true ? ' · EQ' : '')}'
+                                : 'Phát 1 bài hát để gắn hiệu ứng DSP trực tiếp vào luồng âm thanh',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w600,
+                              color: p.textSecondary,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
                 _DesktopToggleTile(
                   icon: Icons.equalizer_rounded,
                   title: 'Equalizer (10 dải tần)',
@@ -812,6 +929,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   value: state.dynamicPlayerBgEnabled,
                   onChanged: state.setDynamicPlayerBgEnabled,
                 ),
+                Divider(color: p.border, height: 22),
+                _DesktopToggleTile(
+                  icon: CupertinoIcons.bolt_circle,
+                  title: 'Máy lỏ thì bấm vào đây',
+                  subtitle: '',
+                  value: state.lowEndMode,
+                  onChanged: state.setLowEndMode,
+                ),
               ],
             ),
           ),
@@ -886,11 +1011,13 @@ class _DesktopToggleTile extends StatelessWidget {
                   color: p.textPrimary,
                 ),
               ),
-              const SizedBox(height: 2),
-              Text(
-                subtitle,
-                style: TextStyle(fontSize: 12, color: p.textSecondary),
-              ),
+              if (subtitle.trim().isNotEmpty) ...[
+                const SizedBox(height: 2),
+                Text(
+                  subtitle,
+                  style: TextStyle(fontSize: 12, color: p.textSecondary),
+                ),
+              ],
             ],
           ),
         ),

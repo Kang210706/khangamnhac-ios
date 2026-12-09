@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:palette_generator/palette_generator.dart';
@@ -16,6 +17,8 @@ import '../services/audio_handler.dart';
 import '../services/auto_radio_service.dart';
 import '../services/backup_stream_service.dart';
 import '../services/dsp_service.dart';
+import '../services/encrypted_smart_cache_service.dart';
+import '../services/head_cache_service.dart';
 import '../services/hive_cache_service.dart';
 import '../services/hybrid_music_resolver.dart';
 import '../services/lyrics_service.dart';
@@ -124,6 +127,7 @@ class AppState extends ChangeNotifier {
   static const String _kAutoplayRadioKey = 'khang_autoplay_radio';
   static const String _kDynamicPlayerBgKey = 'khang_dynamic_player_bg';
   static const String _kBackupStreamKey = 'khang_backup_stream_enabled';
+  static const String _kLowEndModeKey = 'khang_low_end_mode_v1';
   static const String _kLikedSongsKey = 'khang_liked_songs';
   static const String _kPlaylistsKey = 'khang_custom_playlists';
   static const String _kHistoryKey = 'khang_history';
@@ -139,6 +143,7 @@ class AppState extends ChangeNotifier {
   bool _autoplayRadioEnabled = true;
   bool _dynamicPlayerBgEnabled = true;
   bool _backupStreamEnabled = true;
+  bool _lowEndMode = false;
   int _settingsUpdatedAt = 0;
 
   String? _userAvatarPath;
@@ -248,6 +253,7 @@ class AppState extends ChangeNotifier {
   bool get autoplayRadioEnabled => _autoplayRadioEnabled;
   bool get dynamicPlayerBgEnabled => _dynamicPlayerBgEnabled;
   bool get backupStreamEnabled => _backupStreamEnabled;
+  bool get lowEndMode => _lowEndMode;
   DspConfig get dspConfig => DspService.instance.config;
   String? get userAvatarPath => _userAvatarPath;
   String get searchCategory => _searchCategory;
@@ -480,6 +486,9 @@ class AppState extends ChangeNotifier {
 
   Future<void> _loadLocalState() async {
     await DspService.instance.loadSavedConfig();
+    unawaited(EncryptedSmartCacheService.instance.init());
+    unawaited(YoutubeStreamService.instance.warmCdnConnections());
+    unawaited(SoundCloudService.getClientId());
     final prefs = await SharedPreferences.getInstance();
     _isLightTheme = prefs.getString(_kThemeKey) == 'light';
     _crossfadeEnabled = prefs.getBool(_kCrossfadeEnabledKey) ?? true;
@@ -492,6 +501,8 @@ class AppState extends ChangeNotifier {
     _dynamicPlayerBgEnabled = prefs.getBool(_kDynamicPlayerBgKey) ?? true;
     _backupStreamEnabled = prefs.getBool(_kBackupStreamKey) ?? true;
     BackupStreamService.enabled = _backupStreamEnabled;
+    _lowEndMode = prefs.getBool(_kLowEndModeKey) ?? false;
+    _applyLowEndTuning(_lowEndMode);
     _settingsUpdatedAt = prefs.getInt(_kSettingsUpdatedAtKey) ?? 0;
     _userAvatarPath = HiveCacheService.getUserAvatarPathSync();
 
@@ -571,6 +582,7 @@ class AppState extends ChangeNotifier {
       prefs.setBool(_kSkipSponsorIntroKey, _skipSponsorIntroEnabled),
       prefs.setBool(_kAutoplayRadioKey, _autoplayRadioEnabled),
       prefs.setBool(_kDynamicPlayerBgKey, _dynamicPlayerBgEnabled),
+      prefs.setBool(_kLowEndModeKey, _lowEndMode),
       prefs.setInt(_kSettingsUpdatedAtKey, _settingsUpdatedAt),
       prefs.setString(
         _kLikedSongsKey,
@@ -858,6 +870,7 @@ class AppState extends ChangeNotifier {
         recommended: _recommendedTracks,
         albums: _homeAlbums,
       );
+      unawaited(_prefetchTopHomeTracks());
       _warmTopHomeTracks();
     } finally {
       _isLoadingHome = false;
@@ -902,6 +915,36 @@ class AppState extends ChangeNotifier {
     _dynamicPlayerBgEnabled = enabled;
     notifyListeners();
     unawaited(_persistLocalLibrary());
+  }
+
+  void _applyLowEndTuning(bool enabled) {
+    YoutubeStreamService.lowEndMode = enabled;
+    try {
+      PaintingBinding.instance.imageCache.maximumSize = enabled ? 40 : 100;
+      PaintingBinding.instance.imageCache.maximumSizeBytes =
+          enabled ? 30 * 1024 * 1024 : 80 * 1024 * 1024;
+    } catch (_) {}
+  }
+
+  void setLowEndMode(bool enabled) {
+    HapticFeedback.selectionClick();
+    _lowEndMode = enabled;
+    _applyLowEndTuning(enabled);
+    notifyListeners();
+    unawaited(_persistLocalLibrary());
+  }
+
+  Future<void> _prefetchTopHomeTracks() async {
+    final candidates = <Track>[
+      ..._recommendedTracks.take(3),
+      if (_recommendedTracks.isEmpty && _homeShelves.isNotEmpty)
+        ..._homeShelves.first.tracks.take(3),
+    ];
+    for (final track in candidates.take(3)) {
+      try {
+        await HybridMusicResolver.resolve(track: track);
+      } catch (_) {}
+    }
   }
 
   void setNormalizeVolume(bool enabled) {
@@ -1300,6 +1343,12 @@ class AppState extends ChangeNotifier {
 
         await Future.wait([pMain, pSc]);
         publish(done: true);
+        for (final t in _searchTracks.take(5)) {
+          unawaited(HybridMusicResolver.resolve(track: t));
+        }
+        for (final t in _searchTracks.take(3)) {
+          unawaited(HeadCacheService.cacheHeadForTrack(t));
+        }
       }
     } finally {
       if (mySeq == _searchRequestSeq) {
@@ -1542,7 +1591,7 @@ class AppState extends ChangeNotifier {
       forceRefreshStream: forceRefreshStream,
       preferMuxed: preferMuxed,
       isManualSwitch: isManualSwitch,
-      quickFadeOut: isManualSwitch && !forceRefreshStream && !standbyHit,
+      quickFadeOut: false,
     );
   }
 
@@ -1558,6 +1607,15 @@ class AppState extends ChangeNotifier {
     required bool quickFadeOut,
   }) async {
     audioHandler.beginBackgroundTransition();
+    Future<HybridResolvedSource?>? concurrentResolveFuture;
+    if (!standbyHit && localPath == null) {
+      concurrentResolveFuture = HybridMusicResolver.resolve(
+        track: track,
+        forceRefresh: forceRefreshStream,
+        preferMuxed: preferMuxed,
+        cancelToken: _activeResolveCancelToken,
+      );
+    }
     if (!standbyHit) {
       await audioHandler.stopForSwitch(
         preserveForCrossfade: false,
@@ -1614,12 +1672,13 @@ class AppState extends ChangeNotifier {
           return;
         }
       } else {
-        final resolved = await HybridMusicResolver.resolve(
-          track: track,
-          forceRefresh: forceRefreshStream,
-          preferMuxed: preferMuxed,
-          cancelToken: _activeResolveCancelToken,
-        );
+        final resolved = await (concurrentResolveFuture ??
+            HybridMusicResolver.resolve(
+              track: track,
+              forceRefresh: forceRefreshStream,
+              preferMuxed: preferMuxed,
+              cancelToken: _activeResolveCancelToken,
+            ));
         if (currentRequestId != _playRequestId ||
             currentSession != _playbackSessionId) {
           return;
@@ -1950,9 +2009,13 @@ class AppState extends ChangeNotifier {
   void _schedulePredictivePrefetch() {
     _prefetchTimer?.cancel();
     unawaited(_prebufferNextThreeIntoHardwareQueue());
-    _prefetchTimer = Timer(const Duration(seconds: 3), () async {
+    _prefetchTimer = Timer(const Duration(milliseconds: 500), () async {
       if (!_isPlaying || _currentTrack == null || _queue.isEmpty) return;
       unawaited(_prebufferNextThreeIntoHardwareQueue());
+      final upcoming = _collectUpcomingTracks(count: 2);
+      for (final track in upcoming) {
+        unawaited(HybridMusicResolver.resolve(track: track));
+      }
       if (!_isAppInBackground && _crossfadeEnabled && _crossfadeDuration > 0) {
         await _preloadNextIntoStandby();
       }

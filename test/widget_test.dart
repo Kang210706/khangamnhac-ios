@@ -1,5 +1,8 @@
+import 'dart:io';
+import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:khangamnhac_mobile/models/music_models.dart';
+import 'package:khangamnhac_mobile/services/encrypted_smart_cache_service.dart';
 import 'package:khangamnhac_mobile/services/lyrics_service.dart';
 import 'package:khangamnhac_mobile/services/supabase_sync_service.dart';
 
@@ -115,5 +118,28 @@ void main() {
       ),
       1,
     );
+  });
+
+  test('EncryptedSmartCacheService encrypts and supports O(1) range decrypt', () async {
+    final plain = Uint8List.fromList(List<int>.generate(1024, (i) => (i * 31 + 7) & 0xFF));
+    final enc = EncryptedSmartCacheService.encryptPayload(plain);
+    expect(enc.length, EncryptedSmartCacheService.headerSize + plain.length);
+    // Ciphertext must differ from plaintext
+    expect(enc.sublist(EncryptedSmartCacheService.headerSize, EncryptedSmartCacheService.headerSize + 64), isNot(equals(plain.sublist(0, 64))));
+
+    final tmpDir = await Directory.systemTemp.createTemp('kenc_test_');
+    try {
+      final f = File('${tmpDir.path}/sample.kenc');
+      await f.writeAsBytes(enc, flush: true);
+
+      final fullDec = await EncryptedSmartCacheService.readDecryptedRange(f, 0, plain.length - 1);
+      expect(fullDec, equals(plain));
+
+      // Random-access slice across 64-byte block boundaries
+      final sliceDec = await EncryptedSmartCacheService.readDecryptedRange(f, 70, 319);
+      expect(sliceDec, equals(plain.sublist(70, 320)));
+    } finally {
+      await tmpDir.delete(recursive: true);
+    }
   });
 }

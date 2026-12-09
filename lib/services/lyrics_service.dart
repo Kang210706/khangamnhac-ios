@@ -112,10 +112,11 @@ class LyricsService {
 
   static int findActiveLineIndex(
     List<LyricLine> lines,
-    Duration currentPosition,
-  ) {
+    Duration currentPosition, {
+    int offsetMs = 0,
+  }) {
     if (lines.isEmpty) return -1;
-    final adjusted = currentPosition + const Duration(milliseconds: 80);
+    final adjusted = currentPosition + Duration(milliseconds: 80 + offsetMs);
     for (int i = lines.length - 1; i >= 0; i--) {
       if (adjusted >= lines[i].timestamp) {
         return i;
@@ -132,7 +133,7 @@ class LyricsService {
     final cleanTitle = _cleanQueryPart(track.title);
     final cleanArtist = _cleanQueryPart(track.artist.split(',').first);
     final cacheKey =
-        '${cleanTitle.toLowerCase()}|${cleanArtist.toLowerCase()}';
+        'v2:${cleanTitle.toLowerCase()}|${cleanArtist.toLowerCase()}|${track.duration}';
 
     if (_memoryCache.containsKey(cacheKey)) {
       return _memoryCache[cacheKey]!;
@@ -183,14 +184,44 @@ class LyricsService {
             res.data is String ? jsonDecode(res.data as String) : res.data;
         if (decoded is List && decoded.isNotEmpty) {
           Map<String, dynamic>? best;
+          int bestScore = -9999;
+          final titleLower = cleanTitle.toLowerCase();
+          final artistLower = cleanArtist.toLowerCase();
+
           for (final item in decoded.whereType<Map>()) {
             final map = Map<String, dynamic>.from(item);
-            if (map['syncedLyrics'] is String &&
-                (map['syncedLyrics'] as String).trim().isNotEmpty) {
-              best = map;
-              break;
+            final hasSynced = map['syncedLyrics'] is String &&
+                (map['syncedLyrics'] as String).trim().isNotEmpty;
+            final hasPlain = map['plainLyrics'] is String &&
+                (map['plainLyrics'] as String).trim().isNotEmpty;
+            if (!hasSynced && !hasPlain) continue;
+
+            int score = hasSynced ? 50 : 0;
+            final candDur = (map['duration'] as num?)?.toInt() ?? 0;
+            if (track.duration > 0 && candDur > 0) {
+              final diff = (candDur - track.duration).abs();
+              if (diff <= 3) {
+                score += 100;
+              } else if (diff <= 7) {
+                score += 65;
+              } else if (diff <= 12) {
+                score += 25;
+              } else if (diff > 18) {
+                score -= 70;
+              }
             }
-            best ??= map;
+            final candTitle = (map['trackName'] ?? '').toString().toLowerCase();
+            final candArtist = (map['artistName'] ?? '').toString().toLowerCase();
+            if (titleLower.isNotEmpty && candTitle.contains(titleLower)) {
+              score += 40;
+            }
+            if (artistLower.isNotEmpty && candArtist.contains(artistLower)) {
+              score += 40;
+            }
+            if (score > bestScore) {
+              bestScore = score;
+              best = map;
+            }
           }
           if (best != null) {
             final result = _parseLrcResponse(best);

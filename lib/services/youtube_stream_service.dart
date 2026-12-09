@@ -1,10 +1,13 @@
 import 'dart:async';
-import 'dart:collection';
+import 'dart:io';
+import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import 'package:youtube_explode_dart/youtube_explode_dart.dart' hide Playlist;
 import '../models/music_models.dart';
 import 'fast_stream_resolver.dart';
 import 'hive_cache_service.dart';
+import 'network_speed_estimator.dart';
 import 'remote_config_service.dart';
 
 class _KeepAliveYoutubeHttpClient extends YoutubeHttpClient {
@@ -15,29 +18,6 @@ class _KeepAliveYoutubeHttpClient extends YoutubeHttpClient {
         ...YoutubeHttpClient.defaultHeaders,
         'Connection': 'keep-alive',
       };
-}
-
-class _SingleFlightLock {
-  final Queue<Completer<void>> _waiters = Queue<Completer<void>>();
-  bool _locked = false;
-
-  Future<T> run<T>(Future<T> Function() action) async {
-    if (_locked) {
-      final completer = Completer<void>();
-      _waiters.addLast(completer);
-      await completer.future;
-    }
-    _locked = true;
-    try {
-      return await action();
-    } finally {
-      if (_waiters.isNotEmpty) {
-        _waiters.removeFirst().complete();
-      } else {
-        _locked = false;
-      }
-    }
-  }
 }
 
 class YoutubeStreamService {
@@ -51,6 +31,17 @@ class YoutubeStreamService {
 
   static String get iosUserAgent => RemoteConfigService.current.iosUserAgent;
 
+  static const String android20UserAgent =
+      'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip';
+
+  static final Dio _innerTubeDio = Dio(
+    BaseOptions(
+      connectTimeout: const Duration(seconds: 3),
+      receiveTimeout: const Duration(seconds: 4),
+      followRedirects: true,
+    ),
+  );
+
   static Map<String, String> get iosPlaybackHeaders => {
         'User-Agent': RemoteConfigService.current.iosUserAgent,
         'Referer': 'https://www.youtube.com/',
@@ -61,11 +52,28 @@ class YoutubeStreamService {
 
   final http.Client _httpClient;
   late final YoutubeExplode _yt;
-  final _SingleFlightLock _manifestLock = _SingleFlightLock();
   final Map<String, String> _videoIdCache = {};
   final Map<String, CachedStreamEntry> _memoryUrlCache = {};
   final Map<String, Future<CachedStreamEntry?>> _inflightResolves = {};
   bool _disposed = false;
+  static bool lowEndMode = false;
+
+  bool get isYtCircuitOpen => false;
+
+  void reportYoutubeStreamFailure() {}
+
+  void reportYoutubeStreamSuccess() {}
+
+  Future<void> warmCdnConnections() async {
+    const hosts = [
+      'music.youtube.com',
+      'api-v2.soundcloud.com',
+      'cf-hls-media.sndcdn.com',
+    ];
+    await Future.wait(
+      hosts.map((h) => InternetAddress.lookup(h).catchError((_) => <InternetAddress>[])),
+    );
+  }
 
   static final RegExp _ytIdRegex = RegExp(r'^[a-zA-Z0-9_-]{11}$');
 
@@ -191,8 +199,30 @@ class YoutubeStreamService {
       return manifest.muxed.withHighestBitrate();
     }
 
-    final audioOnly = manifest.audioOnly;
+    final audioOnly = manifest.audioOnly.toList();
     if (audioOnly.isNotEmpty) {
+      final targetBps = NetworkSpeedEstimator.instance
+          .targetMaxBitrateBps(lowEndMode: lowEndMode);
+      // Prefer Opus (webm) or AAC (mp4) adaptively within target bitrate budget
+      final adaptive = audioOnly
+          .where((s) =>
+              (s.container.name.toLowerCase() == 'mp4' ||
+                  (Platform.isAndroid &&
+                      s.container.name.toLowerCase() == 'webm')) &&
+              s.bitrate.bitsPerSecond <= targetBps)
+          .toList();
+      if (adaptive.isNotEmpty) {
+        adaptive.sort((a, b) {
+          final aM4a = a.container.name.toLowerCase() == 'mp4' ? 1 : 0;
+          final bM4a = b.container.name.toLowerCase() == 'mp4' ? 1 : 0;
+          if (a.bitrate.bitsPerSecond != b.bitrate.bitsPerSecond) {
+            return b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond);
+          }
+          return bM4a.compareTo(aM4a);
+        });
+        return adaptive.first;
+      }
+
       final mp4Audio = audioOnly
           .where((s) => s.container.name.toLowerCase() == 'mp4')
           .toList();
@@ -209,21 +239,97 @@ class YoutubeStreamService {
     return null;
   }
 
+  Future<ResolvedFastStream?> _resolveDirectInnerTubeMuxed(String videoId) async {
+    try {
+      final res = await _innerTubeDio.post<dynamic>(
+        'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+        options: Options(
+          headers: const {
+            'Content-Type': 'application/json',
+            'User-Agent': android20UserAgent,
+          },
+          receiveTimeout: const Duration(seconds: 3),
+        ),
+        data: {
+          'context': {
+            'client': {
+              'clientName': 'ANDROID',
+              'clientVersion': '20.10.38',
+              'androidSdkVersion': 34,
+              'hl': 'vi',
+              'gl': 'VN',
+            },
+          },
+          'videoId': videoId,
+          'contentCheckOk': true,
+          'racyCheckOk': true,
+        },
+      );
+
+      final data = res.data;
+      if (data is! Map) return null;
+      final status = data['playabilityStatus']?['status']?.toString();
+      if (status != 'OK') return null;
+
+      final streamingData = data['streamingData'];
+      if (streamingData is! Map) return null;
+
+      final formats = streamingData['formats'];
+      if (formats is List) {
+        Map? bestMuxed;
+        for (final raw in formats) {
+          if (raw is! Map) continue;
+          final url = (raw['url'] ?? '').toString();
+          if (url.isEmpty) continue;
+          final mime = (raw['mimeType'] ?? '').toString().toLowerCase();
+          final itag = (raw['itag'] as num?)?.toInt() ?? 0;
+          if (itag == 18 || mime.contains('mp4')) {
+            bestMuxed = raw;
+            if (itag == 18) break;
+          }
+          bestMuxed ??= raw;
+        }
+        if (bestMuxed != null) {
+          final url = bestMuxed['url'].toString();
+          final clen = int.tryParse(bestMuxed['contentLength']?.toString() ?? '') ??
+              _extractContentLengthFromUrl(url);
+          final bitrate = (bestMuxed['bitrate'] as num?)?.toInt() ?? 192000;
+          return ResolvedFastStream(
+            url: url,
+            bitrate: bitrate,
+            container: 'mp4',
+            source: 'ANDROID20_FULL',
+            contentLength: clen,
+          );
+        }
+      }
+    } catch (e) {
+      debugPrint('[YoutubeStream] Direct ANDROID_20 failed ($videoId): $e');
+    }
+    return null;
+  }
+
   Future<ResolvedFastStream?> _extractSingleClientAudioMp4(
     String videoId, {
     bool preferMuxed = false,
   }) async {
-    return _manifestLock.run(() async {
-      final clients = <(String, YoutubeApiClient)>[
-        ('ANDROID', YoutubeApiClient.android),
-        ('IOS', YoutubeApiClient.ios),
-        ('ANDROID_VR', YoutubeApiClient.androidVr),
-        ('SAFARI', YoutubeApiClient.safari),
-      ];
+    final direct = await _resolveDirectInnerTubeMuxed(videoId);
+    if (direct != null && direct.url.isNotEmpty) {
+      return direct;
+    }
 
-      for (final (name, client) in clients) {
-        if (_disposed) return null;
+    final clients = <(String, YoutubeApiClient)>[
+      ('ANDROID', YoutubeApiClient.android),
+      ('ANDROID_MUSIC', YoutubeApiClient.androidMusic),
+    ];
+
+    final completer = Completer<ResolvedFastStream?>();
+    int pending = clients.length;
+
+    for (final (name, client) in clients) {
+      unawaited(() async {
         try {
+          if (_disposed || completer.isCompleted) return;
           final manifest = await _yt.videos.streamsClient
               .getManifest(
                 videoId,
@@ -231,28 +337,40 @@ class YoutubeStreamService {
                 requireWatchPage: false,
               )
               .timeout(const Duration(seconds: 4));
+          if (completer.isCompleted) return;
 
           final picked = _pickMp4AudioStream(
             manifest,
             preferMuxed: preferMuxed,
           );
-          if (picked == null) continue;
+          if (picked == null) return;
 
           final url = picked.url.toString();
-          if (url.isEmpty) continue;
+          if (url.isEmpty) return;
 
-          return ResolvedFastStream(
-            url: url,
-            bitrate: picked.bitrate.bitsPerSecond,
-            container: picked.container.name.toLowerCase(),
-            source: name,
-            contentLength: picked.size.totalBytes,
-          );
-        } catch (_) {}
-      }
+          if (!completer.isCompleted) {
+            completer.complete(
+              ResolvedFastStream(
+                url: url,
+                bitrate: picked.bitrate.bitsPerSecond,
+                container: picked.container.name.toLowerCase(),
+                source: name,
+                contentLength: picked.size.totalBytes,
+              ),
+            );
+          }
+        } catch (e) {
+          debugPrint('[YoutubeStream] $name failed ($videoId): $e');
+        } finally {
+          pending--;
+          if (pending == 0 && !completer.isCompleted) {
+            completer.complete(null);
+          }
+        }
+      }());
+    }
 
-      return FastStreamResolver.resolveProxyFallback(videoId);
-    });
+    return completer.future;
   }
 
   Future<CachedStreamEntry?> resolveStreamEntry(
@@ -339,25 +457,23 @@ class YoutubeStreamService {
   Future<StreamInfo?> resolveAudioStreamInfo(Track track) async {
     final videoId = await resolveVideoId(track);
     if (videoId == null) return null;
-    return _manifestLock.run(() async {
-      for (final client in [
-        YoutubeApiClient.android,
-        YoutubeApiClient.ios,
-      ]) {
-        try {
-          final manifest = await _yt.videos.streamsClient
-              .getManifest(
-                videoId,
-                ytClients: [client],
-                requireWatchPage: false,
-              )
-              .timeout(const Duration(seconds: 4));
-          final picked = _pickMp4AudioStream(manifest);
-          if (picked != null) return picked;
-        } catch (_) {}
-      }
-      return null;
-    });
+    for (final client in [
+      YoutubeApiClient.android,
+      YoutubeApiClient.androidMusic,
+    ]) {
+      try {
+        final manifest = await _yt.videos.streamsClient
+            .getManifest(
+              videoId,
+              ytClients: [client],
+              requireWatchPage: false,
+            )
+            .timeout(const Duration(seconds: 4));
+        final picked = _pickMp4AudioStream(manifest);
+        if (picked != null) return picked;
+      } catch (_) {}
+    }
+    return null;
   }
 
   Stream<List<int>> openAudioByteStream(StreamInfo info) {

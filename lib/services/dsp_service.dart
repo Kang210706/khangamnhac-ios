@@ -119,8 +119,11 @@ class DspService {
 
   DspConfig _config = const DspConfig();
   int? _activeSessionId;
+  Map<String, dynamic>? _lastStatus;
 
   DspConfig get config => _config;
+  int? get activeSessionId => _activeSessionId;
+  Map<String, dynamic>? get lastStatus => _lastStatus;
 
   Future<void> loadSavedConfig() async {
     try {
@@ -155,7 +158,7 @@ class DspService {
     final sid = _activeSessionId;
     if (sid == null || sid <= 0) return;
     try {
-      await _channel.invokeMethod<dynamic>('applyDsp', {
+      final res = await _channel.invokeMethod<dynamic>('applyDsp', {
         'sessionId': sid,
         'eqEnabled': _config.eqEnabled,
         'eqBands': _config.eqBands,
@@ -165,6 +168,9 @@ class DspService {
         'audio8DEnabled': _config.audio8DEnabled,
         'loudnessGainMb': _config.loudnessGainMb,
       });
+      if (res is Map) {
+        _lastStatus = Map<String, dynamic>.from(res);
+      }
     } catch (_) {}
   }
 }

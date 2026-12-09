@@ -377,6 +377,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         );
       }
       return ListView.separated(
+        cacheExtent: 700,
         physics: const BouncingScrollPhysics(
           parent: AlwaysScrollableScrollPhysics(),
         ),

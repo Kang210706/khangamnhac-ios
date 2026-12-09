@@ -56,6 +56,9 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
     final track = ref.watch(currentTrackProvider);
     if (track == null) return const SizedBox.shrink();
 
+    final lowEndMode = ref.watch(
+      appStateProvider.select((s) => s.lowEndMode),
+    );
     final isPlaying = ref.watch(isPlayingProvider);
     final isBuffering = ref.watch(isBufferingProvider);
     final isLoading = ref.watch(
@@ -112,10 +115,14 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
             scale: _pressed ? 0.96 : (_hovered ? 1.008 : 1.0),
             duration: Duration(milliseconds: _pressed ? 90 : 140),
             curve: _pressed ? Curves.easeOut : Curves.easeOutCubic,
-            child: ClipRRect(
-              borderRadius: radius,
-              child: BackdropFilter(
-                filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
+            child: RepaintBoundary(
+              child: ClipRRect(
+                borderRadius: radius,
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(
+                    sigmaX: lowEndMode ? 0 : 10,
+                    sigmaY: lowEndMode ? 0 : 10,
+                  ),
                 child: Container(
                   height: widget.embedded ? double.infinity : (isCompact ? 52 : 58),
                   decoration: BoxDecoration(
@@ -236,6 +243,14 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
                                             ),
                                           ),
                                         ),
+                                        if (track.source == 'soundcloud' ||
+                                            track.id.startsWith('sc-')) ...[
+                                          const SizedBox(width: 6),
+                                          const SoundCloudBadge(
+                                            showLabel: false,
+                                            iconSize: 12,
+                                          ),
+                                        ],
                                       ],
                                     ),
                                     const SizedBox(height: 1),
@@ -305,6 +320,7 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
           ),
         ),
       ),
+    ),
     );
 
     if (isCompact || widget.embedded) {

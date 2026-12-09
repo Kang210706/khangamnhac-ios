@@ -168,8 +168,9 @@ class HeadCacheService {
         entry.url,
         options: Options(
           responseType: ResponseType.bytes,
-          headers: {
-            ...YoutubeStreamService.iosPlaybackHeaders,
+          headers: const {
+            'User-Agent': YoutubeStreamService.android20UserAgent,
+            'Accept': '*/*',
             'Range': 'bytes=0-${headSizeBytes - 1}',
           },
           validateStatus: (code) => code != null && code >= 200 && code < 400,

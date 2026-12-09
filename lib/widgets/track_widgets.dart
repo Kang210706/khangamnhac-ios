@@ -37,14 +37,14 @@ class ArtworkImage extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final bool useOriginalCache = highQuality || size > 56;
+    final bool useOriginalCache = highQuality || size > 48;
     final int? computedCache = useOriginalCache
         ? null
         : (memCacheSize ?? 256);
-    final upgradeSize = highQuality ? 1000 : (size >= 140 ? 1000 : 600);
+    final upgradeSize = (highQuality || size >= 120) ? 1200 : 600;
     final resolved = HighResArtworkHelper.upgrade(url, size: upgradeSize);
     final chain = HighResArtworkHelper.fallbackChain(resolved);
-    final fq = (highQuality || size > 56) ? FilterQuality.high : FilterQuality.medium;
+    final fq = (highQuality || size > 48) ? FilterQuality.high : FilterQuality.medium;
 
     Widget buildPlaceholder() => Container(
           width: size,
@@ -91,6 +91,57 @@ class ArtworkImage extends StatelessWidget {
               borderRadius: BorderRadius.circular(borderRadius),
               child: img,
             ),
+    );
+  }
+}
+
+class SoundCloudBadge extends StatelessWidget {
+  final bool showLabel;
+  final double iconSize;
+
+  const SoundCloudBadge({
+    super.key,
+    this.showLabel = false,
+    this.iconSize = 14,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return Container(
+      padding: EdgeInsets.symmetric(
+        horizontal: showLabel ? 6 : 4,
+        vertical: 2,
+      ),
+      decoration: BoxDecoration(
+        color: const Color(0xFFFF5500).withValues(alpha: 0.16),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: const Color(0xFFFF5500).withValues(alpha: 0.45),
+          width: 0.7,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(
+            Icons.cloud_rounded,
+            size: iconSize,
+            color: const Color(0xFFFF5500),
+          ),
+          if (showLabel) ...[
+            const SizedBox(width: 4),
+            const Text(
+              'SC',
+              style: TextStyle(
+                fontSize: 9.5,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 0.4,
+                color: Color(0xFFFF5500),
+              ),
+            ),
+          ],
+        ],
+      ),
     );
   }
 }
@@ -290,33 +341,34 @@ class _TrackTileState extends ConsumerState<TrackTile> {
     final isLiked = state.likedTrackIds.contains(widget.track.id);
     final isDownloaded = state.downloadedTrackIds.contains(widget.track.id);
 
-    return MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: () {
-          HapticFeedback.lightImpact();
-          if (widget.onTapOverride != null) {
-            widget.onTapOverride!();
-          } else if (isCurrent) {
-            state.togglePlayPause();
-          } else {
-            state.playTrack(widget.track, contextQueue: widget.contextQueue);
-          }
-        },
-        onLongPress: () {
-          HapticFeedback.selectionClick();
-          showTrackOptionsSheet(context, state, widget.track);
-        },
-        onTapDown: (_) => setState(() => _pressed = true),
-        onTapUp: (_) => setState(() => _pressed = false),
-        onTapCancel: () => setState(() => _pressed = false),
-        child: AnimatedScale(
-          scale: _pressed ? 0.99 : (_hovered ? 1.012 : 1.0),
-          duration: kMicroDuration,
-          curve: kMicroCurve,
-          child: AnimatedContainer(
+    return RepaintBoundary(
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        onEnter: (_) => setState(() => _hovered = true),
+        onExit: (_) => setState(() => _hovered = false),
+        child: GestureDetector(
+          onTap: () {
+            HapticFeedback.lightImpact();
+            if (widget.onTapOverride != null) {
+              widget.onTapOverride!();
+            } else if (isCurrent) {
+              state.togglePlayPause();
+            } else {
+              state.playTrack(widget.track, contextQueue: widget.contextQueue);
+            }
+          },
+          onLongPress: () {
+            HapticFeedback.selectionClick();
+            showTrackOptionsSheet(context, state, widget.track);
+          },
+          onTapDown: (_) => setState(() => _pressed = true),
+          onTapUp: (_) => setState(() => _pressed = false),
+          onTapCancel: () => setState(() => _pressed = false),
+          child: AnimatedScale(
+            scale: _pressed ? 0.99 : (_hovered ? 1.012 : 1.0),
+            duration: kMicroDuration,
+            curve: kMicroCurve,
+            child: AnimatedContainer(
             duration: kMicroDuration,
             curve: kMicroCurve,
             margin: const EdgeInsets.symmetric(vertical: 2.5),
@@ -470,6 +522,11 @@ class _TrackTileState extends ConsumerState<TrackTile> {
                               ),
                             ),
                           ),
+                          if (widget.track.source == 'soundcloud' ||
+                              widget.track.id.startsWith('sc-')) ...[
+                            const SizedBox(width: 6),
+                            const SoundCloudBadge(showLabel: true, iconSize: 12),
+                          ],
                           if (isDownloaded) ...[
                             const SizedBox(width: 6),
                             Icon(
@@ -548,6 +605,7 @@ class _TrackTileState extends ConsumerState<TrackTile> {
           ),
         ),
       ),
+    ),
     );
   }
 }

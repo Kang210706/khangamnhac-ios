@@ -30,7 +30,12 @@ class OfflineDownloadService {
     final valid = <DownloadRecord>[];
     for (final rec in records) {
       final f = File(rec.filePath);
-      if (rec.filePath.isNotEmpty && f.existsSync() && f.lengthSync() >= 250000) {
+      final isTruncatedLongTrack =
+          rec.track.duration > 120 && f.existsSync() && f.lengthSync() < 1200000;
+      if (rec.filePath.isNotEmpty &&
+          f.existsSync() &&
+          f.lengthSync() >= 250000 &&
+          !isTruncatedLongTrack) {
         valid.add(rec);
       } else {
         if (rec.filePath.isNotEmpty && f.existsSync()) {
@@ -126,6 +131,7 @@ class OfflineDownloadService {
       }
 
       if (readyLocalPath == null &&
+          !YoutubeStreamService.instance.isYtCircuitOpen &&
           !resolvedTrack.id.startsWith('sc-') &&
           resolvedTrack.source != 'soundcloud') {
         onProgress(40);
@@ -167,6 +173,7 @@ class OfflineDownloadService {
 
         if (normalizedVid != null &&
             normalizedVid.length == 11 &&
+            !YoutubeStreamService.instance.isYtCircuitOpen &&
             !resolvedTrack.id.startsWith('sc-') &&
             resolvedTrack.source != 'soundcloud') {
           onProgress(60);

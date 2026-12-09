@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math';
 import '../models/music_models.dart';
+import 'encrypted_smart_cache_service.dart';
 import 'head_cache_service.dart';
 import 'hive_cache_service.dart';
 import 'youtube_stream_service.dart';
@@ -30,7 +31,7 @@ class LocalHybridAudioProxy {
 
   static const int _chunkSizeBytes = 524288;
   static const String androidYoutubeUserAgent =
-      'com.google.android.youtube/19.45.38 (Linux; U; Android 14; vi_VN) gzip';
+      'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip';
 
   static Map<String, String> get upstreamHeaders => const {
         'User-Agent': androidYoutubeUserAgent,
@@ -110,6 +111,13 @@ class LocalHybridAudioProxy {
         if (headers != null) ...headers,
         'User-Agent': androidYoutubeUserAgent,
       },
+    );
+  }
+
+  Future<Uri> buildEncryptedCacheUri(String key) async {
+    final port = await ensureStarted();
+    return Uri.parse(
+      'http://127.0.0.1:$port/enc/${Uri.encodeComponent(key)}',
     );
   }
 
@@ -200,6 +208,72 @@ class LocalHybridAudioProxy {
         res.headers.set('Access-Control-Allow-Origin', '*');
         res.headers.set('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
         res.headers.set('Access-Control-Allow-Headers', 'Range');
+        await res.close();
+        return;
+      }
+
+      if (req.uri.path.startsWith('/enc/')) {
+        final key = Uri.decodeComponent(req.uri.path.substring('/enc/'.length));
+        final encFile =
+            EncryptedSmartCacheService.instance.getCachedEncryptedFileSync(key);
+        final plainLen = encFile == null
+            ? null
+            : EncryptedSmartCacheService.instance.getPlaintextLengthSync(encFile);
+        if (encFile == null || plainLen == null || plainLen <= 0) {
+          res.statusCode = HttpStatus.notFound;
+          await res.close();
+          return;
+        }
+
+        final rangeHeader = req.headers.value('range');
+        final parsed = _parseRange(rangeHeader);
+        final start = parsed.start.clamp(0, plainLen - 1);
+        final end = (parsed.end ?? (plainLen - 1)).clamp(start, plainLen - 1);
+        final contentLen = end - start + 1;
+
+        final headBytes = await EncryptedSmartCacheService.readDecryptedRange(
+          encFile,
+          0,
+          plainLen > 16 ? 15 : plainLen - 1,
+        );
+        String mime = 'audio/mp4';
+        if (headBytes != null && headBytes.length >= 3) {
+          if ((headBytes[0] == 0x49 && headBytes[1] == 0x44 && headBytes[2] == 0x33) ||
+              (headBytes[0] == 0xFF && (headBytes[1] & 0xE0) == 0xE0)) {
+            mime = 'audio/mpeg';
+          } else if (headBytes[0] == 0x1A && headBytes[1] == 0x45) {
+            mime = 'audio/webm';
+          }
+        }
+
+        res.headers.set('Accept-Ranges', 'bytes');
+        res.headers.set('Content-Type', mime);
+        res.headers.set('Content-Length', contentLen.toString());
+        if (rangeHeader != null && rangeHeader.isNotEmpty) {
+          res.statusCode = HttpStatus.partialContent;
+          res.headers.set('Content-Range', 'bytes $start-$end/$plainLen');
+        } else {
+          res.statusCode = HttpStatus.ok;
+        }
+
+        if (req.method == 'HEAD') {
+          await res.close();
+          return;
+        }
+
+        const sliceSize = 131072; // 128 KB streaming decryption
+        int pos = start;
+        while (pos <= end) {
+          final sliceEnd = (pos + sliceSize - 1) > end ? end : (pos + sliceSize - 1);
+          final dec = await EncryptedSmartCacheService.readDecryptedRange(
+            encFile,
+            pos,
+            sliceEnd,
+          );
+          if (dec == null || dec.isEmpty) break;
+          res.add(dec);
+          pos = sliceEnd + 1;
+        }
         await res.close();
         return;
       }

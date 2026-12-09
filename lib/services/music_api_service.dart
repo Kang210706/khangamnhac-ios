@@ -1177,14 +1177,6 @@ class MusicApiService {
       merged.add(clean);
     }
 
-    for (final h in localHistory) {
-      if (h.toLowerCase().contains(qLower)) addCandidate(h);
-    }
-    for (final t in [...likedSongs, ...recentHistory]) {
-      if (t.title.toLowerCase().contains(qLower)) addCandidate(t.title);
-      if (t.artist.toLowerCase().contains(qLower)) addCandidate(t.artist);
-    }
-
     try {
       final res = await _dio.get<List<int>>(
         'https://suggestqueries-clients6.youtube.com/complete/search',
@@ -1216,13 +1208,23 @@ class MusicApiService {
                 ? item.first.toString()
                 : item.toString();
             addCandidate(text);
-            if (merged.length >= 6) break;
+            if (merged.length >= 8) break;
           }
         }
       }
     } catch (_) {}
 
-    return merged.take(6).toList();
+    if (merged.isEmpty) {
+      for (final h in localHistory) {
+        if (h.toLowerCase().contains(qLower)) addCandidate(h);
+      }
+      for (final t in [...likedSongs, ...recentHistory]) {
+        if (t.title.toLowerCase().contains(qLower)) addCandidate(t.title);
+        if (t.artist.toLowerCase().contains(qLower)) addCandidate(t.artist);
+      }
+    }
+
+    return merged.take(8).toList();
   }
 
   static int _parseDurationText(String text) {
@@ -1250,6 +1252,143 @@ class MusicApiService {
     return numVal.round();
   }
 
+  static Future<List<Track>> _searchYouTubeExactOrder(String query) async {
+    try {
+      final res = await _dio.post<dynamic>(
+        'https://www.youtube.com/youtubei/v1/search?prettyPrint=false',
+        options: Options(
+          headers: const {
+            'Content-Type': 'application/json',
+            'User-Agent':
+                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+          },
+          receiveTimeout: const Duration(seconds: 4),
+        ),
+        data: {
+          'context': {
+            'client': {
+              'clientName': 'WEB',
+              'clientVersion': '2.20240726.00.00',
+              'hl': 'vi',
+              'gl': 'VN',
+            },
+          },
+          'query': query,
+        },
+      );
+
+      final root = res.data;
+      if (root is! Map) return const [];
+      final tier1Official = <Track>[];
+      final tier2Standard = <Track>[];
+      final tier3Unofficial = <Track>[];
+      final seenIds = <String>{};
+      final queryLower = query.toLowerCase();
+      const junkTags = [
+        'cover', 'remix', 'lofi', 'lo-fi', 'sped up', 'slowed',
+        'mashup', 'nightcore', 'karaoke', '8d', 'wedj', 'dj ',
+      ];
+
+      void walk(dynamic node) {
+        if (node is List) {
+          for (final child in node) {
+            walk(child);
+          }
+          return;
+        }
+        if (node is! Map) return;
+        final vr = node['videoRenderer'];
+        if (vr is Map) {
+          final videoId = (vr['videoId'] ?? '').toString();
+          if (videoId.length == 11 && !seenIds.contains(videoId)) {
+            String title = '';
+            final titleRuns = vr['title']?['runs'];
+            if (titleRuns is List && titleRuns.isNotEmpty) {
+              title = titleRuns.map((r) => (r['text'] ?? '').toString()).join();
+            }
+            String author = '';
+            final ownerRuns = vr['ownerText']?['runs'];
+            if (ownerRuns is List && ownerRuns.isNotEmpty) {
+              author = ownerRuns.map((r) => (r['text'] ?? '').toString()).join();
+            }
+            final lengthText =
+                (vr['lengthText']?['simpleText'] ?? '').toString();
+            final duration = _parseDurationText(lengthText);
+            final isLive = lengthText.isEmpty;
+            if (isLive || (duration > 0 && duration < 55)) return;
+
+            final badges = vr['ownerBadges'];
+            bool verified = false;
+            if (badges is List) {
+              verified = badges.any(
+                (b) =>
+                    b.toString().toLowerCase().contains('verified') ||
+                    b.toString().toLowerCase().contains('artist'),
+              );
+            }
+
+            final thumbs = vr['thumbnail']?['thumbnails'];
+            String thumbUrl = 'https://i.ytimg.com/vi/$videoId/hqdefault.jpg';
+            if (thumbs is List && thumbs.isNotEmpty && thumbs.last is Map) {
+              final rawThumb = (thumbs.last['url'] ?? '').toString();
+              if (rawThumb.startsWith('http')) thumbUrl = rawThumb;
+            }
+            final cleanArtist = author.replaceAll(' - Topic', '').trim();
+            final trimmedTitle = title.trim();
+            if (trimmedTitle.isNotEmpty) {
+              seenIds.add(videoId);
+              final track = Track(
+                id: videoId,
+                title: trimmedTitle,
+                artist: cleanArtist.isNotEmpty ? cleanArtist : 'YouTube',
+                album: 'YouTube',
+                artworkUrl: HighResArtworkHelper.upgrade(thumbUrl, size: 1200),
+                duration: duration,
+              );
+
+              final tLower = trimmedTitle.toLowerCase();
+              final aLower = author.toLowerCase();
+              final isJunk = junkTags.any(
+                (tag) =>
+                    !queryLower.contains(tag) &&
+                    (tLower.contains(tag) || aLower.contains(tag)),
+              );
+              final isOfficial = verified ||
+                  aLower.contains('official') ||
+                  aLower.contains('vevo') ||
+                  aLower.contains('- topic') ||
+                  tLower.contains('official music video') ||
+                  tLower.contains('official mv') ||
+                  tLower.contains('official audio') ||
+                  tLower.contains('official lyric video') ||
+                  tLower.contains('official equalizer') ||
+                  tLower.contains('official visualizer') ||
+                  tLower.contains('official video');
+
+              if (isJunk) {
+                tier3Unofficial.add(track);
+              } else if (isOfficial) {
+                tier1Official.add(track);
+              } else {
+                tier2Standard.add(track);
+              }
+            }
+          }
+          return;
+        }
+        for (final v in node.values) {
+          if (v is Map || v is List) walk(v);
+        }
+      }
+
+      walk(root['contents']);
+      return [...tier1Official, ...tier2Standard, ...tier3Unofficial];
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  // ignore: unused_element
   static Future<List<_ScoredCandidate>> _searchInnerTubeFast(
     String query, {
     required Set<String> preferredArtists,
@@ -1407,17 +1546,46 @@ class MusicApiService {
     if (titleLower.contains(queryLower)) score += 25;
     if (artistLower.contains(queryLower)) score += 20;
 
-    if (isOfficialChannel ||
-        titleLower.contains('official audio') ||
+    if (isOfficialChannel) score += 95;
+    if (titleLower.contains('official music video') ||
         titleLower.contains('official mv') ||
-        titleLower.contains('official music video') ||
-        titleLower.contains('lyrics')) {
-      score += 50;
+        titleLower.contains('official lyric video') ||
+        titleLower.contains('official audio') ||
+        titleLower.contains('official equalizer') ||
+        titleLower.contains('official visualizer')) {
+      score += 85;
+    } else if (titleLower.contains('official')) {
+      score += 45;
+    }
+
+    if (artistLower.contains('official') ||
+        artistLower.contains('vevo') ||
+        artistLower.endsWith('- topic')) {
+      score += 65;
+    }
+
+    final isUnofficialLyrics = (titleLower.contains('lyrics') ||
+            titleLower.contains('lyric')) &&
+        !titleLower.contains('official') &&
+        !isOfficialChannel;
+    if (isUnofficialLyrics || artistLower.contains('lyric')) {
+      score -= 95;
+    }
+
+    const junkTags = [
+      'cover', 'remix', 'lofi', 'lo-fi', 'sped up', 'slowed',
+      'mashup', 'nightcore', 'karaoke', '8d', 'piano version', 'guitar version',
+    ];
+    for (final tag in junkTags) {
+      if (!queryLower.contains(tag) &&
+          (titleLower.contains(tag) || artistLower.contains(tag))) {
+        score -= 65;
+        break;
+      }
     }
 
     final primaryArtist = track.artist.split(',').first.trim().toLowerCase();
-    if (preferredArtists.contains(primaryArtist) ||
-        (prefersVietnamese && _vietnameseRegex.hasMatch(track.title))) {
+    if (preferredArtists.contains(primaryArtist)) {
       score += 30;
     }
 
@@ -1918,6 +2086,7 @@ class MusicApiService {
     }
   }
 
+  // ignore: unused_element
   static List<Track> _dedupeRepresentativeSongs(
     List<_ScoredCandidate> scored, {
     required String userQuery,
@@ -1976,6 +2145,7 @@ class MusicApiService {
     return result;
   }
 
+  // ignore: unused_element
   static Future<List<_ScoredCandidate>> _searchYouTubeMusicTopResult(
     String query, {
     required Set<String> preferredArtists,
@@ -2204,7 +2374,7 @@ class MusicApiService {
     }
 
     final normalizedQuery = normalizeSearchQuery(trimmed);
-    final cacheKey = 'ytm4:${normalizedQuery.toLowerCase()}';
+    final cacheKey = 'ytm9_official:${trimmed.toLowerCase()}';
     final cached = HiveCacheService.getSearchCache(cacheKey);
     if (cached != null) {
       final cachedTracks = (cached['tracks'] as List? ?? const [])
@@ -2240,61 +2410,18 @@ class MusicApiService {
     }
 
     final parallelResults = await Future.wait([
-      _searchYouTubeMusicTopResult(
-        normalizedQuery,
-        preferredArtists: preferredArtists,
-        prefersVietnamese: prefersVietnamese,
-      ),
-      _searchYouTubeMusicSongs(
-        normalizedQuery,
-        preferredArtists: preferredArtists,
-        prefersVietnamese: prefersVietnamese,
-      ),
-      _searchInnerTubeFast(
-        normalizedQuery,
-        preferredArtists: preferredArtists,
-        prefersVietnamese: prefersVietnamese,
-      ),
+      _searchYouTubeExactOrder(trimmed),
       _searchAlbumsInnerTube(normalizedQuery),
     ]);
 
-    final topResultScored = parallelResults[0] as List<_ScoredCandidate>;
-    final songScored = parallelResults[1] as List<_ScoredCandidate>;
-    final videoScored = parallelResults[2] as List<_ScoredCandidate>;
-    final albums = parallelResults[3] as List<AlbumSummary>;
+    var exactTracks = parallelResults[0] as List<Track>;
+    final albums = parallelResults[1] as List<AlbumSummary>;
 
-    var scored = <_ScoredCandidate>[
-      ...topResultScored,
-      ...songScored,
-      ...videoScored,
-    ]..sort((a, b) => b.score.compareTo(a.score));
-
-    if (scored.isEmpty) {
-      final fallbackYt = await _searchYouTubeExplodeFallback(normalizedQuery);
-      scored = fallbackYt
-          .map(
-            (t) => _ScoredCandidate(
-              track: t.copyWith(title: _cleanTrackTitle(t.title)),
-              viewCount: 0,
-              isOfficialChannel: false,
-              isLive: false,
-              score: _computeSmartScore(
-                track: t,
-                queryLower: normalizedQuery.toLowerCase(),
-                viewCount: 0,
-                isOfficialChannel: false,
-                isLive: false,
-                preferredArtists: preferredArtists,
-                prefersVietnamese: prefersVietnamese,
-              ),
-            ),
-          )
-          .where((c) => c.score > -50)
-          .toList()
-        ..sort((a, b) => b.score.compareTo(a.score));
+    if (exactTracks.isEmpty) {
+      exactTracks = await _searchYouTubeExplodeFallback(trimmed);
     }
 
-    final deduped = _dedupeRepresentativeSongs(scored, userQuery: trimmed);
+    final deduped = exactTracks.take(24).toList();
 
     final artistsMap = <String, ArtistSearchResult>{};
     for (final t in deduped) {
