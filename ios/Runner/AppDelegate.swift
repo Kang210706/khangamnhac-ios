@@ -538,14 +538,14 @@ private final class KhangItemTapInstaller: NSObject {
       process: khangTapProcess
     )
 
-    var tap: Unmanaged<MTAudioProcessingTap>?
+    var tap: MTAudioProcessingTap?
     let err = MTAudioProcessingTapCreate(
       kCFAllocatorDefault,
       &callbacks,
       kMTAudioProcessingTapCreationFlag_PostEffects,
       &tap
     )
-    guard err == noErr, let createdTap = tap?.takeRetainedValue() else {
+    guard err == noErr, let createdTap = tap else {
       Unmanaged<KhangTapContext>.passUnretained(context).release()
       return
     }
