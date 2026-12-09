@@ -12,6 +12,7 @@ import '../services/app_update_service.dart';
 import '../services/dsp_service.dart';
 import '../services/encrypted_smart_cache_service.dart';
 import '../theme/app_theme.dart';
+import '../utils/app_strings.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/khang_logo.dart';
 import '../widgets/sleep_timer_sheet.dart';
@@ -24,13 +25,13 @@ class SettingsScreen extends ConsumerStatefulWidget {
 }
 
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
-  static const List<(String id, String label, IconData icon)> _tabs = [
-    ('general', 'Chung', CupertinoIcons.slider_horizontal_3),
-    ('audio', 'Âm thanh & DSP', CupertinoIcons.waveform),
-    ('network', 'Mạng', CupertinoIcons.wifi),
-    ('storage', 'Lưu trữ', CupertinoIcons.tray_full),
-    ('about', 'Giới thiệu', CupertinoIcons.info_circle),
-  ];
+  List<(String id, String label, IconData icon)> get _tabs => [
+        ('general', tr('Chung', 'General'), CupertinoIcons.slider_horizontal_3),
+        ('audio', tr('Âm thanh & Hiệu ứng', 'Audio & Effects'), CupertinoIcons.waveform),
+        ('network', tr('Mạng', 'Network'), CupertinoIcons.wifi),
+        ('storage', tr('Lưu trữ', 'Storage'), CupertinoIcons.tray_full),
+        ('about', tr('Giới thiệu', 'About'), CupertinoIcons.info_circle),
+      ];
 
   static const List<int> _crossfadePresets = [0, 3, 5, 8, 10];
 
@@ -134,7 +135,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     await _refreshCacheSize();
     if (!mounted) return;
     setState(() => _clearingCache = false);
-    ref.read(appStateProvider).showNotice('Đã dọn sạch bộ nhớ đệm');
+    ref.read(appStateProvider).showNotice(
+          tr('Đã dọn sạch bộ nhớ đệm', 'Cleared temporary cache'),
+        );
   }
 
   Future<void> _checkUpdateManually() async {
@@ -153,10 +156,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       if (res.error != null) {
         _updateStatusMessage = res.error;
       } else if (res.update == null) {
-        _updateStatusMessage =
-            'Bạn đang dùng phiên bản mới nhất (v${AppUpdateService.currentVersion})';
+        _updateStatusMessage = tr(
+          'Bạn đang dùng phiên bản mới nhất (v${AppUpdateService.currentVersion})',
+          'You are on the latest version (v${AppUpdateService.currentVersion})',
+        );
       } else {
-        _updateStatusMessage = 'Đã tìm thấy bản mới v${res.update!.version}';
+        _updateStatusMessage = tr(
+          'Đã tìm thấy bản mới v${res.update!.version}',
+          'New update found: v${res.update!.version}',
+        );
       }
     });
     if (res.update != null && mounted) {
@@ -182,9 +190,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         _netTestResult = res.isNotEmpty
             ? (
                 ok: true,
-                message: 'Kết nối YouTube Music ổn định (${sw.elapsedMilliseconds}ms)',
+                message: tr(
+                  'Kết nối YouTube Music ổn định (${sw.elapsedMilliseconds}ms)',
+                  'YouTube Music connection stable (${sw.elapsedMilliseconds}ms)',
+                ),
               )
-            : (ok: false, message: 'Không phân giải được máy chủ nhạc');
+            : (
+                ok: false,
+                message: tr(
+                  'Không phân giải được máy chủ nhạc',
+                  'Could not resolve music server',
+                ),
+              );
       });
     } catch (_) {
       if (!mounted) return;
@@ -192,7 +209,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         _testingNet = false;
         _netTestResult = (
           ok: false,
-          message: 'Mạng yếu hoặc bị chặn — hãy bật Luồng phát dự phòng',
+          message: tr(
+            'Mạng yếu hoặc bị chặn — hãy bật Luồng phát dự phòng',
+            'Weak or blocked network — enable Backup Stream',
+          ),
         );
       });
     }
@@ -219,7 +239,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     const KhangLogo(size: 28),
                     const SizedBox(width: 10),
                     Text(
-                      'Cài đặt',
+                      tr('Cài đặt', 'Settings'),
                       style: AppleTypography.largeTitle(p.textPrimary),
                     ),
                   ],
@@ -347,7 +367,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     const SizedBox(width: 8),
                     Expanded(
                       child: Text(
-                        'Bộ xử lý âm thanh & DSP (Android Native)',
+                        tr('Bộ xử lý âm thanh', 'Audio Effects Processor'),
                         style: TextStyle(
                           fontSize: 15,
                           fontWeight: FontWeight.w800,
@@ -359,7 +379,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       GestureDetector(
                         onTap: state.resetDsp,
                         child: Text(
-                          'Đặt lại',
+                          tr('Đặt lại', 'Reset'),
                           style: TextStyle(
                             fontSize: 12,
                             fontWeight: FontWeight.w700,
@@ -370,7 +390,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ],
                 ),
                 Divider(color: p.border, height: 22),
-                if (Platform.isAndroid) ...[
+                if (Platform.isAndroid || Platform.isIOS) ...[
                   Container(
                     width: double.infinity,
                     margin: const EdgeInsets.only(bottom: 12),
@@ -379,14 +399,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       vertical: 8,
                     ),
                     decoration: BoxDecoration(
-                      color: (DspService.instance.activeSessionId != null &&
-                              DspService.instance.activeSessionId! > 0)
+                      color: ((DspService.instance.activeSessionId != null &&
+                                  DspService.instance.activeSessionId! > 0) ||
+                              DspService.instance.lastStatus?['ok'] == true)
                           ? p.accent.withValues(alpha: 0.12)
                           : p.card,
                       borderRadius: BorderRadius.circular(10),
                       border: Border.all(
-                        color: (DspService.instance.activeSessionId != null &&
-                                DspService.instance.activeSessionId! > 0)
+                        color: ((DspService.instance.activeSessionId != null &&
+                                    DspService.instance.activeSessionId! > 0) ||
+                                DspService.instance.lastStatus?['ok'] == true)
                             ? p.accent.withValues(alpha: 0.35)
                             : p.border,
                       ),
@@ -396,20 +418,25 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         Icon(
                           Icons.graphic_eq_rounded,
                           size: 16,
-                          color: (DspService.instance.activeSessionId != null &&
-                                  DspService.instance.activeSessionId! > 0)
+                          color: ((DspService.instance.activeSessionId != null &&
+                                      DspService.instance.activeSessionId! > 0) ||
+                                  DspService.instance.lastStatus?['ok'] == true)
                               ? p.accent
                               : p.textSecondary,
                         ),
                         const SizedBox(width: 8),
                         Expanded(
                           child: Text(
-                            DspService.instance.activeSessionId != null &&
-                                    DspService.instance.activeSessionId! > 0
-                                ? 'DSP Native đang gắn session #${DspService.instance.activeSessionId}'
-                                    '${DspService.instance.lastStatus?['reverbActive'] == true ? ' · Vang bật' : ''}'
-                                    '${DspService.instance.lastStatus?['dpActive'] == true ? ' · DynamicsProcessing' : (DspService.instance.lastStatus?['eqActive'] == true ? ' · EQ' : '')}'
-                                : 'Phát 1 bài hát để gắn hiệu ứng DSP trực tiếp vào luồng âm thanh',
+                            ((DspService.instance.activeSessionId != null &&
+                                        DspService.instance.activeSessionId! > 0) ||
+                                    DspService.instance.lastStatus?['ok'] == true)
+                                ? '${tr('Bộ xử lý âm thanh đang hoạt động', 'Audio processor active')}'
+                                    '${DspService.instance.lastStatus?['reverbActive'] == true ? tr(' · Vang bật', ' · Reverb on') : ''}'
+                                    '${(DspService.instance.lastStatus?['dpActive'] == true || DspService.instance.lastStatus?['eqActive'] == true) ? tr(' · Cân bằng âm', ' · EQ on') : ''}'
+                                : tr(
+                                    'Phát 1 bài hát để áp dụng hiệu ứng âm thanh trực tiếp',
+                                    'Play a track to apply real-time audio effects',
+                                  ),
                             style: TextStyle(
                               fontSize: 11.5,
                               fontWeight: FontWeight.w600,
@@ -423,10 +450,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ],
                 _DesktopToggleTile(
                   icon: Icons.equalizer_rounded,
-                  title: 'Equalizer (10 dải tần)',
+                  title: tr('Bộ cân bằng 10 dải tần', '10-Band Equalizer'),
                   subtitle: dsp.eqEnabled
-                      ? 'Preset: ${dsp.eqPreset}'
-                      : 'Chỉnh dải tần 32Hz – 16KHz theo gu nghe',
+                      ? '${tr('Chế độ', 'Preset')}: ${dsp.eqPreset}'
+                      : tr(
+                          'Chỉnh dải tần 32Hz – 16KHz theo gu nghe',
+                          'Adjust 32Hz – 16KHz frequencies to your taste',
+                        ),
                   value: dsp.eqEnabled,
                   onChanged: state.setEqEnabled,
                 ),
@@ -511,8 +541,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 Divider(color: p.border, height: 22),
                 _DesktopToggleTile(
                   icon: CupertinoIcons.sparkles,
-                  title: 'Hiệu ứng Vang (Reverb)',
-                  subtitle: 'Tạo chiều sâu không gian phòng nghe / sân khấu',
+                  title: tr('Hiệu ứng vang', 'Reverb Effect'),
+                  subtitle: tr(
+                    'Tạo chiều sâu không gian phòng nghe và sân khấu',
+                    'Add room and concert hall acoustic depth',
+                  ),
                   value: dsp.reverbEnabled,
                   onChanged: state.setReverbEnabled,
                 ),
@@ -522,9 +555,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     spacing: 8,
                     runSpacing: 8,
                     children: [
-                      ('room', 'Phòng nhỏ'),
-                      ('hall', 'Hội trường'),
-                      ('plate', 'Plate Studio'),
+                      ('room', tr('Phòng nhỏ', 'Small Room')),
+                      ('hall', tr('Hội trường', 'Concert Hall')),
+                      ('plate', tr('Phòng thu', 'Plate Studio')),
                     ].map((entry) {
                       return InteractiveFilterChip(
                         label: entry.$2,
@@ -539,7 +572,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text(
-                      'Tăng Bass (Bass Boost)',
+                      tr('Tăng âm trầm', 'Bass Boost'),
                       style: TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w700,
@@ -569,7 +602,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   mainAxisAlignment: MainAxisAlignment.spaceBetween,
                   children: [
                     Text(
-                      'Khuếch đại âm lượng (Loudness)',
+                      tr('Khuếch đại âm lượng', 'Loudness Gain'),
                       style: TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w700,
@@ -598,8 +631,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 Divider(color: p.border, height: 18),
                 _DesktopToggleTile(
                   icon: CupertinoIcons.headphones,
-                  title: 'Âm thanh 8D / Không gian (Virtualizer)',
-                  subtitle: 'Mở rộng âm trường vòm nổi khối khi đeo tai nghe',
+                  title: tr('Âm thanh không gian 8D', '8D Spatial Audio'),
+                  subtitle: tr(
+                    'Mở rộng âm trường vòm nổi khối khi đeo tai nghe',
+                    '360-degree immersive stereo panning for headphones',
+                  ),
                   value: dsp.audio8DEnabled,
                   onChanged: state.setAudio8DEnabled,
                 ),
@@ -613,15 +649,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               children: [
                 _DesktopToggleTile(
                   icon: CupertinoIcons.arrow_right_arrow_left,
-                  title: 'Chuyển bài mượt mà (Crossfade)',
-                  subtitle: 'Hòa âm chồng lấp cuối bài và đầu bài kế tiếp',
+                  title: tr('Chuyển nhạc mượt mà', 'Crossfade'),
+                  subtitle: tr(
+                    'Hòa âm chồng lấp cuối bài và đầu bài kế tiếp',
+                    'Smoothly blend the end of a track into the next',
+                  ),
                   value: state.crossfadeEnabled,
                   onChanged: state.setCrossfadeEnabled,
                 ),
                 if (state.crossfadeEnabled) ...[
                   Divider(color: p.border, height: 22),
                   Text(
-                    'Thời lượng chuyển tiếp',
+                    tr('Thời lượng chuyển tiếp', 'Crossfade Duration'),
                     style: TextStyle(
                       fontSize: 12.5,
                       fontWeight: FontWeight.w600,
@@ -635,7 +674,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     children: _crossfadePresets.map((sec) {
                       final active = state.crossfadeDuration == sec;
                       return InteractiveFilterChip(
-                        label: sec == 0 ? 'Tắt' : '${sec}s',
+                        label: sec == 0 ? tr('Tắt', 'Off') : '${sec}s',
                         selected: active,
                         onTap: () => state.setCrossfadeDuration(sec),
                       );
@@ -645,37 +684,49 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 Divider(color: p.border, height: 22),
                 _DesktopNavTile(
                   icon: CupertinoIcons.moon_zzz_fill,
-                  title: 'Hẹn giờ đi ngủ',
+                  title: tr('Hẹn giờ tắt nhạc', 'Sleep Timer'),
                   subtitle: state.sleepTimerState.isActive
-                      ? 'Đang đếm ngược: ${state.sleepTimerState.formattedLabel}'
-                      : 'Tự động nhỏ dần âm lượng và tạm dừng nhạc',
+                      ? '${tr('Đang đếm ngược', 'Countdown')}: ${state.sleepTimerState.formattedLabel}'
+                      : tr(
+                          'Tự động nhỏ dần âm lượng và tạm dừng nhạc',
+                          'Gradually fade out and pause playback',
+                        ),
                   trailing: state.sleepTimerState.isActive
                       ? state.sleepTimerState.formattedLabel
-                      : 'Tắt',
+                      : tr('Tắt', 'Off'),
                   highlightTrailing: state.sleepTimerState.isActive,
                   onTap: () => showSleepTimerSheet(context),
                 ),
                 Divider(color: p.border, height: 22),
                 _DesktopToggleTile(
                   icon: CupertinoIcons.volume_up,
-                  title: 'Cân bằng âm lượng',
-                  subtitle: 'Giữ mức âm lượng đồng đều giữa các bài hát',
+                  title: tr('Cân bằng âm lượng', 'Normalize Volume'),
+                  subtitle: tr(
+                    'Giữ mức âm lượng đồng đều giữa các bài hát',
+                    'Keep volume consistent across all tracks',
+                  ),
                   value: state.normalizeVolume,
                   onChanged: state.setNormalizeVolume,
                 ),
                 Divider(color: p.border, height: 22),
                 _DesktopToggleTile(
                   icon: CupertinoIcons.infinite,
-                  title: 'Tự động gợi ý vô tận',
-                  subtitle: 'Tự thêm bài hợp gu khi gần hết danh sách chờ',
+                  title: tr('Tự động gợi ý vô tận', 'Infinite Autoplay'),
+                  subtitle: tr(
+                    'Tự thêm bài hợp gu khi gần hết danh sách chờ',
+                    'Automatically queue similar tracks when queue runs low',
+                  ),
                   value: state.autoplayRadioEnabled,
                   onChanged: state.setAutoplayRadioEnabled,
                 ),
                 Divider(color: p.border, height: 22),
                 _DesktopToggleTile(
                   icon: CupertinoIcons.forward_end_alt_fill,
-                  title: 'Tự động bỏ qua đoạn dạo MV',
-                  subtitle: 'Nhảy qua intro và đoạn thoại không phải nhạc',
+                  title: tr('Tự động bỏ qua đoạn dạo', 'Skip Intro & Non-Music'),
+                  subtitle: tr(
+                    'Nhảy qua đoạn mở đầu và thoại không phải nhạc',
+                    'Skip non-music intros and spoken segments',
+                  ),
                   value: state.skipSponsorIntroEnabled,
                   onChanged: state.setSkipSponsorIntroEnabled,
                 ),
@@ -692,9 +743,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               children: [
                 _DesktopToggleTile(
                   icon: CupertinoIcons.shield_lefthalf_fill,
-                  title: 'Luồng phát dự phòng (Backup Stream)',
-                  subtitle:
-                      'Tự chuyển sang SoundCloud / Piped / Invidious khi YouTube bị gắn cờ hoặc chặn',
+                  title: tr('Luồng phát dự phòng', 'Backup Stream'),
+                  subtitle: tr(
+                    'Tự chuyển sang nguồn khác khi luồng chính bị giới hạn',
+                    'Automatically switch sources when the primary stream fails',
+                  ),
                   value: state.backupStreamEnabled,
                   onChanged: state.setBackupStreamEnabled,
                 ),
@@ -717,8 +770,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                         : Icon(CupertinoIcons.wifi, size: 17, color: p.accent),
                     label: Text(
                       _testingNet
-                          ? 'Đang kiểm tra kết nối...'
-                          : 'Kiểm tra kết nối máy chủ nhạc',
+                          ? tr('Đang kiểm tra kết nối...', 'Testing connection...')
+                          : tr('Kiểm tra kết nối máy chủ nhạc', 'Test Music Server Connection'),
                       style: const TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w600,
@@ -770,13 +823,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               children: [
                 _DesktopInfoTile(
                   icon: CupertinoIcons.arrow_down_circle_fill,
-                  title: 'Nhạc đã tải ngoại tuyến',
-                  value: '${state.downloads.length} bài ($dlMb MB)',
+                  title: tr('Nhạc đã tải ngoại tuyến', 'Offline Downloads'),
+                  value:
+                      '${state.downloads.length} ${tr('bài', 'tracks')} ($dlMb MB)',
                 ),
                 Divider(color: p.border, height: 22),
                 _DesktopInfoTile(
                   icon: CupertinoIcons.tray_full,
-                  title: 'Bộ nhớ đệm âm thanh & ảnh',
+                  title: tr('Bộ nhớ đệm âm thanh & ảnh', 'Audio & Artwork Cache'),
                   value: _loadingCache
                       ? '...'
                       : '${_cacheSizeMb.toStringAsFixed(1)} MB',
@@ -801,8 +855,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     icon: const Icon(CupertinoIcons.trash, size: 16),
                     label: Text(
                       _clearingCache
-                          ? 'Đang dọn dẹp...'
-                          : 'Xóa bộ nhớ đệm tạm thời',
+                          ? tr('Đang dọn dẹp...', 'Clearing...')
+                          : tr('Xóa bộ nhớ đệm tạm thời', 'Clear Temporary Cache'),
                       style: const TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w700,
@@ -825,14 +879,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 const SizedBox(height: 14),
                 _DesktopInfoTile(
                   icon: CupertinoIcons.tag_fill,
-                  title: 'Phiên bản',
+                  title: tr('Phiên bản', 'Version'),
                   value:
                       'v${AppUpdateService.currentVersion} (${AppUpdateService.currentBuildNumber})',
                 ),
                 Divider(color: p.border, height: 22),
                 _DesktopInfoTile(
                   icon: CupertinoIcons.mail_solid,
-                  title: 'Liên hệ hỗ trợ',
+                  title: tr('Liên hệ hỗ trợ', 'Support Email'),
                   value: 'khang.nguyen.eng@gmail.com',
                 ),
                 const SizedBox(height: 16),
@@ -858,8 +912,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           ),
                     label: Text(
                       _checkingUpdate
-                          ? 'Đang kiểm tra...'
-                          : 'Kiểm tra cập nhật',
+                          ? tr('Đang kiểm tra...', 'Checking...')
+                          : tr('Kiểm tra cập nhật', 'Check for updates'),
                       style: const TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w600,
@@ -900,9 +954,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                             text: AppUpdateService.altStoreSourceUrl,
                           ),
                         );
-                        ref
-                            .read(appStateProvider)
-                            .showNotice('Đã sao chép link nguồn AltStore/SideStore');
+                        ref.read(appStateProvider).showNotice(
+                              tr(
+                                'Đã sao chép liên kết nguồn AltStore/SideStore',
+                                'Copied AltStore/SideStore source URL',
+                              ),
+                            );
                       }
                     },
                     icon: Icon(
@@ -910,9 +967,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                       size: 16,
                       color: p.accent,
                     ),
-                    label: const Text(
-                      'Thêm nguồn AltStore / SideStore (iOS)',
-                      style: TextStyle(
+                    label: Text(
+                      tr(
+                        'Thêm nguồn AltStore / SideStore',
+                        'Add AltStore / SideStore Source',
+                      ),
+                      style: const TextStyle(
                         fontSize: 13.5,
                         fontWeight: FontWeight.w600,
                       ),
@@ -958,8 +1018,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           ),
                           label: Text(
                             state.syncStatus == CloudSyncStatus.syncing
-                                ? 'Đang đồng bộ...'
-                                : 'Đồng bộ ngay',
+                                ? tr('Đang đồng bộ...', 'Syncing...')
+                                : tr('Đồng bộ ngay', 'Sync now'),
                             style: const TextStyle(fontSize: 13),
                           ),
                         ),
@@ -985,9 +1045,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           CupertinoIcons.square_arrow_right,
                           size: 15,
                         ),
-                        label: const Text(
-                          'Đăng xuất',
-                          style: TextStyle(fontSize: 13),
+                        label: Text(
+                          tr('Đăng xuất', 'Sign out'),
+                          style: const TextStyle(fontSize: 13),
                         ),
                       ),
                     ],
@@ -1007,7 +1067,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     const SizedBox(width: 12),
                     Expanded(
                       child: Text(
-                        'Chủ đề giao diện',
+                        tr('Chủ đề giao diện', 'Appearance'),
                         style: TextStyle(
                           fontSize: 14.5,
                           fontWeight: FontWeight.w600,
@@ -1023,14 +1083,55 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                           state.setTheme(val);
                         }
                       },
-                      children: const {
+                      children: {
                         false: Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 12),
-                          child: Text('Tối', style: TextStyle(fontSize: 13)),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: Text(
+                            tr('Tối', 'Dark'),
+                            style: const TextStyle(fontSize: 13),
+                          ),
                         ),
                         true: Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 12),
-                          child: Text('Sáng', style: TextStyle(fontSize: 13)),
+                          padding: const EdgeInsets.symmetric(horizontal: 12),
+                          child: Text(
+                            tr('Sáng', 'Light'),
+                            style: const TextStyle(fontSize: 13),
+                          ),
+                        ),
+                      },
+                    ),
+                  ],
+                ),
+                Divider(color: p.border, height: 22),
+                Row(
+                  children: [
+                    Icon(CupertinoIcons.globe, size: 18, color: p.accent),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        tr('Ngôn ngữ', 'Language'),
+                        style: TextStyle(
+                          fontSize: 14.5,
+                          fontWeight: FontWeight.w600,
+                          color: p.textPrimary,
+                        ),
+                      ),
+                    ),
+                    CupertinoSlidingSegmentedControl<String>(
+                      groupValue: state.languageCode,
+                      onValueChanged: (val) {
+                        if (val != null) {
+                          state.setLanguage(val);
+                        }
+                      },
+                      children: const {
+                        'vi': Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 10),
+                          child: Text('Tiếng Việt', style: TextStyle(fontSize: 12.5)),
+                        ),
+                        'en': Padding(
+                          padding: EdgeInsets.symmetric(horizontal: 10),
+                          child: Text('English', style: TextStyle(fontSize: 12.5)),
                         ),
                       },
                     ),
@@ -1039,15 +1140,18 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 Divider(color: p.border, height: 22),
                 _DesktopToggleTile(
                   icon: CupertinoIcons.sparkles,
-                  title: 'Hiệu ứng nền động Player',
-                  subtitle: 'Chuyển màu nền phát nhạc theo ảnh bìa bài hát',
+                  title: tr('Hiệu ứng nền động trình phát', 'Dynamic Player Background'),
+                  subtitle: tr(
+                    'Chuyển màu nền phát nhạc theo ảnh bìa bài hát',
+                    'Match player background colors to track artwork',
+                  ),
                   value: state.dynamicPlayerBgEnabled,
                   onChanged: state.setDynamicPlayerBgEnabled,
                 ),
                 Divider(color: p.border, height: 22),
                 _DesktopToggleTile(
                   icon: CupertinoIcons.bolt_circle,
-                  title: 'Máy lỏ thì bấm vào đây',
+                  title: tr('Máy yếu thì bấm vào đây', 'Low-End Device Mode'),
                   subtitle: '',
                   value: state.lowEndMode,
                   onChanged: state.setLowEndMode,

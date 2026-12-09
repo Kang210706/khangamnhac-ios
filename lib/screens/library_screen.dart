@@ -6,6 +6,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
+import '../utils/app_strings.dart';
 import '../widgets/genre_multi_ring_chart.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/playlist_import_sheet.dart';
@@ -69,7 +70,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
                         Text(
-                          'Thư viện',
+                          tr('Thư viện', 'Library'),
                           style: AppleTypography.largeTitle(p.textPrimary),
                         ),
                         Row(
@@ -99,7 +100,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                       ),
                                       const SizedBox(width: 4),
                                       Text(
-                                        'Nhập link',
+                                        tr('Nhập liên kết', 'Import link'),
                                         style: TextStyle(
                                           fontSize: 12,
                                           fontWeight: FontWeight.w700,
@@ -136,7 +137,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                                       ),
                                       const SizedBox(width: 4),
                                       Text(
-                                        'Tạo playlist',
+                                        tr('Tạo danh sách', 'New playlist'),
                                         style: TextStyle(
                                           fontSize: 12.5,
                                           fontWeight: FontWeight.w800,
@@ -160,8 +161,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                       padding: const EdgeInsets.all(4),
                       child: Row(
                         children: [
-                          _segBtn(context, 0, 'Thư viện của bạn'),
-                          _segBtn(context, 1, 'Thống kê nghe nhạc'),
+                          _segBtn(context, 0, tr('Thư viện của bạn', 'Your Library')),
+                          _segBtn(context, 1, tr('Thống kê nghe nhạc', 'Listening Stats')),
                         ],
                       ),
                     ),

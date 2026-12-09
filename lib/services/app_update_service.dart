@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
+import '../utils/app_strings.dart';
 
 class AppUpdateInfo {
   final String version;
@@ -53,8 +54,8 @@ class AppUpdateService {
   AppUpdateService._();
   static final AppUpdateService instance = AppUpdateService._();
 
-  static const String currentVersion = '1.0.5';
-  static const int currentBuildNumber = 2;
+  static const String currentVersion = '3.0.0';
+  static const int currentBuildNumber = 3;
   static const String versionFeedUrl =
       'https://khangmusic-web.vercel.app/version.json';
   static const String altStoreSourceUrl =
@@ -105,16 +106,31 @@ class AppUpdateService {
       if (response.statusCode != 200) {
         return (
           update: null,
-          error: 'Máy chủ phản hồi lỗi (${response.statusCode}).',
+          error: tr(
+            'Máy chủ phản hồi lỗi (${response.statusCode}).',
+            'Server returned error (${response.statusCode}).',
+          ),
         );
       }
       final decoded = jsonDecode(utf8.decode(response.bodyBytes));
       if (decoded is! Map<String, dynamic>) {
-        return (update: null, error: 'Dữ liệu phiên bản không hợp lệ.');
+        return (
+          update: null,
+          error: tr(
+            'Dữ liệu phiên bản không hợp lệ.',
+            'Invalid version metadata.',
+          ),
+        );
       }
       final info = AppUpdateInfo.fromJson(decoded);
       if (info.version.isEmpty) {
-        return (update: null, error: 'Không đọc được số phiên bản mới.');
+        return (
+          update: null,
+          error: tr(
+            'Không đọc được số phiên bản mới.',
+            'Could not read remote version number.',
+          ),
+        );
       }
       if (!isNewerVersion(info.version, info.buildNumber)) {
         return (update: null, error: null);
@@ -130,7 +146,10 @@ class AppUpdateService {
     } catch (_) {
       return (
         update: null,
-        error: 'Không thể kết nối máy chủ kiểm tra cập nhật.',
+        error: tr(
+          'Không thể kết nối máy chủ kiểm tra cập nhật.',
+          'Unable to reach update server.',
+        ),
       );
     }
   }
@@ -223,7 +242,7 @@ class AppUpdateService {
                   const SizedBox(width: 8),
                   Expanded(
                     child: Text(
-                      'Có bản cập nhật mới',
+                      tr('Có bản cập nhật mới', 'Update Available'),
                       style: TextStyle(
                         fontSize: 18,
                         fontWeight: FontWeight.w800,
@@ -243,7 +262,7 @@ class AppUpdateService {
                 Padding(
                   padding: const EdgeInsets.only(bottom: 8),
                   child: Text(
-                    'Phát hành: ${info.releaseDate}',
+                    '${tr('Phát hành', 'Released')}: ${info.releaseDate}',
                     style: TextStyle(
                       fontSize: 12,
                       color: textSecondary,
@@ -279,14 +298,14 @@ class AppUpdateService {
                 if (dialogCtx.mounted) Navigator.of(dialogCtx).pop();
               },
               child: Text(
-                'Bỏ qua bản này',
+                tr('Bỏ qua bản này', 'Skip this version'),
                 style: TextStyle(color: textSecondary, fontSize: 13),
               ),
             ),
             TextButton(
               onPressed: () => Navigator.of(dialogCtx).pop(),
               child: Text(
-                'Để sau',
+                tr('Để sau', 'Later'),
                 style: TextStyle(color: textPrimary, fontWeight: FontWeight.w600),
               ),
             ),
@@ -302,9 +321,9 @@ class AppUpdateService {
                 Navigator.of(dialogCtx).pop();
                 await instance.openUpdateDownload(info);
               },
-              child: const Text(
-                'Cập nhật ngay',
-                style: TextStyle(fontWeight: FontWeight.w700),
+              child: Text(
+                tr('Cập nhật ngay', 'Update now'),
+                style: const TextStyle(fontWeight: FontWeight.w700),
               ),
             ),
           ],

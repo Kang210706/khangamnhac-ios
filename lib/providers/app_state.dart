@@ -28,6 +28,7 @@ import '../services/playlist_import_service.dart';
 import '../services/progressive_audio_cache_service.dart';
 import '../services/recommendation_service.dart';
 import '../services/sleep_timer_service.dart';
+import '../utils/app_strings.dart';
 import '../services/soundcloud_service.dart';
 import '../services/sponsorblock_service.dart';
 import '../services/supabase_sync_service.dart';
@@ -120,6 +121,7 @@ class AppState extends ChangeNotifier {
   final KhangAudioHandler audioHandler;
 
   static const String _kThemeKey = 'khang_theme';
+  static const String _kLanguageCodeKey = 'khang_language_code';
   static const String _kCrossfadeEnabledKey = 'khang_crossfade_enabled';
   static const String _kCrossfadeDurationKey = 'khang_crossfade_duration';
   static const String _kNormalizeVolumeKey = 'khang_normalize_volume';
@@ -136,6 +138,7 @@ class AppState extends ChangeNotifier {
   static const String _kSettingsUpdatedAtKey = 'khang_settings_updated_at';
 
   bool _isLightTheme = false;
+  String _languageCode = 'vi';
   bool _crossfadeEnabled = true;
   int _crossfadeDuration = 4;
   bool _normalizeVolume = false;
@@ -246,6 +249,7 @@ class AppState extends ChangeNotifier {
   }
 
   bool get isLightTheme => _isLightTheme;
+  String get languageCode => _languageCode;
   bool get crossfadeEnabled => _crossfadeEnabled;
   int get crossfadeDuration => _crossfadeDuration;
   bool get normalizeVolume => _normalizeVolume;
@@ -491,6 +495,9 @@ class AppState extends ChangeNotifier {
     unawaited(SoundCloudService.getClientId());
     final prefs = await SharedPreferences.getInstance();
     _isLightTheme = prefs.getString(_kThemeKey) == 'light';
+    final savedLang = prefs.getString(_kLanguageCodeKey);
+    _languageCode = savedLang == 'en' ? 'en' : 'vi';
+    AppStrings.lang = _languageCode;
     _crossfadeEnabled = prefs.getBool(_kCrossfadeEnabledKey) ?? true;
     final savedDur = prefs.getInt(_kCrossfadeDurationKey) ?? 4;
     _crossfadeDuration = savedDur.clamp(0, 12);
@@ -576,6 +583,7 @@ class AppState extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     await Future.wait([
       prefs.setString(_kThemeKey, _isLightTheme ? 'light' : 'dark'),
+      prefs.setString(_kLanguageCodeKey, _languageCode),
       prefs.setBool(_kCrossfadeEnabledKey, _crossfadeEnabled),
       prefs.setInt(_kCrossfadeDurationKey, _crossfadeDuration),
       prefs.setBool(_kNormalizeVolumeKey, _normalizeVolume),
@@ -888,6 +896,16 @@ class AppState extends ChangeNotifier {
     notifyListeners();
     unawaited(_persistLocalLibrary());
     _triggerAutoCloudSync();
+  }
+
+  void setLanguage(String code) {
+    final normalized = code == 'en' ? 'en' : 'vi';
+    if (_languageCode == normalized) return;
+    HapticFeedback.selectionClick();
+    _languageCode = normalized;
+    AppStrings.lang = normalized;
+    notifyListeners();
+    unawaited(_persistLocalLibrary());
   }
 
   void setCrossfadeEnabled(bool enabled) {

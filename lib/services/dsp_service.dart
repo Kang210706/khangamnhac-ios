@@ -154,8 +154,8 @@ class DspService {
   }
 
   Future<void> applyToCurrentSession() async {
-    if (!Platform.isAndroid) return;
-    final sid = _activeSessionId;
+    if (!Platform.isAndroid && !Platform.isIOS) return;
+    final sid = Platform.isIOS ? 1 : _activeSessionId;
     if (sid == null || sid <= 0) return;
     try {
       final res = await _channel.invokeMethod<dynamic>('applyDsp', {

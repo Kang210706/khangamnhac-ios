@@ -4,6 +4,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:khangamnhac_mobile/models/music_models.dart';
 import 'package:khangamnhac_mobile/services/app_update_service.dart';
 import 'package:khangamnhac_mobile/services/encrypted_smart_cache_service.dart';
+import 'package:khangamnhac_mobile/utils/app_strings.dart';
 import 'package:khangamnhac_mobile/services/lyrics_service.dart';
 import 'package:khangamnhac_mobile/services/supabase_sync_service.dart';
 
@@ -147,16 +148,7 @@ void main() {
   test('AppUpdateService compares semantic versions and build numbers', () {
     expect(
       AppUpdateService.isNewerVersion(
-        '1.0.6',
-        1,
-        localVersion: '1.0.5',
-        localBuild: 2,
-      ),
-      isTrue,
-    );
-    expect(
-      AppUpdateService.isNewerVersion(
-        '1.0.5',
+        '3.0.0',
         3,
         localVersion: '1.0.5',
         localBuild: 2,
@@ -165,21 +157,38 @@ void main() {
     );
     expect(
       AppUpdateService.isNewerVersion(
-        '1.0.5',
-        2,
-        localVersion: '1.0.5',
-        localBuild: 2,
+        '3.0.0',
+        4,
+        localVersion: '3.0.0',
+        localBuild: 3,
+      ),
+      isTrue,
+    );
+    expect(
+      AppUpdateService.isNewerVersion(
+        '3.0.0',
+        3,
+        localVersion: '3.0.0',
+        localBuild: 3,
       ),
       isFalse,
     );
     expect(
       AppUpdateService.isNewerVersion(
-        '1.0.4',
+        '1.0.5',
         9,
-        localVersion: '1.0.5',
-        localBuild: 2,
+        localVersion: '3.0.0',
+        localBuild: 3,
       ),
       isFalse,
     );
+  });
+
+  test('AppStrings switches between Vietnamese and English', () {
+    AppStrings.lang = 'vi';
+    expect(tr('Cài đặt', 'Settings'), 'Cài đặt');
+    AppStrings.lang = 'en';
+    expect(tr('Cài đặt', 'Settings'), 'Settings');
+    AppStrings.lang = 'vi';
   });
 }

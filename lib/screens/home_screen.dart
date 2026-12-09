@@ -7,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
+import '../utils/app_strings.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/khang_logo.dart';
 import '../widgets/scifi_cover_transition.dart';
@@ -43,6 +44,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    ref.watch(appStateProvider.select((s) => s.languageCode));
     final homeShelves = ref.watch(
       appStateProvider.select((s) => s.homeShelves),
     );
@@ -221,13 +223,13 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                               const SizedBox(width: 8),
                               _HeaderQuickAction(
                                 icon: CupertinoIcons.chart_bar_alt_fill,
-                                tooltip: 'Thống kê',
+                                tooltip: tr('Thống kê', 'Stats'),
                                 onTap: widget.onOpenStats,
                               ),
                               const SizedBox(width: 8),
                               _HeaderQuickAction(
                                 icon: CupertinoIcons.settings_solid,
-                                tooltip: 'Cài đặt',
+                                tooltip: tr('Cài đặt', 'Settings'),
                                 onTap: widget.onOpenSettings,
                               ),
                             ],
@@ -240,10 +242,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                               clipBehavior: Clip.none,
                               children: ['Tất cả', 'Âm nhạc', 'Podcast / Chill']
                                   .map((chip) {
+                                final chipLabel = switch (chip) {
+                                  'Tất cả' => tr('Tất cả', 'All'),
+                                  'Âm nhạc' => tr('Âm nhạc', 'Music'),
+                                  _ => tr('Podcast / Thư giãn', 'Podcast / Chill'),
+                                };
                                 return Padding(
                                   padding: const EdgeInsets.only(right: 8),
                                   child: InteractiveFilterChip(
-                                    label: chip,
+                                    label: chipLabel,
                                     selected: _selectedFilter == chip,
                                     onTap: () {
                                       HapticFeedback.selectionClick();

@@ -19,6 +19,7 @@ import 'services/progressive_audio_cache_service.dart';
 import 'services/remote_config_service.dart';
 import 'services/supabase_sync_service.dart';
 import 'theme/app_theme.dart';
+import 'utils/app_strings.dart';
 import 'widgets/glass_components.dart';
 import 'widgets/mini_player.dart';
 
@@ -74,6 +75,9 @@ class KhangMusicApp extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final isLight = ref.watch(
       appStateProvider.select((s) => s.isLightTheme),
+    );
+    ref.watch(
+      appStateProvider.select((s) => s.languageCode),
     );
 
     SystemChrome.setSystemUIOverlayStyle(
@@ -338,6 +342,7 @@ class _MorphingLiquidDockState extends ConsumerState<_MorphingLiquidDock>
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    ref.watch(appStateProvider.select((s) => s.languageCode));
     final hasTrack = ref.watch(
       currentTrackProvider.select((t) => t != null),
     );
@@ -468,7 +473,7 @@ class _MorphingLiquidDockState extends ConsumerState<_MorphingLiquidDock>
                                                           CupertinoIcons.house,
                                                       activeIcon: CupertinoIcons
                                                           .house_fill,
-                                                      label: 'Trang chủ',
+                                                      label: tr('Trang chủ', 'Home'),
                                                       onTap: () =>
                                                           widget.onSelectTab(0),
                                                     ),
@@ -478,7 +483,7 @@ class _MorphingLiquidDockState extends ConsumerState<_MorphingLiquidDock>
                                                           .music_albums,
                                                       activeIcon: CupertinoIcons
                                                           .music_albums_fill,
-                                                      label: 'Thư viện',
+                                                      label: tr('Thư viện', 'Library'),
                                                       onTap: () =>
                                                           widget.onSelectTab(2),
                                                     ),
@@ -488,7 +493,7 @@ class _MorphingLiquidDockState extends ConsumerState<_MorphingLiquidDock>
                                                           .settings,
                                                       activeIcon: CupertinoIcons
                                                           .settings_solid,
-                                                      label: 'Cài đặt',
+                                                      label: tr('Cài đặt', 'Settings'),
                                                       onTap: () =>
                                                           widget.onSelectTab(3),
                                                     ),

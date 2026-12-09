@@ -5,6 +5,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
+import '../utils/app_strings.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/track_widgets.dart';
 import 'album_detail_screen.dart';
@@ -59,7 +60,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Tìm kiếm',
+                          tr('Tìm kiếm', 'Search'),
                           style: AppleTypography.largeTitle(p.textPrimary),
                         ),
                         const SizedBox(height: 12),
@@ -82,8 +83,8 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                               ),
                               decoration: InputDecoration(
                                 hintText: state.searchCategory == 'podcast'
-                                    ? 'Tìm tập hoặc kênh Podcast...'
-                                    : 'Bài hát, nghệ sĩ, album...',
+                                    ? tr('Tìm tập hoặc kênh Podcast...', 'Search podcasts...')
+                                    : tr('Bài hát, nghệ sĩ, album...', 'Songs, artists, albums...'),
                                 hintStyle: TextStyle(
                                   color: p.textSecondary,
                                   fontSize: 14,
