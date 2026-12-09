@@ -8,6 +8,7 @@ import 'package:path_provider/path_provider.dart';
 
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
+import '../services/app_update_service.dart';
 import '../services/dsp_service.dart';
 import '../services/encrypted_smart_cache_service.dart';
 import '../theme/app_theme.dart';
@@ -47,6 +48,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _clearingCache = false;
   bool _testingNet = false;
   ({bool ok, String message})? _netTestResult;
+  bool _checkingUpdate = false;
+  String? _updateStatusMessage;
 
   @override
   void initState() {
@@ -132,6 +135,33 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     if (!mounted) return;
     setState(() => _clearingCache = false);
     ref.read(appStateProvider).showNotice('Đã dọn sạch bộ nhớ đệm');
+  }
+
+  Future<void> _checkUpdateManually() async {
+    if (_checkingUpdate) return;
+    HapticFeedback.lightImpact();
+    setState(() {
+      _checkingUpdate = true;
+      _updateStatusMessage = null;
+    });
+    final res = await AppUpdateService.instance.checkForUpdateDetailed(
+      respectSkipped: false,
+    );
+    if (!mounted) return;
+    setState(() {
+      _checkingUpdate = false;
+      if (res.error != null) {
+        _updateStatusMessage = res.error;
+      } else if (res.update == null) {
+        _updateStatusMessage =
+            'Bạn đang dùng phiên bản mới nhất (v${AppUpdateService.currentVersion})';
+      } else {
+        _updateStatusMessage = 'Đã tìm thấy bản mới v${res.update!.version}';
+      }
+    });
+    if (res.update != null && mounted) {
+      await AppUpdateService.showUpdateDialog(context, res.update!);
+    }
   }
 
   Future<void> _testNetwork() async {
@@ -796,13 +826,98 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 _DesktopInfoTile(
                   icon: CupertinoIcons.tag_fill,
                   title: 'Phiên bản',
-                  value: 'v2.0',
+                  value:
+                      'v${AppUpdateService.currentVersion} (${AppUpdateService.currentBuildNumber})',
                 ),
                 Divider(color: p.border, height: 22),
                 _DesktopInfoTile(
                   icon: CupertinoIcons.mail_solid,
                   title: 'Liên hệ hỗ trợ',
                   value: 'khang.nguyen.eng@gmail.com',
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: p.textPrimary,
+                      backgroundColor: p.panel,
+                      side: BorderSide(color: p.border),
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: _checkingUpdate ? null : _checkUpdateManually,
+                    icon: _checkingUpdate
+                        ? const CupertinoActivityIndicator(radius: 9)
+                        : Icon(
+                            CupertinoIcons.arrow_down_circle_fill,
+                            size: 17,
+                            color: p.accent,
+                          ),
+                    label: Text(
+                      _checkingUpdate
+                          ? 'Đang kiểm tra...'
+                          : 'Kiểm tra cập nhật',
+                      style: const TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ),
+                if (_updateStatusMessage != null) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    _updateStatusMessage!,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      fontWeight: FontWeight.w600,
+                      color: p.textSecondary,
+                    ),
+                  ),
+                ],
+                const SizedBox(height: 10),
+                SizedBox(
+                  width: double.infinity,
+                  child: OutlinedButton.icon(
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: p.textPrimary,
+                      backgroundColor: p.panel,
+                      side: BorderSide(color: p.border),
+                      padding: const EdgeInsets.symmetric(vertical: 13),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                    ),
+                    onPressed: () async {
+                      if (Platform.isIOS) {
+                        await AppUpdateService.instance.openAltStoreSource();
+                      } else {
+                        await Clipboard.setData(
+                          const ClipboardData(
+                            text: AppUpdateService.altStoreSourceUrl,
+                          ),
+                        );
+                        ref
+                            .read(appStateProvider)
+                            .showNotice('Đã sao chép link nguồn AltStore/SideStore');
+                      }
+                    },
+                    icon: Icon(
+                      CupertinoIcons.link,
+                      size: 16,
+                      color: p.accent,
+                    ),
+                    label: const Text(
+                      'Thêm nguồn AltStore / SideStore (iOS)',
+                      style: TextStyle(
+                        fontSize: 13.5,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
                 ),
               ],
             ),

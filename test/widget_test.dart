@@ -2,6 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:khangamnhac_mobile/models/music_models.dart';
+import 'package:khangamnhac_mobile/services/app_update_service.dart';
 import 'package:khangamnhac_mobile/services/encrypted_smart_cache_service.dart';
 import 'package:khangamnhac_mobile/services/lyrics_service.dart';
 import 'package:khangamnhac_mobile/services/supabase_sync_service.dart';
@@ -141,5 +142,44 @@ void main() {
     } finally {
       await tmpDir.delete(recursive: true);
     }
+  });
+
+  test('AppUpdateService compares semantic versions and build numbers', () {
+    expect(
+      AppUpdateService.isNewerVersion(
+        '1.0.6',
+        1,
+        localVersion: '1.0.5',
+        localBuild: 2,
+      ),
+      isTrue,
+    );
+    expect(
+      AppUpdateService.isNewerVersion(
+        '1.0.5',
+        3,
+        localVersion: '1.0.5',
+        localBuild: 2,
+      ),
+      isTrue,
+    );
+    expect(
+      AppUpdateService.isNewerVersion(
+        '1.0.5',
+        2,
+        localVersion: '1.0.5',
+        localBuild: 2,
+      ),
+      isFalse,
+    );
+    expect(
+      AppUpdateService.isNewerVersion(
+        '1.0.4',
+        9,
+        localVersion: '1.0.5',
+        localBuild: 2,
+      ),
+      isFalse,
+    );
   });
 }

@@ -1,0 +1,79 @@
+name: Shorebird OTA Update
+
+on:
+  workflow_dispatch:
+    inputs:
+      action:
+        description: 'Shorebird action (patch for Dart-only OTA, release for new binary)'
+        required: true
+        default: 'patch'
+        type: choice
+        options:
+          - patch
+          - release
+      platform:
+        description: 'Target platform'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - android
+          - ios
+
+jobs:
+  shorebird-android:
+    name: Shorebird Android (${{ github.event.inputs.action }})
+    if: ${{ github.event.inputs.platform == 'all' || github.event.inputs.platform == 'android' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check shorebird.yaml
+        run: |
+          if [ ! -f shorebird.yaml ]; then
+            echo "Error: shorebird.yaml not found. Run 'shorebird init' locally and commit shorebird.yaml first."
+            exit 1
+          fi
+
+      - name: Setup Shorebird
+        uses: shorebirdtech/setup-shorebird@v1
+
+      - name: Run Shorebird Android (${{ github.event.inputs.action }})
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+        run: |
+          if [ "${{ github.event.inputs.action }}" = "release" ]; then
+            shorebird release android --artifact apk --no-confirm
+          else
+            shorebird patch android --no-confirm
+          fi
+
+  shorebird-ios:
+    name: Shorebird iOS (${{ github.event.inputs.action }})
+    if: ${{ github.event.inputs.platform == 'all' || github.event.inputs.platform == 'ios' }}
+    runs-on: macos-15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check shorebird.yaml
+        run: |
+          if [ ! -f shorebird.yaml ]; then
+            echo "Error: shorebird.yaml not found. Run 'shorebird init' locally and commit shorebird.yaml first."
+            exit 1
+          fi
+
+      - name: Setup Shorebird
+        uses: shorebirdtech/setup-shorebird@v1
+
+      - name: Run Shorebird iOS (${{ github.event.inputs.action }})
+        env:
+          SHOREBIRD_TOKEN: ${{ secrets.SHOREBIRD_TOKEN }}
+        run: |
+          if [ "${{ github.event.inputs.action }}" = "release" ]; then
+            shorebird release ios --no-codesign --no-confirm
+          else
+            shorebird patch ios --no-codesign --no-confirm
+          fi

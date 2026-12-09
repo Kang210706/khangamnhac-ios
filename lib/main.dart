@@ -12,6 +12,7 @@ import 'screens/home_screen.dart';
 import 'screens/library_screen.dart';
 import 'screens/search_screen.dart';
 import 'screens/settings_screen.dart';
+import 'services/app_update_service.dart';
 import 'services/audio_handler.dart';
 import 'services/hive_cache_service.dart';
 import 'services/progressive_audio_cache_service.dart';
@@ -106,6 +107,7 @@ class _MainShellState extends ConsumerState<MainShell>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    WidgetsBinding.instance.addPostFrameCallback((_) => _checkForAppUpdate());
     _pages = [
       HomeScreen(
         onOpenStats: _openStatsTab,
@@ -124,6 +126,17 @@ class _MainShellState extends ConsumerState<MainShell>
       ref.read(appStateProvider).onAppLifecyclePaused();
     } else if (state == AppLifecycleState.resumed) {
       ref.read(appStateProvider).onAppLifecycleResumed();
+    }
+  }
+
+  Future<void> _checkForAppUpdate() async {
+    await Future<void>.delayed(const Duration(seconds: 3));
+    if (!mounted) return;
+    final update = await AppUpdateService.instance.checkForUpdate(
+      respectSkipped: true,
+    );
+    if (update != null && mounted) {
+      await AppUpdateService.showUpdateDialog(context, update);
     }
   }
 
