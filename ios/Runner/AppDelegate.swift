@@ -38,11 +38,19 @@ private final class PhotoSaveHandler: NSObject {
 
 // MARK: - Native iOS Real-Time DSP Engine (MTAudioProcessingTap)
 
+private enum KhangReverbMode: Int {
+  case room = 0
+  case hall = 1
+  case plate = 2
+}
+
 private struct KhangDspParams {
   var eqEnabled: Bool = false
-  var eqBands: [Double] = Array(repeating: 0.0, count: 10)
+  var eqBands: (Double, Double, Double, Double, Double, Double, Double, Double, Double, Double) = (
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+  )
   var reverbEnabled: Bool = false
-  var reverbMode: String = "room" // "room" | "hall" | "plate"
+  var reverbMode: KhangReverbMode = .room
   var bassBoost: Int = 0 // 0..1000
   var audio8DEnabled: Bool = false
   var loudnessGainMb: Int = 0 // 0..600
@@ -50,6 +58,22 @@ private struct KhangDspParams {
 
   var hasAnyActive: Bool {
     return eqEnabled || reverbEnabled || bassBoost > 0 || audio8DEnabled || loudnessGainMb > 0
+  }
+
+  func band(_ i: Int) -> Double {
+    switch i {
+    case 0: return eqBands.0
+    case 1: return eqBands.1
+    case 2: return eqBands.2
+    case 3: return eqBands.3
+    case 4: return eqBands.4
+    case 5: return eqBands.5
+    case 6: return eqBands.6
+    case 7: return eqBands.7
+    case 8: return eqBands.8
+    case 9: return eqBands.9
+    default: return 0.0
+    }
   }
 }
 
@@ -70,14 +94,25 @@ private final class KhangIosDspCenter {
     audio8DEnabled: Bool,
     loudnessGainMb: Int
   ) -> [String: Any] {
-    os_unfair_lock_lock(&lock)
-    params.eqEnabled = eqEnabled
-    params.eqBands = (0..<10).map { idx in
+    func clamped(_ idx: Int) -> Double {
       let raw = idx < eqBands.count ? eqBands[idx] : 0.0
       return max(-12.0, min(12.0, raw))
     }
+    let mode: KhangReverbMode
+    switch reverbMode {
+    case "hall": mode = .hall
+    case "plate": mode = .plate
+    default: mode = .room
+    }
+
+    os_unfair_lock_lock(&lock)
+    params.eqEnabled = eqEnabled
+    params.eqBands = (
+      clamped(0), clamped(1), clamped(2), clamped(3), clamped(4),
+      clamped(5), clamped(6), clamped(7), clamped(8), clamped(9)
+    )
     params.reverbEnabled = reverbEnabled
-    params.reverbMode = (reverbMode == "hall" || reverbMode == "plate") ? reverbMode : "room"
+    params.reverbMode = mode
     params.bassBoost = max(0, min(1000, bassBoost))
     params.audio8DEnabled = audio8DEnabled
     params.loudnessGainMb = max(0, min(600, loudnessGainMb))
@@ -103,8 +138,8 @@ private final class KhangIosDspCenter {
     os_unfair_lock_unlock(&lock)
   }
 
-  func snapshot() -> KhangDspParams {
-    os_unfair_lock_lock(&lock)
+  func trySnapshot() -> KhangDspParams? {
+    guard os_unfair_lock_trylock(&lock) else { return nil }
     let copy = params
     os_unfair_lock_unlock(&lock)
     return copy
@@ -280,7 +315,7 @@ private final class KhangIosDspProcessor {
     cachedParams = p
 
     for i in 0..<10 {
-      let gain = p.eqEnabled ? p.eqBands[i] : 0.0
+      let gain = p.eqEnabled ? p.band(i) : 0.0
       eqLeft[i].setPeaking(freq: Self.eqFreqs[i], gainDb: gain, q: 1.41, sampleRate: sampleRate)
       eqRight[i].setPeaking(freq: Self.eqFreqs[i], gainDb: gain, q: 1.41, sampleRate: sampleRate)
     }
@@ -292,13 +327,13 @@ private final class KhangIosDspProcessor {
     let feedback: Float
     let damp: Float
     switch p.reverbMode {
-    case "hall":
+    case .hall:
       feedback = 0.89
       damp = 0.16
-    case "plate":
+    case .plate:
       feedback = 0.84
       damp = 0.08
-    default:
+    case .room:
       feedback = p.reverbEnabled ? 0.78 : 0.60
       damp = 0.25
     }
@@ -316,8 +351,10 @@ private final class KhangIosDspProcessor {
 
   func processBufferList(_ bufferList: UnsafeMutablePointer<AudioBufferList>, frameCount: Int) {
     if !isFloat || frameCount <= 0 { return }
-    let p = KhangIosDspCenter.shared.snapshot()
-    syncIfNeeded(p)
+    if let next = KhangIosDspCenter.shared.trySnapshot() {
+      syncIfNeeded(next)
+    }
+    let p = cachedParams
     if !p.hasAnyActive { return }
 
     let abl = UnsafeMutableAudioBufferListPointer(bufferList)
@@ -328,9 +365,9 @@ private final class KhangIosDspProcessor {
     let wetMix: Float
     if p.reverbEnabled {
       switch p.reverbMode {
-      case "hall": wetMix = 0.62
-      case "plate": wetMix = 0.52
-      default: wetMix = 0.38
+      case .hall: wetMix = 0.62
+      case .plate: wetMix = 0.52
+      case .room: wetMix = 0.38
       }
     } else if p.audio8DEnabled {
       wetMix = 0.24
@@ -509,30 +546,47 @@ private var khangSwizzledOnce: Bool = false
 
 private final class KhangItemTapInstaller: NSObject {
   private var statusObs: NSKeyValueObservation?
-  private var tracksObs: NSKeyValueObservation?
   private var attached = false
 
   init(item: AVPlayerItem) {
     super.init()
-    statusObs = item.observe(\.status, options: [.initial, .new]) { [weak self] playerItem, _ in
+    if item.status == .readyToPlay {
+      loadAndInstallTap(on: item)
+      return
+    }
+    statusObs = item.observe(\.status, options: [.new]) { [weak self] playerItem, _ in
       guard let self = self, !self.attached else { return }
       if playerItem.status == .readyToPlay {
-        self.tryInstallTap(on: playerItem)
+        self.loadAndInstallTap(on: playerItem)
       }
-    }
-    tracksObs = item.observe(\.tracks, options: [.initial, .new]) { [weak self] playerItem, _ in
-      guard let self = self, !self.attached else { return }
-      self.tryInstallTap(on: playerItem)
     }
   }
 
-  private func tryInstallTap(on item: AVPlayerItem) {
+  private func loadAndInstallTap(on item: AVPlayerItem) {
     guard !attached, item.audioMix == nil else { return }
-    let track = item.tracks.compactMap({ $0.assetTrack }).first(where: { $0.mediaType == .audio })
-      ?? item.asset.tracks(withMediaType: .audio).first
-    guard let audioTrack = track else { return }
-    attached = true
-    installTap(on: item, track: audioTrack)
+    if let directTrack = item.tracks
+      .compactMap({ $0.assetTrack })
+      .first(where: { $0.mediaType == .audio }) {
+      attached = true
+      statusObs = nil
+      installTap(on: item, track: directTrack)
+      return
+    }
+    let asset = item.asset
+    asset.loadValuesAsynchronously(forKeys: ["tracks"]) { [weak self, weak item] in
+      DispatchQueue.main.async {
+        guard let self = self, let item = item, !self.attached, item.audioMix == nil else {
+          return
+        }
+        var err: NSError?
+        if asset.statusOfValue(forKey: "tracks", error: &err) == .loaded,
+           let track = asset.tracks(withMediaType: .audio).first {
+          self.attached = true
+          self.statusObs = nil
+          self.installTap(on: item, track: track)
+        }
+      }
+    }
   }
 
   private func installTap(on item: AVPlayerItem, track: AVAssetTrack) {
@@ -582,20 +636,30 @@ private func khangAttachItemTapObserver(_ item: AVPlayerItem?) {
 
 extension AVPlayer {
   @objc dynamic func khang_replaceCurrentItem(with item: AVPlayerItem?) {
-    khangAttachItemTapObserver(item)
     khang_replaceCurrentItem(with: item)
+    if let item = item {
+      DispatchQueue.main.async {
+        khangAttachItemTapObserver(item)
+      }
+    }
   }
 
   @objc dynamic func khang_play() {
-    khangAttachItemTapObserver(self.currentItem)
     khang_play()
+    if let item = self.currentItem {
+      DispatchQueue.main.async {
+        khangAttachItemTapObserver(item)
+      }
+    }
   }
 }
 
 extension AVQueuePlayer {
   @objc dynamic func khang_insertItem(_ item: AVPlayerItem, after afterItem: AVPlayerItem?) {
-    khangAttachItemTapObserver(item)
     khang_insertItem(item, after: afterItem)
+    DispatchQueue.main.async {
+      khangAttachItemTapObserver(item)
+    }
   }
 }
 

@@ -559,42 +559,44 @@ class _LiquidGlassCircleButton extends StatelessWidget {
     final p = context.palette;
     return GestureDetector(
       onTap: onTap,
-      child: ClipOval(
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-          child: Container(
-            width: size,
-            height: size,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: p.isLight
-                    ? [
-                        Colors.white.withValues(alpha: 0.9),
-                        Colors.white.withValues(alpha: 0.72),
-                      ]
-                    : [
-                        Colors.white.withValues(alpha: 0.14),
-                        Colors.white.withValues(alpha: 0.06),
-                      ],
-              ),
-              border: Border.all(
-                color: active
-                    ? p.accent.withValues(alpha: 0.6)
-                    : (p.isLight
-                        ? Colors.black.withValues(alpha: 0.10)
-                        : Colors.white.withValues(alpha: 0.18)),
-                width: 0.8,
-              ),
-            ),
-            child: Icon(
-              icon,
-              size: 22,
-              color: active ? p.accent : p.textPrimary,
-            ),
+      child: Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: p.isLight
+                ? [
+                    const Color(0xFAFFFFFF),
+                    const Color(0xF0F1F5F9),
+                  ]
+                : [
+                    const Color(0xFA191C24),
+                    const Color(0xF50E1016),
+                  ],
           ),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: p.isLight ? 0.12 : 0.40),
+              blurRadius: 16,
+              offset: const Offset(0, 6),
+            ),
+          ],
+          border: Border.all(
+            color: active
+                ? p.accent.withValues(alpha: 0.65)
+                : (p.isLight
+                    ? Colors.black.withValues(alpha: 0.10)
+                    : Colors.white.withValues(alpha: 0.16)),
+            width: 0.9,
+          ),
+        ),
+        child: Icon(
+          icon,
+          size: 22,
+          color: active ? p.accent : p.textPrimary,
         ),
       ),
     );
@@ -636,30 +638,47 @@ class _NavTabItemState extends State<_NavTabItem> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: widget.onTap,
-          child: AnimatedScale(
-            scale: _hovered ? 1.06 : 1.0,
+          child: AnimatedContainer(
             duration: kMicroDuration,
             curve: kMicroCurve,
-            child: Column(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(
-                  widget.active ? widget.activeIcon : widget.icon,
-                  size: 22,
-                  color: highlighted ? p.accent : p.textSecondary,
-                ),
-                const SizedBox(height: 3),
-                Text(
-                  widget.label,
-                  style: TextStyle(
-                    fontSize: 10.5,
-                    letterSpacing: -0.1,
-                    fontWeight:
-                        widget.active ? FontWeight.w700 : FontWeight.w500,
+            margin: const EdgeInsets.symmetric(horizontal: 4, vertical: 5),
+            decoration: BoxDecoration(
+              color: widget.active
+                  ? p.accent.withValues(alpha: p.isLight ? 0.14 : 0.16)
+                  : Colors.transparent,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(
+                color: widget.active
+                    ? p.accent.withValues(alpha: 0.28)
+                    : Colors.transparent,
+                width: 0.8,
+              ),
+            ),
+            child: AnimatedScale(
+              scale: _hovered ? 1.05 : 1.0,
+              duration: kMicroDuration,
+              curve: kMicroCurve,
+              child: Column(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Icon(
+                    widget.active ? widget.activeIcon : widget.icon,
+                    size: 21,
                     color: highlighted ? p.accent : p.textSecondary,
                   ),
-                ),
-              ],
+                  const SizedBox(height: 2),
+                  Text(
+                    widget.label,
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      letterSpacing: -0.1,
+                      fontWeight:
+                          widget.active ? FontWeight.w700 : FontWeight.w500,
+                      color: highlighted ? p.accent : p.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
             ),
           ),
         ),
