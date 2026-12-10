@@ -1,6 +1,48 @@
+import 'dart:convert';
+import 'package:http/http.dart' as http;
 import '../models/music_models.dart';
 
 class HighResArtworkHelper {
+  static final Map<String, String> _studioCoverCache = {};
+
+  static Future<String?> resolveStudioCover(Track track, {int size = 1400}) async {
+    final cached = _studioCoverCache[track.id];
+    if (cached != null) return cached;
+
+    final raw = track.artworkUrl.trim();
+    if (raw.contains('mzstatic.com') || raw.contains('lh3.googleusercontent.com')) {
+      final up = upgrade(raw, size: size);
+      _studioCoverCache[track.id] = up;
+      return up;
+    }
+
+    try {
+      final q = '${track.title} ${track.artist}'.trim();
+      if (q.isEmpty) return null;
+      final uri = Uri.https('itunes.apple.com', '/search', {
+        'term': q,
+        'entity': 'song',
+        'limit': '3',
+      });
+      final res = await http.get(uri).timeout(const Duration(milliseconds: 2500));
+      if (res.statusCode != 200) return null;
+      final decoded = jsonDecode(res.body);
+      final results = (decoded is Map ? decoded['results'] : null) as List?;
+      if (results == null || results.isEmpty) return null;
+      for (final item in results) {
+        if (item is! Map) continue;
+        final art = (item['artworkUrl100'] ?? item['artworkUrl60'] ?? '').toString().trim();
+        if (art.isEmpty) continue;
+        final hiRes = upgrade(art, size: size);
+        _studioCoverCache[track.id] = hiRes;
+        if (_studioCoverCache.length > 200) {
+          _studioCoverCache.remove(_studioCoverCache.keys.first);
+        }
+        return hiRes;
+      }
+    } catch (_) {}
+    return null;
+  }
   static String upgrade(String url, {int size = 1400}) {
     final trimmed = url.trim();
     if (trimmed.isEmpty) return kFallbackArtwork;

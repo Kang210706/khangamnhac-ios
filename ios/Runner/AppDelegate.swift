@@ -138,6 +138,13 @@ private final class KhangIosDspCenter {
     os_unfair_lock_unlock(&lock)
   }
 
+  var hasAnyActive: Bool {
+    os_unfair_lock_lock(&lock)
+    let active = params.hasAnyActive
+    os_unfair_lock_unlock(&lock)
+    return active
+  }
+
   func trySnapshot() -> KhangDspParams? {
     guard os_unfair_lock_trylock(&lock) else { return nil }
     let copy = params
@@ -543,6 +550,7 @@ private let khangTapProcess: MTAudioProcessingTapProcessCallback = {
 
 private var khangPlayerObserverKey: UInt8 = 0
 private var khangSwizzledOnce: Bool = false
+private weak var khangLatestPlayerItem: AVPlayerItem?
 
 private final class KhangItemTapInstaller: NSObject {
   private var statusObs: NSKeyValueObservation?
@@ -564,6 +572,7 @@ private final class KhangItemTapInstaller: NSObject {
 
   private func loadAndInstallTap(on item: AVPlayerItem) {
     guard !attached, item.audioMix == nil else { return }
+    guard KhangIosDspCenter.shared.hasAnyActive else { return }
     if let directTrack = item.tracks
       .compactMap({ $0.assetTrack })
       .first(where: { $0.mediaType == .audio }) {
@@ -624,6 +633,8 @@ private final class KhangItemTapInstaller: NSObject {
 
 private func khangAttachItemTapObserver(_ item: AVPlayerItem?) {
   guard let item = item else { return }
+  khangLatestPlayerItem = item
+  guard KhangIosDspCenter.shared.hasAnyActive else { return }
   if objc_getAssociatedObject(item, &khangPlayerObserverKey) != nil { return }
   let installer = KhangItemTapInstaller(item: item)
   objc_setAssociatedObject(
@@ -832,6 +843,11 @@ private func installKhangPlayerDspSwizzling() {
             audio8DEnabled: audio8DEnabled,
             loudnessGainMb: loudnessGainMb
           )
+          if KhangIosDspCenter.shared.hasAnyActive {
+            DispatchQueue.main.async {
+              khangAttachItemTapObserver(khangLatestPlayerItem)
+            }
+          }
           result(status)
         case "release":
           KhangIosDspCenter.shared.reset()

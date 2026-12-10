@@ -10,6 +10,7 @@ import '../providers/app_state.dart';
 import '../services/artist_info_service.dart';
 import '../services/lyrics_service.dart';
 import '../theme/app_theme.dart';
+import '../utils/high_res_artwork.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/scifi_cover_transition.dart';
 import '../widgets/sleep_timer_sheet.dart';
@@ -147,6 +148,20 @@ class NowPlayingScreen extends ConsumerStatefulWidget {
 
 class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
   final ValueNotifier<double> _artSwipeDx = ValueNotifier<double>(0.0);
+  String? _upgradedBannerTrackId;
+  String? _upgradedBannerUrl;
+
+  void _ensureStudioBanner(Track track) {
+    if (_upgradedBannerTrackId == track.id) return;
+    _upgradedBannerTrackId = track.id;
+    _upgradedBannerUrl = null;
+    HighResArtworkHelper.resolveStudioCover(track, size: 1400).then((url) {
+      if (!mounted || url == null || _upgradedBannerTrackId != track.id) return;
+      if (_upgradedBannerUrl != url) {
+        setState(() => _upgradedBannerUrl = url);
+      }
+    });
+  }
 
   @override
   void dispose() {
@@ -176,6 +191,11 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
     final p = context.palette;
     final track = ref.watch(currentTrackProvider);
     if (track == null) return const SizedBox.shrink();
+    _ensureStudioBanner(track);
+    final bannerUrl = (_upgradedBannerTrackId == track.id &&
+            _upgradedBannerUrl != null)
+        ? _upgradedBannerUrl!
+        : track.artworkUrl;
 
     final lowEndMode = ref.watch(
       appStateProvider.select((s) => s.lowEndMode),
@@ -426,7 +446,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                                       ],
                                               ),
                                               child: SciFiCoverTransition(
-                                                url: track.artworkUrl,
+                                                url: bannerUrl,
                                                 trackKey: track.id,
                                                 size: maxArtSize,
                                                 borderRadius: 15.0,
