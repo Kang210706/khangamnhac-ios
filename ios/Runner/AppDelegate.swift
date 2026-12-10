@@ -585,6 +585,11 @@ extension AVPlayer {
     khangAttachItemTapObserver(item)
     khang_replaceCurrentItem(with: item)
   }
+
+  @objc dynamic func khang_play() {
+    khangAttachItemTapObserver(self.currentItem)
+    khang_play()
+  }
 }
 
 extension AVQueuePlayer {
@@ -594,38 +599,18 @@ extension AVQueuePlayer {
   }
 }
 
-extension AVPlayerItem {
-  @objc dynamic func khang_init(
-    asset: AVAsset,
-    automaticallyLoadedAssetKeys: [String]?
-  ) -> AVPlayerItem {
-    let item = khang_init(
-      asset: asset,
-      automaticallyLoadedAssetKeys: automaticallyLoadedAssetKeys
-    )
-    khangAttachItemTapObserver(item)
-    return item
-  }
-}
-
 private func installKhangPlayerDspSwizzling() {
   guard !khangSwizzledOnce else { return }
   khangSwizzledOnce = true
 
-  if let origInit = class_getInstanceMethod(
-       AVPlayerItem.self,
-       #selector(AVPlayerItem.init(asset:automaticallyLoadedAssetKeys:))
-     ),
-     let swizzledInit = class_getInstanceMethod(
-       AVPlayerItem.self,
-       #selector(AVPlayerItem.khang_init(asset:automaticallyLoadedAssetKeys:))
-     ) {
-    method_exchangeImplementations(origInit, swizzledInit)
-  }
-
   if let orig = class_getInstanceMethod(AVPlayer.self, #selector(AVPlayer.replaceCurrentItem(with:))),
      let swizzled = class_getInstanceMethod(AVPlayer.self, #selector(AVPlayer.khang_replaceCurrentItem(with:))) {
     method_exchangeImplementations(orig, swizzled)
+  }
+
+  if let origPlay = class_getInstanceMethod(AVPlayer.self, #selector(AVPlayer.play)),
+     let swizzledPlay = class_getInstanceMethod(AVPlayer.self, #selector(AVPlayer.khang_play)) {
+    method_exchangeImplementations(origPlay, swizzledPlay)
   }
 
   if let origQ = class_getInstanceMethod(AVQueuePlayer.self, #selector(AVQueuePlayer.insert(_:after:))),
