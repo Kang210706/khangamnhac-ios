@@ -235,86 +235,167 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         state.downloads.fold<int>(0, (sum, d) => sum + d.fileSize);
     final totalMb = (totalBytes / (1024 * 1024)).toStringAsFixed(1);
 
-    final likedCard = _LibraryCollectionTile(
+    final likedCard = _BentoHeroCard(
       icon: CupertinoIcons.heart_fill,
-      iconColors: const [Color(0xFF4F46E5), Color(0xFF38BDF8)],
-      title: 'Bài hát đã thích',
-      subtitle: '${state.likedSongs.length} bài hát',
+      gradientColors: const [Color(0xFF4F46E5), Color(0xFF0EA5E9)],
+      title: tr('Bài hát đã thích', 'Liked Songs'),
+      subtitle: '${state.likedSongs.length} ${tr('bài hát', 'tracks')}',
       onTap: () => _openCollectionDetail(
         context,
-        title: 'Bài hát đã thích',
-        subtitle: '${state.likedSongs.length} bài hát đã lưu',
+        title: tr('Bài hát đã thích', 'Liked Songs'),
+        subtitle:
+            '${state.likedSongs.length} ${tr('bài hát đã lưu', 'saved tracks')}',
         tracks: state.likedSongs,
       ),
     );
 
     final downloadsSubtitle = state.offlineAlbums.isNotEmpty
-        ? '${state.offlineAlbums.length} album • ${state.downloads.length} bài hát • $totalMb MB'
-        : '${state.downloads.length} bài hát • $totalMb MB';
+        ? '${state.offlineAlbums.length} album · ${state.downloads.length} ${tr('bài', 'tracks')} · $totalMb MB'
+        : '${state.downloads.length} ${tr('bài hát', 'tracks')} · $totalMb MB';
 
-    final downloadsCard = _LibraryCollectionTile(
+    final downloadsCard = _BentoHeroCard(
       icon: CupertinoIcons.arrow_down_circle_fill,
-      iconColors: const [Color(0xFF0284C7), Color(0xFF38BDF8)],
-      title: 'Downloads (Ngoại tuyến)',
+      gradientColors: const [Color(0xFF0284C7), Color(0xFF10B981)],
+      title: tr('Tải ngoại tuyến', 'Offline Downloads'),
       subtitle: downloadsSubtitle,
       onTap: () => _openDownloadsDetail(context),
     );
 
     final importPlatformCard = GestureDetector(
       onTap: () => showPlaylistImportSheet(context, state),
-      child: GlassContainer(
-        borderRadius: 16,
-        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
-        child: Row(
-          children: [
-            Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
-                color: p.card,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: p.accent.withValues(alpha: 0.30),
-                  width: 0.9,
-                ),
-              ),
-              child: Icon(
-                CupertinoIcons.link,
-                color: p.accent,
-                size: 19,
-              ),
-            ),
-            const SizedBox(width: 12),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Nhập Playlist từ liên kết',
-                    style: TextStyle(
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w700,
-                      color: p.textPrimary,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                  Text(
-                    'Spotify · YouTube · SoundCloud',
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight: FontWeight.w500,
-                      color: p.textSecondary,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-            Icon(
-              CupertinoIcons.chevron_forward,
-              size: 15,
-              color: p.textSecondary,
+      child: Container(
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: p.isLight
+                ? [const Color(0xFFF8FAFC), const Color(0xFFEEF6FF)]
+                : [const Color(0xFF161D2B), const Color(0xFF0E131D)],
+          ),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: p.accent.withValues(alpha: 0.38),
+            width: 1.0,
+          ),
+          boxShadow: [
+            BoxShadow(
+              color: p.accent.withValues(alpha: p.isLight ? 0.10 : 0.16),
+              blurRadius: 18,
+              offset: const Offset(0, 6),
             ),
           ],
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(18),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                height: 2.2,
+                decoration: const BoxDecoration(
+                  gradient: LinearGradient(
+                    colors: [
+                      Color(0xFF1DB954),
+                      Color(0xFFFF2D55),
+                      Color(0xFFFF5500),
+                    ],
+                  ),
+                ),
+              ),
+              Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+                child: Row(
+                  children: [
+                    Container(
+                      width: 48,
+                      height: 48,
+                      decoration: BoxDecoration(
+                        gradient: const LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [Color(0xFF1DB954), Color(0xFF0EA5E9)],
+                        ),
+                        borderRadius: BorderRadius.circular(14),
+                        boxShadow: [
+                          BoxShadow(
+                            color: const Color(0xFF0EA5E9)
+                                .withValues(alpha: 0.35),
+                            blurRadius: 12,
+                            offset: const Offset(0, 4),
+                          ),
+                        ],
+                      ),
+                      child: const Icon(
+                        CupertinoIcons.link,
+                        color: Colors.white,
+                        size: 21,
+                      ),
+                    ),
+                    const SizedBox(width: 13),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            tr(
+                              'Nhập Playlist từ liên kết',
+                              'Import Playlist by Link',
+                            ),
+                            style: TextStyle(
+                              fontSize: 15,
+                              fontWeight: FontWeight.w800,
+                              letterSpacing: -0.2,
+                              color: p.textPrimary,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Wrap(
+                            spacing: 6,
+                            runSpacing: 4,
+                            children: [
+                              _PlatformDotBadge(
+                                label: 'Spotify',
+                                dotColor: const Color(0xFF1DB954),
+                              ),
+                              _PlatformDotBadge(
+                                label: 'YouTube',
+                                dotColor: const Color(0xFFFF2D55),
+                              ),
+                              _PlatformDotBadge(
+                                label: 'SoundCloud',
+                                dotColor: const Color(0xFFFF5500),
+                              ),
+                            ],
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 11,
+                        vertical: 7,
+                      ),
+                      decoration: BoxDecoration(
+                        color: p.accent,
+                        borderRadius: BorderRadius.circular(999),
+                      ),
+                      child: Text(
+                        tr('Nhập', 'Import'),
+                        style: TextStyle(
+                          fontSize: 12,
+                          fontWeight: FontWeight.w800,
+                          color: p.accentContrast,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );
@@ -325,20 +406,14 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       ),
       padding: EdgeInsets.fromLTRB(hPad, 4, hPad, 150),
       children: [
-        if (isWide)
-          Row(
-            children: [
-              Expanded(child: likedCard),
-              const SizedBox(width: 12),
-              Expanded(child: downloadsCard),
-            ],
-          )
-        else ...[
-          likedCard,
-          const SizedBox(height: 10),
-          downloadsCard,
-        ],
-        const SizedBox(height: 10),
+        Row(
+          children: [
+            Expanded(child: likedCard),
+            const SizedBox(width: 10),
+            Expanded(child: downloadsCard),
+          ],
+        ),
+        const SizedBox(height: 12),
         importPlatformCard,
         if (state.followedArtists.isNotEmpty) ...[
           const SizedBox(height: 22),
@@ -545,16 +620,16 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   }
 }
 
-class _LibraryCollectionTile extends StatelessWidget {
+class _BentoHeroCard extends StatelessWidget {
   final IconData icon;
-  final List<Color> iconColors;
+  final List<Color> gradientColors;
   final String title;
   final String subtitle;
   final VoidCallback onTap;
 
-  const _LibraryCollectionTile({
+  const _BentoHeroCard({
     required this.icon,
-    required this.iconColors,
+    required this.gradientColors,
     required this.title,
     required this.subtitle,
     required this.onTap,
@@ -563,59 +638,131 @@ class _LibraryCollectionTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return InteractiveHoverCard(
-      borderRadius: 18,
-      enableGlass: true,
-      padding: const EdgeInsets.all(14),
+    final primary = gradientColors.first;
+    final secondary = gradientColors.last;
+    return GestureDetector(
       onTap: onTap,
-      builder: (_, isHovered) => Row(
+      child: Container(
+        padding: const EdgeInsets.all(14),
+        decoration: BoxDecoration(
+          gradient: LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [
+              primary.withValues(alpha: p.isLight ? 0.14 : 0.22),
+              secondary.withValues(alpha: p.isLight ? 0.06 : 0.10),
+            ],
+          ),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(
+            color: secondary.withValues(alpha: 0.30),
+            width: 0.9,
+          ),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              children: [
+                Container(
+                  width: 40,
+                  height: 40,
+                  decoration: BoxDecoration(
+                    borderRadius: BorderRadius.circular(12),
+                    gradient: LinearGradient(
+                      begin: Alignment.topLeft,
+                      end: Alignment.bottomRight,
+                      colors: gradientColors,
+                    ),
+                    boxShadow: [
+                      BoxShadow(
+                        color: secondary.withValues(alpha: 0.32),
+                        blurRadius: 10,
+                        offset: const Offset(0, 4),
+                      ),
+                    ],
+                  ),
+                  child: Icon(icon, color: Colors.white, size: 19),
+                ),
+                Icon(
+                  CupertinoIcons.chevron_right,
+                  size: 14,
+                  color: p.textSecondary,
+                ),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Text(
+              title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 14.5,
+                fontWeight: FontWeight.w800,
+                letterSpacing: -0.2,
+                color: p.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 2),
+            Text(
+              subtitle,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                fontWeight: FontWeight.w600,
+                color: p.textSecondary,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _PlatformDotBadge extends StatelessWidget {
+  final String label;
+  final Color dotColor;
+
+  const _PlatformDotBadge({
+    required this.label,
+    required this.dotColor,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+      decoration: BoxDecoration(
+        color: dotColor.withValues(alpha: 0.12),
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(
+          color: dotColor.withValues(alpha: 0.35),
+          width: 0.7,
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
         children: [
           Container(
-            width: 54,
-            height: 54,
+            width: 5,
+            height: 5,
             decoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(14),
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: iconColors,
-              ),
-              boxShadow: [
-                BoxShadow(
-                  color: iconColors.last.withValues(alpha: 0.35),
-                  blurRadius: 14,
-                  offset: const Offset(0, 5),
-                ),
-              ],
-            ),
-            child: Icon(icon, color: Colors.white, size: 24),
-          ),
-          const SizedBox(width: 14),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  title,
-                  style: TextStyle(
-                    fontSize: 15,
-                    fontWeight: FontWeight.w700,
-                    letterSpacing: -0.2,
-                    color: isHovered ? p.accent : p.textPrimary,
-                  ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  subtitle,
-                  style: TextStyle(fontSize: 12.5, color: p.textSecondary),
-                ),
-              ],
+              color: dotColor,
+              shape: BoxShape.circle,
             ),
           ),
-          Icon(
-            CupertinoIcons.chevron_right,
-            size: 16,
-            color: isHovered ? p.accent : p.textSecondary,
+          const SizedBox(width: 4),
+          Text(
+            label,
+            style: TextStyle(
+              fontSize: 10.5,
+              fontWeight: FontWeight.w700,
+              color: p.textPrimary,
+            ),
           ),
         ],
       ),

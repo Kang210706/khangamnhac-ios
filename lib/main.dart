@@ -174,9 +174,9 @@ class _MainShellState extends ConsumerState<MainShell>
     if (notification.metrics.axis != Axis.vertical) return false;
     if (notification is ScrollUpdateNotification) {
       final delta = notification.scrollDelta ?? 0;
-      if (delta > 10 && notification.metrics.pixels > 60) {
+      if (delta > 12 && notification.metrics.pixels > 60) {
         if (!_navCollapsed.value) _navCollapsed.value = true;
-      } else if (delta < -8 || notification.metrics.pixels <= 16) {
+      } else if (delta < -10 || notification.metrics.pixels <= 16) {
         if (_navCollapsed.value) _navCollapsed.value = false;
       }
     }
@@ -300,12 +300,12 @@ class _MorphingLiquidDockState extends ConsumerState<_MorphingLiquidDock>
     super.initState();
     _morphCtrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 340),
+      duration: const Duration(milliseconds: 380),
     );
     _curve = CurvedAnimation(
       parent: _morphCtrl,
-      curve: Curves.easeOutExpo,
-      reverseCurve: Curves.easeOutExpo,
+      curve: Curves.easeInOutCubicEmphasized,
+      reverseCurve: Curves.easeOutCubic,
     );
     widget.collapsedNotifier.addListener(_syncMorphTarget);
   }
@@ -419,100 +419,97 @@ class _MorphingLiquidDockState extends ConsumerState<_MorphingLiquidDock>
                               child: GestureDetector(
                                 behavior: HitTestBehavior.opaque,
                                 onTap: isCompact ? widget.onExpand : null,
-                                child: ClipRRect(
-                                  borderRadius: BorderRadius.circular(32),
-                                  child: BackdropFilter(
-                                    filter: ImageFilter.blur(
-                                      sigmaX: 16,
-                                      sigmaY: 16,
+                                child: Container(
+                                  decoration: BoxDecoration(
+                                    gradient: LinearGradient(
+                                      begin: Alignment.topLeft,
+                                      end: Alignment.bottomRight,
+                                      colors: p.isLight
+                                          ? [
+                                              const Color(0xFAFFFFFF),
+                                              const Color(0xF0F1F5F9),
+                                            ]
+                                          : [
+                                              const Color(0xFA191C24),
+                                              const Color(0xF50E1016),
+                                            ],
                                     ),
-                                    child: Container(
-                                      decoration: BoxDecoration(
-                                        gradient: LinearGradient(
-                                          begin: Alignment.topLeft,
-                                          end: Alignment.bottomRight,
-                                          colors: p.isLight
-                                              ? [
-                                                  Colors.white
-                                                      .withValues(alpha: 0.92),
-                                                  Colors.white
-                                                      .withValues(alpha: 0.84),
-                                                ]
-                                              : [
-                                                  const Color(0xFF141419)
-                                                      .withValues(alpha: 0.92),
-                                                  const Color(0xFF0C0C10)
-                                                      .withValues(alpha: 0.88),
-                                                ],
+                                    borderRadius: BorderRadius.circular(32),
+                                    boxShadow: [
+                                      BoxShadow(
+                                        color: Colors.black.withValues(
+                                          alpha: p.isLight ? 0.12 : 0.42,
                                         ),
-                                        borderRadius: BorderRadius.circular(32),
-                                        border: Border.all(
-                                          color: isCompact
-                                              ? p.accent.withValues(alpha: 0.55)
-                                              : (p.isLight
-                                                  ? Colors.black
-                                                      .withValues(alpha: 0.10)
-                                                  : Colors.white
-                                                      .withValues(alpha: 0.18)),
-                                          width: 0.8,
-                                        ),
+                                        blurRadius: 18,
+                                        offset: const Offset(0, 6),
                                       ),
-                                      child: Stack(
-                                        alignment: Alignment.center,
-                                        children: [
-                                          if (tabsOpacity > 0.01)
-                                            IgnorePointer(
-                                              ignoring: isCompact,
-                                              child: Opacity(
-                                                opacity: tabsOpacity,
-                                                child: Row(
-                                                  children: [
-                                                    _NavTabItem(
-                                                      active: currentIndex == 0,
-                                                      icon:
-                                                          CupertinoIcons.house,
-                                                      activeIcon: CupertinoIcons
-                                                          .house_fill,
-                                                      label: tr('Trang chủ', 'Home'),
-                                                      onTap: () =>
-                                                          widget.onSelectTab(0),
-                                                    ),
-                                                    _NavTabItem(
-                                                      active: currentIndex == 2,
-                                                      icon: CupertinoIcons
-                                                          .music_albums,
-                                                      activeIcon: CupertinoIcons
-                                                          .music_albums_fill,
-                                                      label: tr('Thư viện', 'Library'),
-                                                      onTap: () =>
-                                                          widget.onSelectTab(2),
-                                                    ),
-                                                    _NavTabItem(
-                                                      active: currentIndex == 3,
-                                                      icon: CupertinoIcons
-                                                          .settings,
-                                                      activeIcon: CupertinoIcons
-                                                          .settings_solid,
-                                                      label: tr('Cài đặt', 'Settings'),
-                                                      onTap: () =>
-                                                          widget.onSelectTab(3),
-                                                    ),
-                                                  ],
+                                    ],
+                                    border: Border.all(
+                                      color: isCompact
+                                          ? p.accent.withValues(alpha: 0.65)
+                                          : (p.isLight
+                                              ? Colors.black
+                                                  .withValues(alpha: 0.10)
+                                              : Colors.white
+                                                  .withValues(alpha: 0.16)),
+                                      width: 0.9,
+                                    ),
+                                  ),
+                                  child: Stack(
+                                    alignment: Alignment.center,
+                                    children: [
+                                      if (tabsOpacity > 0.01)
+                                        IgnorePointer(
+                                          ignoring: isCompact,
+                                          child: Opacity(
+                                            opacity: tabsOpacity,
+                                            child: Row(
+                                              children: [
+                                                _NavTabItem(
+                                                  active: currentIndex == 0,
+                                                  icon: CupertinoIcons.house,
+                                                  activeIcon:
+                                                      CupertinoIcons.house_fill,
+                                                  label:
+                                                      tr('Trang chủ', 'Home'),
+                                                  onTap: () =>
+                                                      widget.onSelectTab(0),
                                                 ),
-                                              ),
+                                                _NavTabItem(
+                                                  active: currentIndex == 2,
+                                                  icon: CupertinoIcons
+                                                      .music_albums,
+                                                  activeIcon: CupertinoIcons
+                                                      .music_albums_fill,
+                                                  label:
+                                                      tr('Thư viện', 'Library'),
+                                                  onTap: () =>
+                                                      widget.onSelectTab(2),
+                                                ),
+                                                _NavTabItem(
+                                                  active: currentIndex == 3,
+                                                  icon: CupertinoIcons.settings,
+                                                  activeIcon: CupertinoIcons
+                                                      .settings_solid,
+                                                  label: tr(
+                                                      'Cài đặt', 'Settings'),
+                                                  onTap: () =>
+                                                      widget.onSelectTab(3),
+                                                ),
+                                              ],
                                             ),
-                                          if (collapsedIconOpacity > 0.01)
-                                            Opacity(
-                                              opacity: collapsedIconOpacity,
-                                              child: Icon(
-                                                _activeTabIcon(currentIndex),
-                                                size: 21,
-                                                color: p.accent,
-                                              ),
-                                            ),
-                                        ],
-                                      ),
-                                    ),
+                                          ),
+                                        ),
+                                      if (collapsedIconOpacity > 0.01)
+                                        Opacity(
+                                          opacity: collapsedIconOpacity,
+                                          child: Icon(
+                                            _activeTabIcon(currentIndex),
+                                            size: 21,
+                                            color: p.accent,
+                                          ),
+                                        ),
+                                    ],
                                   ),
                                 ),
                               ),

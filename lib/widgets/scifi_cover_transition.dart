@@ -103,30 +103,29 @@ class _SciFiCoverTransitionState extends State<SciFiCoverTransition>
             }
 
             final raw = _controller.value.clamp(0.0, 1.0);
-            final dir = _activeDirection.toDouble(); // 1 = old left, new right -> center
+            final dir = _activeDirection.toDouble();
 
-            // Phase 1 (0.0 -> 0.28): Shrink old & separate both covers
-            // Phase 2 (0.22 -> 0.72): Electron arcs travel from old -> new
-            // Phase 3 (0.68 -> 1.0): Old fades out, new zooms 0.44 -> 1.0 to center
             final sepT = _smooth(raw / 0.28);
-            final arcT = ((raw - 0.20) / 0.54).clamp(0.0, 1.0);
-            final zoomT = _smooth(((raw - 0.66) / 0.34).clamp(0.0, 1.0));
+            final arcT = ((raw - 0.18) / 0.56).clamp(0.0, 1.0);
+            final zoomT = Curves.easeOutBack
+                .transform(((raw - 0.64) / 0.36).clamp(0.0, 1.0));
+            final sweepT = ((raw - 0.72) / 0.28).clamp(0.0, 1.0);
 
             const miniScale = 0.44;
             final sideOffset = widget.size * 0.29;
 
-            // Old cover: starts at center (scale 1.0), shrinks to 0.44 at -dir * sideOffset, fades out in phase 3
             final oldScale = 1.0 - (1.0 - miniScale) * sepT;
             final oldDx = -dir * sideOffset * sepT;
-            final oldOpacity = (1.0 - zoomT).clamp(0.0, 1.0);
+            final oldTilt = dir * 0.28 * sepT;
+            final oldOpacity = (1.0 - _smooth(((raw - 0.62) / 0.32).clamp(0.0, 1.0))).clamp(0.0, 1.0);
 
-            // New cover: appears at +dir * sideOffset (scale 0.44), then glides to 0 & zooms to 1.0
-            final newScale = miniScale + (1.0 - miniScale) * zoomT;
-            final newDx = dir * sideOffset * (1.0 - zoomT);
-            final newOpacity = (sepT * 1.15).clamp(0.0, 1.0);
+            final newScale = (miniScale + (1.0 - miniScale) * zoomT).clamp(0.3, 1.05);
+            final newDx = dir * sideOffset * (1.0 - zoomT.clamp(0.0, 1.0));
+            final newTilt = -dir * 0.26 * (1.0 - zoomT.clamp(0.0, 1.0));
+            final newOpacity = (sepT * 1.2).clamp(0.0, 1.0);
 
-            // Ambient rounded backdrop card behind the dual mini covers (matches desktop video)
-            final cardOpacity = (sepT * (1.0 - zoomT)).clamp(0.0, 1.0);
+            final auraOpacity = (math.sin(raw * math.pi) * 0.52).clamp(0.0, 0.52);
+            final cardOpacity = (sepT * (1.0 - zoomT.clamp(0.0, 1.0))).clamp(0.0, 1.0);
 
             final oldCenter = Offset(widget.size / 2 + oldDx, widget.size / 2);
             final newCenter = Offset(widget.size / 2 + newDx, widget.size / 2);
@@ -135,18 +134,35 @@ class _SciFiCoverTransitionState extends State<SciFiCoverTransition>
               clipBehavior: Clip.none,
               alignment: Alignment.center,
               children: [
+                if (auraOpacity > 0.01)
+                  Opacity(
+                    opacity: auraOpacity,
+                    child: Container(
+                      width: widget.size * 0.92,
+                      height: widget.size * 0.92,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        gradient: RadialGradient(
+                          colors: [
+                            widget.accentColor.withValues(alpha: 0.45),
+                            widget.accentColor.withValues(alpha: 0.0),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
                 if (cardOpacity > 0.01)
                   Opacity(
                     opacity: cardOpacity,
                     child: Container(
-                      width: widget.size * 0.76,
-                      height: widget.size * 0.76,
+                      width: widget.size * 0.78,
+                      height: widget.size * 0.78,
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(24),
                         color: Colors.white.withValues(alpha: 0.08),
                         border: Border.all(
-                          color: Colors.white.withValues(alpha: 0.14),
-                          width: 0.8,
+                          color: widget.accentColor.withValues(alpha: 0.28),
+                          width: 0.9,
                         ),
                       ),
                     ),
@@ -154,19 +170,21 @@ class _SciFiCoverTransitionState extends State<SciFiCoverTransition>
                 if (oldOpacity > 0.01)
                   Opacity(
                     opacity: oldOpacity,
-                    child: Transform.translate(
-                      offset: Offset(oldDx, 0),
-                      child: Transform.scale(
-                        scale: oldScale,
-                        child: ClipRRect(
-                          borderRadius:
-                              BorderRadius.circular(widget.borderRadius),
-                          child: ArtworkImage(
-                            url: _prevUrl!,
-                            size: widget.size,
-                            borderRadius: 0,
-                            highQuality: widget.highQuality,
-                          ),
+                    child: Transform(
+                      alignment: Alignment.center,
+                      transform: Matrix4.identity()
+                        ..setEntry(3, 2, 0.0014)
+                        ..translateByDouble(oldDx, 0.0, 0.0, 1.0)
+                        ..rotateY(oldTilt)
+                        ..scaleByDouble(oldScale, oldScale, 1.0, 1.0),
+                      child: ClipRRect(
+                        borderRadius:
+                            BorderRadius.circular(widget.borderRadius),
+                        child: ArtworkImage(
+                          url: _prevUrl!,
+                          size: widget.size,
+                          borderRadius: 0,
+                          highQuality: widget.highQuality,
                         ),
                       ),
                     ),
@@ -174,19 +192,50 @@ class _SciFiCoverTransitionState extends State<SciFiCoverTransition>
                 if (newOpacity > 0.01)
                   Opacity(
                     opacity: newOpacity,
-                    child: Transform.translate(
-                      offset: Offset(newDx, 0),
-                      child: Transform.scale(
-                        scale: newScale,
-                        child: ClipRRect(
-                          borderRadius:
-                              BorderRadius.circular(widget.borderRadius),
-                          child: ArtworkImage(
-                            url: _currentUrl,
-                            size: widget.size,
-                            borderRadius: 0,
-                            highQuality: widget.highQuality,
-                          ),
+                    child: Transform(
+                      alignment: Alignment.center,
+                      transform: Matrix4.identity()
+                        ..setEntry(3, 2, 0.0014)
+                        ..translateByDouble(newDx, 0.0, 0.0, 1.0)
+                        ..rotateY(newTilt)
+                        ..scaleByDouble(newScale, newScale, 1.0, 1.0),
+                      child: ClipRRect(
+                        borderRadius:
+                            BorderRadius.circular(widget.borderRadius),
+                        child: Stack(
+                          children: [
+                            ArtworkImage(
+                              url: _currentUrl,
+                              size: widget.size,
+                              borderRadius: 0,
+                              highQuality: widget.highQuality,
+                            ),
+                            if (sweepT > 0.0 && sweepT < 1.0)
+                              Positioned.fill(
+                                child: IgnorePointer(
+                                  child: Transform.translate(
+                                    offset: Offset(
+                                      (sweepT * 2.4 - 1.2) * widget.size,
+                                      0,
+                                    ),
+                                    child: Container(
+                                      width: widget.size * 0.45,
+                                      decoration: BoxDecoration(
+                                        gradient: LinearGradient(
+                                          begin: Alignment.topLeft,
+                                          end: Alignment.bottomRight,
+                                          colors: [
+                                            Colors.white.withValues(alpha: 0.0),
+                                            Colors.white.withValues(alpha: 0.24),
+                                            Colors.white.withValues(alpha: 0.0),
+                                          ],
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
                       ),
                     ),
@@ -240,24 +289,26 @@ class _ElectronTransferPainter extends CustomPainter {
     final span = (to.dx - from.dx).abs().clamp(40.0, size.width);
 
     final controlOffsets = <double>[
-      -span * 0.42,
-      span * 0.36,
-      -span * 0.16,
+      -span * 0.50,
+      span * 0.44,
+      -span * 0.22,
+      span * 0.18,
+      0.0,
     ];
 
     final fade = math.sin(progress * math.pi).clamp(0.0, 1.0);
     final trackPaint = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.1
-      ..color = Colors.white.withValues(alpha: 0.24 * fade);
+      ..strokeWidth = 1.25
+      ..color = accent.withValues(alpha: 0.28 * fade);
 
     final glowPaint = Paint()
       ..style = PaintingStyle.fill
-      ..color = accent.withValues(alpha: 0.38 * fade);
+      ..color = accent.withValues(alpha: 0.44 * fade);
 
     final corePaint = Paint()
       ..style = PaintingStyle.fill
-      ..color = Colors.white.withValues(alpha: 0.96 * fade);
+      ..color = Colors.white.withValues(alpha: 0.98 * fade);
 
     for (int i = 0; i < controlOffsets.length; i++) {
       final ctrl = Offset(mid.dx, mid.dy + controlOffsets[i]);
@@ -266,22 +317,30 @@ class _ElectronTransferPainter extends CustomPainter {
         ..quadraticBezierTo(ctrl.dx, ctrl.dy, to.dx, to.dy);
       canvas.drawPath(path, trackPaint);
 
-      final localT = ((progress * 1.18) - i * 0.09).clamp(0.0, 1.0);
+      final localT = ((progress * 1.22) - i * 0.06).clamp(0.0, 1.0);
       if (localT > 0.0 && localT < 1.0) {
         final pos = _quadBezier(from, ctrl, to, localT);
-        canvas.drawCircle(pos, 7.5, glowPaint);
-        canvas.drawCircle(pos, 3.0, corePaint);
+        canvas.drawCircle(pos, 8.5, glowPaint);
+        canvas.drawCircle(pos, 3.2, corePaint);
 
-        // Short trailing spark
-        final tailT = (localT - 0.08).clamp(0.0, 1.0);
+        final tailT = (localT - 0.10).clamp(0.0, 1.0);
         final tailPos = _quadBezier(from, ctrl, to, tailT);
         final tailPaint = Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.0
+          ..strokeWidth = 2.2
           ..strokeCap = StrokeCap.round
-          ..color = Colors.white.withValues(alpha: 0.55 * fade);
+          ..color = Colors.white.withValues(alpha: 0.65 * fade);
         canvas.drawLine(tailPos, pos, tailPaint);
       }
+    }
+
+    if (progress > 0.72) {
+      final ringT = ((progress - 0.72) / 0.28).clamp(0.0, 1.0);
+      final ringPaint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 2.0 * (1.0 - ringT)
+        ..color = accent.withValues(alpha: (1.0 - ringT) * 0.65);
+      canvas.drawCircle(to, 10.0 + ringT * (size.width * 0.22), ringPaint);
     }
   }
 

@@ -480,62 +480,90 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   ),
                 ),
                 const SizedBox(height: 14),
-                SizedBox(
-                  height: 158,
-                  child: Row(
-                    crossAxisAlignment: CrossAxisAlignment.end,
-                    children: List.generate(10, (i) {
-                      final val = dsp.eqBands[i];
-                      return Expanded(
-                        child: Column(
-                          children: [
-                            Text(
-                              '${val >= 0 ? '+' : ''}${val.round()}',
-                              style: TextStyle(
-                                fontSize: 9.5,
-                                fontWeight: FontWeight.w700,
-                                color: dsp.eqEnabled
-                                    ? p.accent
-                                    : p.textSecondary,
-                              ),
-                            ),
-                            Expanded(
-                              child: RotatedBox(
-                                quarterTurns: 3,
-                                child: SliderTheme(
-                                  data: SliderTheme.of(context).copyWith(
-                                    trackHeight: 3,
-                                    thumbShape: const RoundSliderThumbShape(
-                                        enabledThumbRadius: 6),
-                                    overlayShape: const RoundSliderOverlayShape(
-                                        overlayRadius: 12),
-                                  ),
-                                  child: Slider(
-                                    value: val,
-                                    min: -12,
-                                    max: 12,
-                                    activeColor: dsp.eqEnabled
+                Container(
+                  height: 170,
+                  padding: const EdgeInsets.fromLTRB(8, 12, 8, 10),
+                  decoration: BoxDecoration(
+                    color: p.isLight
+                        ? Colors.black.withValues(alpha: 0.03)
+                        : const Color(0xFF0A0D14),
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(
+                      color: dsp.eqEnabled
+                          ? p.accent.withValues(alpha: 0.28)
+                          : p.border,
+                    ),
+                  ),
+                  child: Stack(
+                    alignment: Alignment.center,
+                    children: [
+                      Positioned(
+                        left: 6,
+                        right: 6,
+                        child: Container(
+                          height: 1,
+                          color: p.textSecondary.withValues(alpha: 0.14),
+                        ),
+                      ),
+                      Row(
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: List.generate(10, (i) {
+                          final val = dsp.eqBands[i];
+                          return Expanded(
+                            child: Column(
+                              children: [
+                                Text(
+                                  '${val >= 0 ? '+' : ''}${val.round()}',
+                                  style: TextStyle(
+                                    fontSize: 9.5,
+                                    fontWeight: FontWeight.w700,
+                                    color: dsp.eqEnabled
                                         ? p.accent
-                                        : p.textSecondary.withValues(alpha: 0.4),
-                                    inactiveColor:
-                                        p.textSecondary.withValues(alpha: 0.2),
-                                    onChanged: (v) => state.setEqBand(i, v),
+                                        : p.textSecondary,
                                   ),
                                 ),
-                              ),
+                                Expanded(
+                                  child: RotatedBox(
+                                    quarterTurns: 3,
+                                    child: SliderTheme(
+                                      data: SliderTheme.of(context).copyWith(
+                                        trackHeight: 3,
+                                        thumbShape: const RoundSliderThumbShape(
+                                            enabledThumbRadius: 6),
+                                        overlayShape:
+                                            const RoundSliderOverlayShape(
+                                                overlayRadius: 12),
+                                      ),
+                                      child: Slider(
+                                        value: val,
+                                        min: -12,
+                                        max: 12,
+                                        activeColor: dsp.eqEnabled
+                                            ? p.accent
+                                            : p.textSecondary
+                                                .withValues(alpha: 0.4),
+                                        inactiveColor: p.textSecondary
+                                            .withValues(alpha: 0.2),
+                                        onChanged: (v) =>
+                                            state.setEqBand(i, v),
+                                      ),
+                                    ),
+                                  ),
+                                ),
+                                Text(
+                                  DspService.eqLabels[i],
+                                  style: TextStyle(
+                                    fontSize: 10,
+                                    fontWeight: FontWeight.w600,
+                                    color: p.textSecondary,
+                                  ),
+                                ),
+                              ],
                             ),
-                            Text(
-                              DspService.eqLabels[i],
-                              style: TextStyle(
-                                fontSize: 10,
-                                fontWeight: FontWeight.w600,
-                                color: p.textSecondary,
-                              ),
-                            ),
-                          ],
-                        ),
-                      );
-                    }),
+                          );
+                        }),
+                      ),
+                    ],
                   ),
                 ),
                 Divider(color: p.border, height: 22),
@@ -1185,13 +1213,55 @@ class _DesktopCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     return Container(
-      padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
-        color: p.card,
-        borderRadius: BorderRadius.circular(16),
-        border: Border.all(color: p.border),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: p.isLight
+              ? [Colors.white, const Color(0xFFF8FAFC)]
+              : [const Color(0xFF141822), const Color(0xFF0E1118)],
+        ),
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: p.isLight
+              ? Colors.black.withValues(alpha: 0.08)
+              : Colors.white.withValues(alpha: 0.09),
+          width: 0.9,
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: p.isLight ? 0.05 : 0.26),
+            blurRadius: 16,
+            offset: const Offset(0, 6),
+          ),
+        ],
       ),
-      child: child,
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(18),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              height: 1.5,
+              margin: const EdgeInsets.symmetric(horizontal: 28),
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  colors: [
+                    Colors.transparent,
+                    p.accent.withValues(alpha: 0.48),
+                    Colors.transparent,
+                  ],
+                ),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.all(16),
+              child: child,
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

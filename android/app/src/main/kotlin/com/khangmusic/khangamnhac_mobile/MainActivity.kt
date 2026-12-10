@@ -9,6 +9,7 @@ import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.EnvironmentalReverb
 import android.media.audiofx.Equalizer
 import android.media.audiofx.LoudnessEnhancer
+import android.media.audiofx.PresetReverb
 import android.media.audiofx.Virtualizer
 import android.os.Build
 import android.os.Handler
@@ -45,6 +46,7 @@ class MainActivity : AudioServiceActivity() {
         var bassBoost: BassBoost? = null,
         var virtualizer: Virtualizer? = null,
         var envReverb: EnvironmentalReverb? = null,
+        var presetReverb: PresetReverb? = null,
         var loudnessEnhancer: LoudnessEnhancer? = null
     )
 
@@ -137,9 +139,12 @@ class MainActivity : AudioServiceActivity() {
         var virtualizerActive = false
         var loudnessActive = false
 
-        // 1. True 10-band DynamicsProcessing EQ + Limiter + 8D Panning Host (API 28+), with Equalizer fallback
+        // 1. True 10-band DynamicsProcessing PreEq + Bass Shelf + Limiter + 8D Panning Host (API 28+)
+        val preEqActive = eqEnabled || bassBoostStrength > 0
         val needDp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
-            (eqEnabled || loudnessGainMb > 0 || audio8DEnabled)
+            (preEqActive || loudnessGainMb > 0 || audio8DEnabled)
+        var preEqReadback = false
+        var band0Db = 0f
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
                 if (fx.dynamicsProcessing == null && needDp) {
@@ -161,14 +166,28 @@ class MainActivity : AudioServiceActivity() {
                     if (!audio8DEnabled) {
                         dp.setInputGainAllChannelsTo(baseGainDb)
                     }
+                    val preEq = DynamicsProcessing.Eq(true, preEqActive, 10)
+                    val bassNorm = (bassBoostStrength.coerceIn(0, 1000) / 1000.0f)
                     for (b in 0 until 10) {
-                        val band = DynamicsProcessing.EqBand(
-                            eqEnabled,
-                            DP_CUTOFFS_HZ[b],
-                            if (eqEnabled) eqBandsDb.getOrElse(b) { 0.0 }.toFloat().coerceIn(-12f, 12f) else 0f
-                        )
-                        dp.setPreEqBandAllChannelsTo(b, band)
+                        val eqDb = if (eqEnabled) {
+                            eqBandsDb.getOrElse(b) { 0.0 }.toFloat().coerceIn(-12f, 12f)
+                        } else {
+                            0f
+                        }
+                        val bassShelfDb = when (b) {
+                            0 -> 10.0f * bassNorm
+                            1 -> 7.5f * bassNorm
+                            2 -> 4.0f * bassNorm
+                            else -> 0f
+                        }
+                        val totalDb = (eqDb + bassShelfDb).coerceIn(-15f, 15f)
+                        val band = preEq.getBand(b)
+                        band.isEnabled = preEqActive
+                        band.cutoffFrequency = DP_CUTOFFS_HZ[b]
+                        band.gain = totalDb
                     }
+                    dp.setPreEqAllChannelsTo(preEq)
+
                     val limiter = DynamicsProcessing.Limiter(
                         true,
                         true,
@@ -180,8 +199,13 @@ class MainActivity : AudioServiceActivity() {
                         0.0f
                     )
                     dp.setLimiterAllChannelsTo(limiter)
-                    dp.enabled = eqEnabled || loudnessGainMb > 0 || audio8DEnabled
+                    dp.enabled = preEqActive || loudnessGainMb > 0 || audio8DEnabled
                     dpActive = dp.enabled
+                    try {
+                        val readEq = dp.getPreEqByChannelIndex(0)
+                        preEqReadback = readEq.isEnabled
+                        band0Db = readEq.getBand(0).gain
+                    } catch (_: Throwable) {}
                 }
             } catch (e: Throwable) {
                 errors.add("DP:${e.message}")
@@ -229,7 +253,7 @@ class MainActivity : AudioServiceActivity() {
             } catch (_: Throwable) {}
         }
 
-        // 2. Insert EnvironmentalReverb (directly on ExoPlayer audio session for audible wet tail)
+        // 2. Insert EnvironmentalReverb (with PresetReverb fallback for devices without EnvironmentalReverb)
         val effectiveReverbEnabled = reverbEnabled || audio8DEnabled
         val effectiveReverbMode = if (reverbEnabled) reverbMode else "room"
         try {
@@ -241,45 +265,45 @@ class MainActivity : AudioServiceActivity() {
                     when (effectiveReverbMode) {
                         "hall" -> {
                             rev.roomLevel = 0.toShort()
-                            rev.roomHFLevel = (-200).toShort()
-                            rev.decayTime = 3800
-                            rev.decayHFRatio = 850.toShort()
-                            rev.reflectionsLevel = 600.toShort()
-                            rev.reflectionsDelay = 40
-                            rev.reverbLevel = 1600.toShort()
-                            rev.reverbDelay = 60
+                            rev.roomHFLevel = (-100).toShort()
+                            rev.decayTime = 4200
+                            rev.decayHFRatio = 900.toShort()
+                            rev.reflectionsLevel = 900.toShort()
+                            rev.reflectionsDelay = 45
+                            rev.reverbLevel = 2000.toShort()
+                            rev.reverbDelay = 65
                             rev.diffusion = 1000.toShort()
                             rev.density = 1000.toShort()
-                            appliedReverbLevel = 1600
-                            appliedDecayTime = 3800
+                            appliedReverbLevel = 2000
+                            appliedDecayTime = 4200
                         }
                         "plate" -> {
-                            rev.roomLevel = (-100).toShort()
+                            rev.roomLevel = 0.toShort()
                             rev.roomHFLevel = 0.toShort()
-                            rev.decayTime = 2400
+                            rev.decayTime = 2800
                             rev.decayHFRatio = 1000.toShort()
-                            rev.reflectionsLevel = 400.toShort()
-                            rev.reflectionsDelay = 12
-                            rev.reverbLevel = 1300.toShort()
-                            rev.reverbDelay = 22
+                            rev.reflectionsLevel = 700.toShort()
+                            rev.reflectionsDelay = 14
+                            rev.reverbLevel = 1700.toShort()
+                            rev.reverbDelay = 24
                             rev.diffusion = 1000.toShort()
                             rev.density = 1000.toShort()
-                            appliedReverbLevel = 1300
-                            appliedDecayTime = 2400
+                            appliedReverbLevel = 1700
+                            appliedDecayTime = 2800
                         }
                         else -> {
-                            rev.roomLevel = (-200).toShort()
-                            rev.roomHFLevel = (-400).toShort()
-                            rev.decayTime = 1400
-                            rev.decayHFRatio = 700.toShort()
-                            rev.reflectionsLevel = 200.toShort()
-                            rev.reflectionsDelay = 20
-                            rev.reverbLevel = if (reverbEnabled) 900.toShort() else 450.toShort()
-                            rev.reverbDelay = 30
-                            rev.diffusion = 850.toShort()
-                            rev.density = 850.toShort()
-                            appliedReverbLevel = if (reverbEnabled) 900 else 450
-                            appliedDecayTime = 1400
+                            rev.roomLevel = 0.toShort()
+                            rev.roomHFLevel = (-250).toShort()
+                            rev.decayTime = 1800
+                            rev.decayHFRatio = 750.toShort()
+                            rev.reflectionsLevel = 500.toShort()
+                            rev.reflectionsDelay = 22
+                            rev.reverbLevel = if (reverbEnabled) 1300.toShort() else 650.toShort()
+                            rev.reverbDelay = 32
+                            rev.diffusion = 900.toShort()
+                            rev.density = 900.toShort()
+                            appliedReverbLevel = if (reverbEnabled) 1300 else 650
+                            appliedDecayTime = 1800
                         }
                     }
                     rev.enabled = true
@@ -293,6 +317,27 @@ class MainActivity : AudioServiceActivity() {
         } catch (e: Throwable) {
             errors.add("Rev:${e.message}")
             Log.w(TAG, "EnvironmentalReverb failed on session=$sessionId: ${e.message}")
+        }
+
+        if (effectiveReverbEnabled && !reverbActive) {
+            try {
+                if (fx.presetReverb == null) {
+                    fx.presetReverb = PresetReverb(100, sessionId)
+                }
+                fx.presetReverb?.let { pr ->
+                    pr.preset = when (effectiveReverbMode) {
+                        "hall" -> PresetReverb.PRESET_LARGEHALL
+                        "plate" -> PresetReverb.PRESET_PLATE
+                        else -> PresetReverb.PRESET_MEDIUMROOM
+                    }
+                    pr.enabled = true
+                    reverbActive = pr.enabled
+                }
+            } catch (e: Throwable) {
+                errors.add("PresetRev:${e.message}")
+            }
+        } else if (!effectiveReverbEnabled) {
+            try { fx.presetReverb?.enabled = false } catch (_: Throwable) {}
         }
 
         // 3. BassBoost (0..1000)
@@ -359,18 +404,20 @@ class MainActivity : AudioServiceActivity() {
 
         Log.i(
             TAG,
-            "sessionId=$sessionId dpActive=$dpActive eqActive=$eqActive reverbActive=$reverbActive($effectiveReverbMode level=$appliedReverbLevel decay=$appliedDecayTime) bassActive=$bassActive($bassBoostStrength) virtualizerActive=$virtualizerActive audio8DLfoActive=$audio8DLfoActive loudnessActive=$loudnessActive($loudnessGainMb) errors=$errors"
+            "sessionId=$sessionId dpActive=$dpActive preEqEnabled=$preEqReadback band0Db=$band0Db eqActive=$eqActive reverbActive=$reverbActive($effectiveReverbMode level=$appliedReverbLevel decay=$appliedDecayTime) bassActive=$bassActive($bassBoostStrength) virtualizerActive=$virtualizerActive audio8DLfoActive=$audio8DLfoActive loudnessActive=$loudnessActive($loudnessGainMb) errors=$errors"
         )
 
         return mapOf(
             "ok" to errors.isEmpty(),
             "sessionId" to sessionId,
             "dpActive" to dpActive,
-            "eqActive" to eqActive,
+            "preEqEnabled" to preEqReadback,
+            "band0Db" to band0Db,
+            "eqActive" to (eqActive || preEqReadback),
             "reverbActive" to reverbActive,
             "reverbLevel" to appliedReverbLevel,
             "decayTime" to appliedDecayTime,
-            "bassActive" to bassActive,
+            "bassActive" to (bassActive || (preEqReadback && bassBoostStrength > 0)),
             "virtualizerActive" to virtualizerActive,
             "audio8DLfoActive" to audio8DLfoActive,
             "loudnessActive" to loudnessActive,
@@ -387,11 +434,11 @@ class MainActivity : AudioServiceActivity() {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     val dp = sessionMap[sessionId]?.dynamicsProcessing
                     if (dp != null && dp.enabled) {
-                        // Smooth 8-second 360-degree L/R equal-power panning orbit
-                        audio8DAngle = (audio8DAngle + (2.0 * PI * 0.05 / 8.0)) % (2.0 * PI)
+                        // Smooth 6.5-second 360-degree L/R equal-power panning orbit
+                        audio8DAngle = (audio8DAngle + (2.0 * PI * 0.05 / 6.5)) % (2.0 * PI)
                         val pan = sin(audio8DAngle).toFloat() // -1.0 (left) .. +1.0 (right)
-                        val leftAtten = ((pan + 1.0f) * 0.5f) * 14.0f
-                        val rightAtten = ((1.0f - pan) * 0.5f) * 14.0f
+                        val leftAtten = ((pan + 1.0f) * 0.5f) * 22.0f
+                        val rightAtten = ((1.0f - pan) * 0.5f) * 22.0f
                         try {
                             dp.setInputGainbyChannel(0, baseGainDb - leftAtten)
                             dp.setInputGainbyChannel(1, baseGainDb - rightAtten)
@@ -563,6 +610,7 @@ class MainActivity : AudioServiceActivity() {
             try { fx.bassBoost?.release() } catch (_: Throwable) {}
             try { fx.virtualizer?.release() } catch (_: Throwable) {}
             try { fx.envReverb?.release() } catch (_: Throwable) {}
+            try { fx.presetReverb?.release() } catch (_: Throwable) {}
             try { fx.loudnessEnhancer?.release() } catch (_: Throwable) {}
         }
         sessionMap.clear()
