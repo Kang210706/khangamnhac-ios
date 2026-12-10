@@ -75,8 +75,8 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
           androidLoadControl: AndroidLoadControl(
             minBufferDuration: Duration(seconds: 12),
             maxBufferDuration: Duration(seconds: 45),
-            bufferForPlaybackDuration: Duration(milliseconds: 150),
-            bufferForPlaybackAfterRebufferDuration: Duration(milliseconds: 400),
+            bufferForPlaybackDuration: Duration(milliseconds: 80),
+            bufferForPlaybackAfterRebufferDuration: Duration(milliseconds: 250),
           ),
         ),
       );
@@ -90,6 +90,13 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     if (sid != null && sid > 0) {
       unawaited(DspService.instance.attachToSession(sid));
     }
+    Future<void>.delayed(const Duration(milliseconds: 250), () {
+      if (_disposed) return;
+      final retrySid = _activePlayer.androidAudioSessionId;
+      if (retrySid != null && retrySid > 0) {
+        unawaited(DspService.instance.attachToSession(retrySid));
+      }
+    });
   }
 
   KhangAudioHandler() {

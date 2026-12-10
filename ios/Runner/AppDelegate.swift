@@ -80,7 +80,9 @@ private final class KhangIosDspCenter {
   private var lock = os_unfair_lock_s()
   private var snapshotState = KhangDspSnapshot()
   private var tapActiveCount: Int = 0
+  private var processedFrames: Int64 = 0
   weak var currentItem: AVPlayerItem?
+  weak var currentPlayer: AVPlayer?
 
   private init() {}
 
@@ -123,6 +125,7 @@ private final class KhangIosDspCenter {
     snapshotState.hasAnyActive = activeNow
     snapshotState.generation &+= 1
     let attached = tapActiveCount > 0
+    let frames = processedFrames
     let itemToAttach = activeNow ? currentItem : nil
     os_unfair_lock_unlock(&lock)
 
@@ -135,6 +138,7 @@ private final class KhangIosDspCenter {
     return [
       "ok": true,
       "attached": attached,
+      "tapFrames": frames,
       "eqActive": eqEnabled,
       "reverbActive": reverbEnabled || audio8DEnabled,
       "bassActive": clampedBass > 0,
@@ -165,6 +169,14 @@ private final class KhangIosDspCenter {
     let active = snapshotState.hasAnyActive
     os_unfair_lock_unlock(&lock)
     return active
+  }
+
+  func recordProcessedFrames(_ count: Int) {
+    if count <= 0 { return }
+    if os_unfair_lock_trylock(&lock) {
+      processedFrames &+= Int64(count)
+      os_unfair_lock_unlock(&lock)
+    }
   }
 
   func incrementTapCount() {
@@ -380,6 +392,7 @@ private final class KhangIosDspProcessor {
 
     let abl = UnsafeMutableAudioBufferListPointer(bufferList)
     guard abl.count > 0 else { return }
+    KhangIosDspCenter.shared.recordProcessedFrames(frameCount)
 
     let preamp = p.preampLinear
     let useReverb = p.reverbEnabled || p.audio8DEnabled
@@ -583,7 +596,6 @@ private final class KhangItemTapInstaller: NSObject {
 
   func tryInstallTap(on item: AVPlayerItem) {
     guard !attached, item.audioMix == nil else { return }
-    guard KhangIosDspCenter.shared.isAnyEffectActive() else { return }
     guard item.status == .readyToPlay else { return }
     guard let audioTrack = item.tracks
       .compactMap({ $0.assetTrack })
@@ -621,6 +633,15 @@ private final class KhangItemTapInstaller: NSObject {
     let mix = AVMutableAudioMix()
     mix.inputParameters = [params]
     item.audioMix = mix
+
+    if let player = KhangIosDspCenter.shared.currentPlayer,
+       player.currentItem === item,
+       player.rate > 0 {
+      let now = player.currentTime()
+      if now.isValid && !now.isIndefinite {
+        player.seek(to: now, toleranceBefore: .zero, toleranceAfter: .zero)
+      }
+    }
   }
 }
 
@@ -647,11 +668,13 @@ private func khangAttachItemTapObserver(_ item: AVPlayerItem?, forceInstallNow: 
 
 extension AVPlayer {
   @objc dynamic func khang_replaceCurrentItem(with item: AVPlayerItem?) {
+    KhangIosDspCenter.shared.currentPlayer = self
     khangAttachItemTapObserver(item)
     khang_replaceCurrentItem(with: item)
   }
 
   @objc dynamic func khang_play() {
+    KhangIosDspCenter.shared.currentPlayer = self
     khangAttachItemTapObserver(self.currentItem)
     khang_play()
   }
@@ -659,6 +682,7 @@ extension AVPlayer {
 
 extension AVQueuePlayer {
   @objc dynamic func khang_insertItem(_ item: AVPlayerItem, after afterItem: AVPlayerItem?) {
+    KhangIosDspCenter.shared.currentPlayer = self
     khangAttachItemTapObserver(item)
     khang_insertItem(item, after: afterItem)
   }

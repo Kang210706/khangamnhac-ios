@@ -243,44 +243,50 @@ class MainActivity : AudioServiceActivity() {
             }
         }
 
-        // Equalizer fallback if DynamicsProcessing is unavailable or failed
-        if (!dpActive) {
-            try {
-                if (fx.equalizer == null && eqEnabled) {
-                    fx.equalizer = Equalizer(100, sessionId)
-                }
-                fx.equalizer?.let { eq ->
-                    val numBands = eq.numberOfBands.toInt()
-                    val range = eq.bandLevelRange
-                    val minMb = range[0].toInt()
-                    val maxMb = range[1].toInt()
-                    for (b in 0 until numBands) {
-                        val centerHz = (eq.getCenterFreq(b.toShort()) / 1000.0).coerceAtLeast(20.0)
-                        val logCenter = ln(centerHz)
-                        var bestIdx = 0
-                        var bestDist = Double.MAX_VALUE
-                        for (i in DESKTOP_FREQS_HZ.indices) {
-                            val dist = abs(ln(DESKTOP_FREQS_HZ[i]) - logCenter)
-                            if (dist < bestDist) {
-                                bestDist = dist
-                                bestIdx = i
-                            }
-                        }
-                        val db = eqBandsDb.getOrElse(bestIdx) { 0.0 }.coerceIn(-12.0, 12.0)
-                        val targetMb = (db * 100.0).roundToInt().coerceIn(minMb, maxMb)
-                        eq.setBandLevel(b.toShort(), targetMb.toShort())
-                    }
-                    eq.enabled = eqEnabled
-                    eqActive = eq.enabled
-                }
-            } catch (e: Throwable) {
-                errors.add("EQ:${e.message}")
-                Log.w(TAG, "Equalizer failed on session=$sessionId: ${e.message}")
+        // Universal hardware Equalizer (always active whenever EQ, Bass Boost, or Reverb is enabled)
+        val hwEqActive = eqEnabled || bassBoostStrength > 0 || reverbEnabled
+        try {
+            if (fx.equalizer == null && hwEqActive) {
+                fx.equalizer = Equalizer(100, sessionId)
             }
-        } else {
-            try {
-                fx.equalizer?.enabled = false
-            } catch (_: Throwable) {}
+            fx.equalizer?.let { eq ->
+                val numBands = eq.numberOfBands.toInt()
+                val range = eq.bandLevelRange
+                val minMb = range[0].toInt()
+                val maxMb = range[1].toInt()
+                val bassNormEq = bassBoostStrength.coerceIn(0, 1000) / 1000.0
+                for (b in 0 until numBands) {
+                    val centerHz = (eq.getCenterFreq(b.toShort()) / 1000.0).coerceAtLeast(20.0)
+                    val logCenter = ln(centerHz)
+                    var bestIdx = 0
+                    var bestDist = Double.MAX_VALUE
+                    for (i in DESKTOP_FREQS_HZ.indices) {
+                        val dist = abs(ln(DESKTOP_FREQS_HZ[i]) - logCenter)
+                        if (dist < bestDist) {
+                            bestDist = dist
+                            bestIdx = i
+                        }
+                    }
+                    var db = if (eqEnabled) eqBandsDb.getOrElse(bestIdx) { 0.0 }.coerceIn(-12.0, 12.0) else 0.0
+                    if (bassBoostStrength > 0 && centerHz <= 200.0) {
+                        db += (if (centerHz <= 90.0) 9.0 else 5.0) * bassNormEq
+                    }
+                    if (reverbEnabled) {
+                        db += when (reverbMode) {
+                            "hall" -> if (centerHz <= 250.0) 2.5 else if (centerHz >= 4000.0) -2.5 else 0.0
+                            "plate" -> if (centerHz >= 1000.0 && centerHz <= 8000.0) 2.5 else 0.0
+                            else -> if (centerHz <= 250.0) 1.5 else if (centerHz >= 4000.0) -1.5 else 0.0
+                        }
+                    }
+                    val targetMb = (db.coerceIn(-15.0, 15.0) * 100.0).roundToInt().coerceIn(minMb, maxMb)
+                    eq.setBandLevel(b.toShort(), targetMb.toShort())
+                }
+                eq.enabled = hwEqActive
+                eqActive = eq.enabled
+            }
+        } catch (e: Throwable) {
+            errors.add("EQ:${e.message}")
+            Log.w(TAG, "Equalizer failed on session=$sessionId: ${e.message}")
         }
 
         // 2. Insert EnvironmentalReverb (with PresetReverb fallback for devices without EnvironmentalReverb)
@@ -474,6 +480,12 @@ class MainActivity : AudioServiceActivity() {
                         try {
                             dp.setInputGainbyChannel(0, leftGain)
                             dp.setInputGainbyChannel(1, rightGain)
+                            val ch0 = dp.getChannelByChannelIndex(0)
+                            ch0.inputGain = leftGain
+                            dp.setChannelTo(0, ch0)
+                            val ch1 = dp.getChannelByChannelIndex(1)
+                            ch1.inputGain = rightGain
+                            dp.setChannelTo(1, ch1)
                             if (!loggedSample) {
                                 loggedSample = true
                                 Log.i(TAG, "8D LFO active session=$sessionId ch0Gain=$leftGain ch1Gain=$rightGain")

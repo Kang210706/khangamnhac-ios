@@ -239,27 +239,35 @@ class YoutubeStreamService {
     return null;
   }
 
-  Future<ResolvedFastStream?> _resolveDirectInnerTubeMuxed(String videoId) async {
+  Future<ResolvedFastStream?> _queryInnerTubeDirect({
+    required String videoId,
+    required String clientName,
+    required String clientVersion,
+    required String userAgent,
+    int? androidSdkVersion,
+  }) async {
     try {
+      final clientMap = <String, dynamic>{
+        'clientName': clientName,
+        'clientVersion': clientVersion,
+        'hl': 'vi',
+        'gl': 'VN',
+      };
+      if (androidSdkVersion != null) {
+        clientMap['androidSdkVersion'] = androidSdkVersion;
+      }
       final res = await _innerTubeDio.post<dynamic>(
         'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
         options: Options(
-          headers: const {
+          headers: {
             'Content-Type': 'application/json',
-            'User-Agent': android20UserAgent,
+            'User-Agent': userAgent,
           },
-          receiveTimeout: const Duration(seconds: 3),
+          receiveTimeout: const Duration(milliseconds: 2500),
+          sendTimeout: const Duration(milliseconds: 2500),
         ),
         data: {
-          'context': {
-            'client': {
-              'clientName': 'ANDROID',
-              'clientVersion': '20.10.38',
-              'androidSdkVersion': 34,
-              'hl': 'vi',
-              'gl': 'VN',
-            },
-          },
+          'context': {'client': clientMap},
           'videoId': videoId,
           'contentCheckOk': true,
           'racyCheckOk': true,
@@ -274,6 +282,40 @@ class YoutubeStreamService {
       final streamingData = data['streamingData'];
       if (streamingData is! Map) return null;
 
+      // 1. Prefer lightweight audio-only M4A (itag 140) for fastest initial load
+      final adaptiveFormats = streamingData['adaptiveFormats'];
+      if (adaptiveFormats is List) {
+        Map? bestAudio;
+        for (final raw in adaptiveFormats) {
+          if (raw is! Map) continue;
+          final url = (raw['url'] ?? '').toString();
+          if (url.isEmpty) continue;
+          final mime = (raw['mimeType'] ?? '').toString().toLowerCase();
+          if (!mime.startsWith('audio/mp4')) continue;
+          final itag = (raw['itag'] as num?)?.toInt() ?? 0;
+          if (itag == 140) {
+            bestAudio = raw;
+            break;
+          }
+          bestAudio ??= raw;
+        }
+        if (bestAudio != null) {
+          final url = bestAudio['url'].toString();
+          final clen =
+              int.tryParse(bestAudio['contentLength']?.toString() ?? '') ??
+                  _extractContentLengthFromUrl(url);
+          final bitrate = (bestAudio['bitrate'] as num?)?.toInt() ?? 128000;
+          return ResolvedFastStream(
+            url: url,
+            bitrate: bitrate,
+            container: 'mp4',
+            source: '${clientName}_AUDIO140',
+            contentLength: clen,
+          );
+        }
+      }
+
+      // 2. Fallback to muxed MP4 (itag 18) in the exact same response
       final formats = streamingData['formats'];
       if (formats is List) {
         Map? bestMuxed;
@@ -291,22 +333,60 @@ class YoutubeStreamService {
         }
         if (bestMuxed != null) {
           final url = bestMuxed['url'].toString();
-          final clen = int.tryParse(bestMuxed['contentLength']?.toString() ?? '') ??
-              _extractContentLengthFromUrl(url);
+          final clen =
+              int.tryParse(bestMuxed['contentLength']?.toString() ?? '') ??
+                  _extractContentLengthFromUrl(url);
           final bitrate = (bestMuxed['bitrate'] as num?)?.toInt() ?? 192000;
           return ResolvedFastStream(
             url: url,
             bitrate: bitrate,
             container: 'mp4',
-            source: 'ANDROID20_FULL',
+            source: '${clientName}_FULL',
             contentLength: clen,
           );
         }
       }
     } catch (e) {
-      debugPrint('[YoutubeStream] Direct ANDROID_20 failed ($videoId): $e');
+      debugPrint('[YoutubeStream] Direct $clientName failed ($videoId): $e');
     }
     return null;
+  }
+
+  Future<ResolvedFastStream?> _resolveDirectInnerTubeMuxed(String videoId) async {
+    final completer = Completer<ResolvedFastStream?>();
+    int pending = 2;
+
+    void finishOne(ResolvedFastStream? res) {
+      if (res != null && res.url.isNotEmpty && !completer.isCompleted) {
+        completer.complete(res);
+        return;
+      }
+      pending--;
+      if (pending == 0 && !completer.isCompleted) {
+        completer.complete(null);
+      }
+    }
+
+    unawaited(
+      _queryInnerTubeDirect(
+        videoId: videoId,
+        clientName: 'ANDROID',
+        clientVersion: '20.10.38',
+        userAgent: android20UserAgent,
+        androidSdkVersion: 34,
+      ).then(finishOne),
+    );
+
+    unawaited(
+      _queryInnerTubeDirect(
+        videoId: videoId,
+        clientName: 'IOS',
+        clientVersion: '19.29.1',
+        userAgent: 'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)',
+      ).then(finishOne),
+    );
+
+    return completer.future;
   }
 
   Future<ResolvedFastStream?> _extractSingleClientAudioMp4(
