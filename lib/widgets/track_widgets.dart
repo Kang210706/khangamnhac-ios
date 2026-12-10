@@ -41,7 +41,7 @@ class ArtworkImage extends StatelessWidget {
     final int? computedCache = useOriginalCache
         ? null
         : (memCacheSize ?? 256);
-    final upgradeSize = (highQuality || size >= 120) ? 1400 : 800;
+    final upgradeSize = (highQuality || size >= 120) ? 1200 : 600;
     final resolved = HighResArtworkHelper.upgrade(url, size: upgradeSize);
     final chain = HighResArtworkHelper.fallbackChain(resolved);
     final fq = (highQuality || size > 48) ? FilterQuality.high : FilterQuality.medium;
