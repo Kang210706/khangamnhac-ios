@@ -1,18 +1,19 @@
 import '../models/music_models.dart';
 
 class HighResArtworkHelper {
-  static String upgrade(String url, {int size = 1200}) {
+  static String upgrade(String url, {int size = 1400}) {
     final trimmed = url.trim();
     if (trimmed.isEmpty) return kFallbackArtwork;
 
     if (trimmed.contains('lh3.googleusercontent.com') ||
         trimmed.contains('yt3.ggpht.com')) {
-      final replacedWh = trimmed.replaceAllMapped(
+      final base = trimmed.split('?').first;
+      final replacedWh = base.replaceAllMapped(
         RegExp(r'=(?:w\d+-h\d+|s\d+)[^/?#]*'),
         (_) => '=w$size-h$size-l95-rj',
       );
-      if (replacedWh != trimmed) return replacedWh;
-      return '$trimmed=w$size-h$size-l95-rj';
+      if (replacedWh != base) return replacedWh;
+      return '$base=w$size-h$size-l95-rj';
     }
 
     final ytWebp = RegExp(
@@ -20,7 +21,7 @@ class HighResArtworkHelper {
     ).firstMatch(trimmed);
     if (ytWebp != null) {
       final vid = ytWebp.group(1)!;
-      final targetFile = size >= 480 ? 'maxresdefault.jpg' : 'sddefault.jpg';
+      final targetFile = size >= 300 ? 'maxresdefault.jpg' : 'sddefault.jpg';
       return 'https://i.ytimg.com/vi/$vid/$targetFile';
     }
 
@@ -29,29 +30,34 @@ class HighResArtworkHelper {
     ).firstMatch(trimmed);
     if (ytImg != null) {
       final vid = ytImg.group(1)!;
-      final targetFile = size >= 480 ? 'maxresdefault.jpg' : 'sddefault.jpg';
+      final targetFile = size >= 300 ? 'maxresdefault.jpg' : 'sddefault.jpg';
       return 'https://i.ytimg.com/vi/$vid/$targetFile';
     }
 
     if (trimmed.contains('mzstatic.com')) {
       return trimmed.replaceAllMapped(
-        RegExp(r'/\d+x\d+bb\.'),
-        (_) => '/${size}x${size}bb.',
+        RegExp(r'/\d+x\d+[a-z0-9-]*\.(?:jpg|jpeg|png|webp)', caseSensitive: false),
+        (_) => '/${size}x${size}bb.jpg',
       );
     }
 
     if (trimmed.contains('sndcdn.com')) {
-      return trimmed
-          .replaceAll(
-            RegExp(r'-(?:large|badge|small|tiny|mini|crop|t\d+x\d+)\.'),
-            '-t500x500.',
-          );
+      return trimmed.replaceAll(
+        RegExp(r'-(?:large|badge|small|tiny|mini|crop|t\d+x\d+)\.'),
+        '-t1080x1080.',
+      );
     }
 
     return trimmed;
   }
 
   static List<String> fallbackChain(String resolvedUrl) {
+    if (resolvedUrl.contains('-t1080x1080.')) {
+      return [
+        resolvedUrl.replaceFirst('-t1080x1080.', '-t500x500.'),
+        resolvedUrl.replaceFirst('-t1080x1080.', '-large.'),
+      ];
+    }
     if (resolvedUrl.contains('maxresdefault.jpg')) {
       return [
         resolvedUrl.replaceFirst('maxresdefault.jpg', 'hq720.jpg'),

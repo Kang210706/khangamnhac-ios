@@ -201,6 +201,25 @@ class YoutubeStreamService {
 
     final audioOnly = manifest.audioOnly.toList();
     if (audioOnly.isNotEmpty) {
+      if (!lowEndMode) {
+        final preferred = audioOnly
+            .where((s) =>
+                s.container.name.toLowerCase() == 'mp4' ||
+                (Platform.isAndroid &&
+                    s.container.name.toLowerCase() == 'webm'))
+            .toList();
+        if (preferred.isNotEmpty) {
+          preferred.sort((a, b) {
+            final cmp = b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond);
+            if (cmp != 0) return cmp;
+            final aOpus = a.container.name.toLowerCase() == 'webm' ? 1 : 0;
+            final bOpus = b.container.name.toLowerCase() == 'webm' ? 1 : 0;
+            return bOpus.compareTo(aOpus);
+          });
+          return preferred.first;
+        }
+        return audioOnly.withHighestBitrate();
+      }
       final targetBps = NetworkSpeedEstimator.instance
           .targetMaxBitrateBps(lowEndMode: lowEndMode);
       // Prefer Opus (webm) or AAC (mp4) adaptively within target bitrate budget
@@ -273,6 +292,58 @@ class YoutubeStreamService {
 
       final streamingData = data['streamingData'];
       if (streamingData is! Map) return null;
+
+      final adaptive = streamingData['adaptiveFormats'];
+      if (adaptive is List) {
+        final audioCandidates = <Map>[];
+        for (final raw in adaptive) {
+          if (raw is! Map) continue;
+          final url = (raw['url'] ?? '').toString();
+          if (url.isEmpty) continue;
+          final mime = (raw['mimeType'] ?? '').toString().toLowerCase();
+          if (mime.startsWith('audio/')) {
+            if (!Platform.isAndroid && !mime.contains('audio/mp4')) continue;
+            audioCandidates.add(raw);
+          }
+        }
+        if (audioCandidates.isNotEmpty) {
+          audioCandidates.sort((a, b) {
+            final aRate = (a['averageBitrate'] as num?)?.toInt() ??
+                (a['bitrate'] as num?)?.toInt() ??
+                0;
+            final bRate = (b['averageBitrate'] as num?)?.toInt() ??
+                (b['bitrate'] as num?)?.toInt() ??
+                0;
+            if (bRate != aRate) return bRate.compareTo(aRate);
+            final aOpus =
+                (a['mimeType'] ?? '').toString().toLowerCase().contains('opus')
+                    ? 1
+                    : 0;
+            final bOpus =
+                (b['mimeType'] ?? '').toString().toLowerCase().contains('opus')
+                    ? 1
+                    : 0;
+            return bOpus.compareTo(aOpus);
+          });
+          final best = audioCandidates.first;
+          final url = best['url'].toString();
+          final mime = (best['mimeType'] ?? '').toString().toLowerCase();
+          final clen =
+              int.tryParse(best['contentLength']?.toString() ?? '') ??
+                  _extractContentLengthFromUrl(url);
+          final bitrate = (best['averageBitrate'] as num?)?.toInt() ??
+              (best['bitrate'] as num?)?.toInt() ??
+              160000;
+          final isWebm = mime.contains('webm') || mime.contains('opus');
+          return ResolvedFastStream(
+            url: url,
+            bitrate: bitrate,
+            container: isWebm ? 'webm' : 'mp4',
+            source: 'ANDROID20_HQ_AUDIO',
+            contentLength: clen,
+          );
+        }
+      }
 
       final formats = streamingData['formats'];
       if (formats is List) {
