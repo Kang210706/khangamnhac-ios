@@ -93,6 +93,20 @@ class LocalHybridAudioProxy {
     }
   }
 
+  Map<String, String> _buildUpstreamHeaders(
+    String url, [
+    Map<String, String>? baseHeaders,
+  ]) {
+    final clientParam = Uri.tryParse(url)?.queryParameters['c'] ?? '';
+    final defaultHeaders = clientParam == 'IOS'
+        ? YoutubeStreamService.iosPlaybackHeaders
+        : upstreamHeaders;
+    return {
+      ...defaultHeaders,
+      if (baseHeaders != null) ...baseHeaders,
+    };
+  }
+
   void registerStream({
     required String streamKey,
     required Track track,
@@ -106,11 +120,7 @@ class LocalHybridAudioProxy {
       url: url,
       contentLength: contentLength,
       mimeType: mimeType,
-      headers: {
-        ...upstreamHeaders,
-        if (headers != null) ...headers,
-        'User-Agent': androidYoutubeUserAgent,
-      },
+      headers: _buildUpstreamHeaders(url, headers),
     );
   }
 
@@ -187,8 +197,8 @@ class LocalHybridAudioProxy {
   ) async {
     try {
       final req = await _httpClient.getUrl(Uri.parse(upstreamUrl));
-      headers.forEach((k, v) => req.headers.set(k, v));
-      req.headers.set('User-Agent', androidYoutubeUserAgent);
+      _buildUpstreamHeaders(upstreamUrl, headers)
+          .forEach((k, v) => req.headers.set(k, v));
       req.headers.set('Range', 'bytes=0-1');
       final res = await req.close();
       final total =
@@ -314,11 +324,6 @@ class LocalHybridAudioProxy {
       String upstreamUrl = meta?.url ?? '';
       int totalLen = meta?.contentLength ?? 0;
       String mimeType = meta?.mimeType ?? 'audio/mp4';
-      final Map<String, String> reqHeaders = {
-        ...upstreamHeaders,
-        if (meta != null) ...meta.headers,
-        'User-Agent': androidYoutubeUserAgent,
-      };
 
       if (upstreamUrl.isEmpty && head != null && head.isUrlValid) {
         upstreamUrl = head.upstreamUrl;
@@ -328,13 +333,15 @@ class LocalHybridAudioProxy {
 
       if (upstreamUrl.isEmpty) {
         final CachedStreamEntry? resolved = meta != null
-            ? await YoutubeStreamService.instance.resolveStreamEntry(meta.track)
+            ? await YoutubeStreamService.instance
+                .resolveStreamEntry(meta.track, preferMuxed: true)
             : await YoutubeStreamService.instance.resolveStreamEntry(
                 Track(
                   id: streamKey,
                   title: streamKey,
                   artist: 'YouTube Music',
                 ),
+                preferMuxed: true,
               );
         if (resolved == null || resolved.url.isEmpty) {
           res.statusCode = HttpStatus.notFound;
@@ -345,6 +352,9 @@ class LocalHybridAudioProxy {
         if (totalLen <= 0) totalLen = resolved.contentLength;
         mimeType = resolved.container == 'webm' ? 'audio/webm' : 'audio/mp4';
       }
+
+      Map<String, String> reqHeaders =
+          _buildUpstreamHeaders(upstreamUrl, meta?.headers);
 
       if (totalLen <= 0 && head != null && head.contentLength > 0) {
         totalLen = head.contentLength;
@@ -399,6 +409,7 @@ class LocalHybridAudioProxy {
       }));
 
       int cursor = start;
+      bool recovered403 = false;
 
       if (head != null && cursor < head.bytes.length) {
         final headEnd = targetEnd >= 0
@@ -422,7 +433,6 @@ class LocalHybridAudioProxy {
         try {
           upstreamReq = await _httpClient.getUrl(Uri.parse(upstreamUrl));
           reqHeaders.forEach((k, v) => upstreamReq!.headers.set(k, v));
-          upstreamReq.headers.set('User-Agent', androidYoutubeUserAgent);
           upstreamReq.headers.set('Connection', 'keep-alive');
           upstreamReq.headers.set('Range', 'bytes=$cursor-$chunkEnd');
 
@@ -433,6 +443,38 @@ class LocalHybridAudioProxy {
           final upstreamRes = await upstreamReq.close();
           if (upstreamRes.statusCode >= 400) {
             await upstreamRes.drain<void>();
+            if (!recovered403 &&
+                (upstreamRes.statusCode == 403 ||
+                    upstreamRes.statusCode == 410)) {
+              recovered403 = true;
+              final refreshed = await YoutubeStreamService.instance
+                  .resolveStreamEntry(
+                meta?.track ??
+                    Track(
+                      id: streamKey,
+                      title: streamKey,
+                      artist: 'YouTube Music',
+                    ),
+                forceRefresh: true,
+                preferMuxed: true,
+              );
+              if (refreshed != null && refreshed.url.isNotEmpty) {
+                upstreamUrl = refreshed.url;
+                reqHeaders = _buildUpstreamHeaders(upstreamUrl);
+                if (meta != null) {
+                  _registry[streamKey] = _RegisteredStreamMeta(
+                    track: meta.track,
+                    url: upstreamUrl,
+                    contentLength: refreshed.contentLength > 0
+                        ? refreshed.contentLength
+                        : totalLen,
+                    mimeType: mimeType,
+                    headers: reqHeaders,
+                  );
+                }
+                continue;
+              }
+            }
             break;
           }
 

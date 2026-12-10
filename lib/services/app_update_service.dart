@@ -54,8 +54,8 @@ class AppUpdateService {
   AppUpdateService._();
   static final AppUpdateService instance = AppUpdateService._();
 
-  static const String currentVersion = '3.4.0';
-  static const int currentBuildNumber = 9;
+  static const String currentVersion = '3.5.0';
+  static const int currentBuildNumber = 10;
   static const String versionFeedUrl =
       'https://khangmusic-web.vercel.app/version.json';
   static const String altStoreSourceUrl =

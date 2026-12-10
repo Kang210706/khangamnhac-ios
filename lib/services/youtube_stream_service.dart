@@ -91,18 +91,35 @@ class YoutubeStreamService {
     return null;
   }
 
+  static const Set<String> _cutoffAdaptiveItags = {
+    '140',
+    '139',
+    '251',
+    '250',
+    '249',
+  };
+
+  static bool isAdaptiveCutoffUrl(String url) {
+    final itag = Uri.tryParse(url)?.queryParameters['itag'];
+    return itag != null && _cutoffAdaptiveItags.contains(itag);
+  }
+
   CachedStreamEntry? getCachedEntryByVideoIdSync(String videoId) {
     if (videoId.isEmpty) return null;
     final memEntry = _memoryUrlCache[videoId];
     if (memEntry != null) {
-      if (memEntry.isValid) return memEntry;
+      if (memEntry.isValid && !isAdaptiveCutoffUrl(memEntry.url)) {
+        return memEntry;
+      }
       _memoryUrlCache.remove(videoId);
     }
 
     final diskEntry = HiveCacheService.getValidStreamUrl(videoId);
     if (diskEntry != null) {
-      _memoryUrlCache[videoId] = diskEntry;
-      return diskEntry;
+      if (!isAdaptiveCutoffUrl(diskEntry.url)) {
+        _memoryUrlCache[videoId] = diskEntry;
+        return diskEntry;
+      }
     }
     return null;
   }
@@ -282,7 +299,40 @@ class YoutubeStreamService {
       final streamingData = data['streamingData'];
       if (streamingData is! Map) return null;
 
-      // 1. Prefer lightweight audio-only M4A (itag 140) for fastest initial load
+      // 1. Always prefer progressive muxed MP4 (itag 18) FIRST — adaptiveFormats
+      // (itag 140/251) hit YouTube's ~40s HTTP 403 PoToken cutoff on mobile clients.
+      final formats = streamingData['formats'];
+      if (formats is List) {
+        Map? bestMuxed;
+        for (final raw in formats) {
+          if (raw is! Map) continue;
+          final url = (raw['url'] ?? '').toString();
+          if (url.isEmpty) continue;
+          final mime = (raw['mimeType'] ?? '').toString().toLowerCase();
+          final itag = (raw['itag'] as num?)?.toInt() ?? 0;
+          if (itag == 18 || mime.contains('mp4')) {
+            bestMuxed = raw;
+            if (itag == 18) break;
+          }
+          bestMuxed ??= raw;
+        }
+        if (bestMuxed != null) {
+          final url = bestMuxed['url'].toString();
+          final clen =
+              int.tryParse(bestMuxed['contentLength']?.toString() ?? '') ??
+                  _extractContentLengthFromUrl(url);
+          final bitrate = (bestMuxed['bitrate'] as num?)?.toInt() ?? 192000;
+          return ResolvedFastStream(
+            url: url,
+            bitrate: bitrate,
+            container: 'mp4',
+            source: '${clientName}_FULL',
+            contentLength: clen,
+          );
+        }
+      }
+
+      // 2. Fallback to adaptive audio-only M4A only if progressive formats are absent
       final adaptiveFormats = streamingData['adaptiveFormats'];
       if (adaptiveFormats is List) {
         Map? bestAudio;
@@ -310,38 +360,6 @@ class YoutubeStreamService {
             bitrate: bitrate,
             container: 'mp4',
             source: '${clientName}_AUDIO140',
-            contentLength: clen,
-          );
-        }
-      }
-
-      // 2. Fallback to muxed MP4 (itag 18) in the exact same response
-      final formats = streamingData['formats'];
-      if (formats is List) {
-        Map? bestMuxed;
-        for (final raw in formats) {
-          if (raw is! Map) continue;
-          final url = (raw['url'] ?? '').toString();
-          if (url.isEmpty) continue;
-          final mime = (raw['mimeType'] ?? '').toString().toLowerCase();
-          final itag = (raw['itag'] as num?)?.toInt() ?? 0;
-          if (itag == 18 || mime.contains('mp4')) {
-            bestMuxed = raw;
-            if (itag == 18) break;
-          }
-          bestMuxed ??= raw;
-        }
-        if (bestMuxed != null) {
-          final url = bestMuxed['url'].toString();
-          final clen =
-              int.tryParse(bestMuxed['contentLength']?.toString() ?? '') ??
-                  _extractContentLengthFromUrl(url);
-          final bitrate = (bestMuxed['bitrate'] as num?)?.toInt() ?? 192000;
-          return ResolvedFastStream(
-            url: url,
-            bitrate: bitrate,
-            container: 'mp4',
-            source: '${clientName}_FULL',
             contentLength: clen,
           );
         }
@@ -421,7 +439,7 @@ class YoutubeStreamService {
 
           final picked = _pickMp4AudioStream(
             manifest,
-            preferMuxed: preferMuxed,
+            preferMuxed: true,
           );
           if (picked == null) return;
 
