@@ -36,28 +36,51 @@ private final class PhotoSaveHandler: NSObject {
   }
 }
 
-// MARK: - Native iOS Real-Time DSP Engine (MTAudioProcessingTap)
+// MARK: - Native iOS Real-Time DSP Engine (Zero-Allocation RT-Safe MTAudioProcessingTap)
 
-private struct KhangDspParams {
+private struct KhangDspSnapshot {
+  var b0: Float = 0.0
+  var b1: Float = 0.0
+  var b2: Float = 0.0
+  var b3: Float = 0.0
+  var b4: Float = 0.0
+  var b5: Float = 0.0
+  var b6: Float = 0.0
+  var b7: Float = 0.0
+  var b8: Float = 0.0
+  var b9: Float = 0.0
   var eqEnabled: Bool = false
-  var eqBands: [Double] = Array(repeating: 0.0, count: 10)
   var reverbEnabled: Bool = false
-  var reverbMode: String = "room" // "room" | "hall" | "plate"
-  var bassBoost: Int = 0 // 0..1000
+  var reverbModeCode: Int32 = 0 // 0=room, 1=hall, 2=plate
+  var bassBoostNorm: Float = 0.0
   var audio8DEnabled: Bool = false
-  var loudnessGainMb: Int = 0 // 0..600
-  var generation: Int = 0
+  var preampLinear: Float = 1.0
+  var generation: Int32 = 0
+  var hasAnyActive: Bool = false
 
-  var hasAnyActive: Bool {
-    return eqEnabled || reverbEnabled || bassBoost > 0 || audio8DEnabled || loudnessGainMb > 0
+  @inline(__always)
+  func band(_ idx: Int) -> Float {
+    switch idx {
+    case 0: return b0
+    case 1: return b1
+    case 2: return b2
+    case 3: return b3
+    case 4: return b4
+    case 5: return b5
+    case 6: return b6
+    case 7: return b7
+    case 8: return b8
+    default: return b9
+    }
   }
 }
 
 private final class KhangIosDspCenter {
   static let shared = KhangIosDspCenter()
   private var lock = os_unfair_lock_s()
-  private var params = KhangDspParams()
-  private var tapActiveCount = 0
+  private var snapshotState = KhangDspSnapshot()
+  private var tapActiveCount: Int = 0
+  weak var currentItem: AVPlayerItem?
 
   private init() {}
 
@@ -70,44 +93,78 @@ private final class KhangIosDspCenter {
     audio8DEnabled: Bool,
     loudnessGainMb: Int
   ) -> [String: Any] {
-    os_unfair_lock_lock(&lock)
-    params.eqEnabled = eqEnabled
-    params.eqBands = (0..<10).map { idx in
+    func clampBand(_ idx: Int) -> Float {
       let raw = idx < eqBands.count ? eqBands[idx] : 0.0
-      return max(-12.0, min(12.0, raw))
+      return Float(max(-12.0, min(12.0, raw)))
     }
-    params.reverbEnabled = reverbEnabled
-    params.reverbMode = (reverbMode == "hall" || reverbMode == "plate") ? reverbMode : "room"
-    params.bassBoost = max(0, min(1000, bassBoost))
-    params.audio8DEnabled = audio8DEnabled
-    params.loudnessGainMb = max(0, min(600, loudnessGainMb))
-    params.generation &+= 1
-    let active = tapActiveCount > 0
+
+    let clampedBass = max(0, min(1000, bassBoost))
+    let clampedLoud = max(0, min(600, loudnessGainMb))
+    let modeCode: Int32 = reverbMode == "hall" ? 1 : (reverbMode == "plate" ? 2 : 0)
+    let activeNow = eqEnabled || reverbEnabled || clampedBass > 0 || audio8DEnabled || clampedLoud > 0
+
+    os_unfair_lock_lock(&lock)
+    snapshotState.b0 = clampBand(0)
+    snapshotState.b1 = clampBand(1)
+    snapshotState.b2 = clampBand(2)
+    snapshotState.b3 = clampBand(3)
+    snapshotState.b4 = clampBand(4)
+    snapshotState.b5 = clampBand(5)
+    snapshotState.b6 = clampBand(6)
+    snapshotState.b7 = clampBand(7)
+    snapshotState.b8 = clampBand(8)
+    snapshotState.b9 = clampBand(9)
+    snapshotState.eqEnabled = eqEnabled
+    snapshotState.reverbEnabled = reverbEnabled
+    snapshotState.reverbModeCode = modeCode
+    snapshotState.bassBoostNorm = Float(clampedBass) / 1000.0
+    snapshotState.audio8DEnabled = audio8DEnabled
+    snapshotState.preampLinear = Float(pow(10.0, (Double(clampedLoud) / 100.0) / 20.0))
+    snapshotState.hasAnyActive = activeNow
+    snapshotState.generation &+= 1
+    let attached = tapActiveCount > 0
+    let itemToAttach = activeNow ? currentItem : nil
     os_unfair_lock_unlock(&lock)
+
+    if let item = itemToAttach {
+      DispatchQueue.main.async {
+        khangAttachItemTapObserver(item, forceInstallNow: true)
+      }
+    }
 
     return [
       "ok": true,
-      "attached": active,
+      "attached": attached,
       "eqActive": eqEnabled,
       "reverbActive": reverbEnabled || audio8DEnabled,
-      "bassActive": bassBoost > 0,
-      "loudnessActive": loudnessGainMb > 0,
+      "bassActive": clampedBass > 0,
+      "loudnessActive": clampedLoud > 0,
       "audio8DLfoActive": audio8DEnabled,
     ]
   }
 
   func reset() {
     os_unfair_lock_lock(&lock)
-    params = KhangDspParams()
-    params.generation &+= 1
+    snapshotState = KhangDspSnapshot()
+    snapshotState.generation &+= 1
     os_unfair_lock_unlock(&lock)
   }
 
-  func snapshot() -> KhangDspParams {
+  @inline(__always)
+  func trySnapshot(fallback: KhangDspSnapshot) -> KhangDspSnapshot {
+    if os_unfair_lock_trylock(&lock) {
+      let copy = snapshotState
+      os_unfair_lock_unlock(&lock)
+      return copy
+    }
+    return fallback
+  }
+
+  func isAnyEffectActive() -> Bool {
     os_unfair_lock_lock(&lock)
-    let copy = params
+    let active = snapshotState.hasAnyActive
     os_unfair_lock_unlock(&lock)
-    return copy
+    return active
   }
 
   func incrementTapCount() {
@@ -193,7 +250,7 @@ private final class CombFilter {
   private var buffer: [Float]
   private var index: Int = 0
   private var filterStore: Float = 0.0
-  var feedback: Float = 0.72
+  var feedback: Float = 0.78
   var damp1: Float = 0.25
   var damp2: Float = 0.75
 
@@ -251,8 +308,8 @@ private final class KhangIosDspProcessor {
   private var allpassesL: [AllpassFilter] = []
   private var allpassesR: [AllpassFilter] = []
 
-  private var lastGeneration: Int = -1
-  private var cachedParams = KhangDspParams()
+  private var lastGeneration: Int32 = -1
+  private var cachedSnapshot = KhangDspSnapshot()
   private var lfoPhase: Double = 0.0
 
   func prepare(sampleRate: Double, channels: Int, isFloat: Bool, isNonInterleaved: Bool) {
@@ -274,33 +331,34 @@ private final class KhangIosDspProcessor {
     lastGeneration = -1
   }
 
-  private func syncIfNeeded(_ p: KhangDspParams) {
+  @inline(__always)
+  private func syncIfNeeded(_ p: KhangDspSnapshot) {
     if p.generation == lastGeneration { return }
     lastGeneration = p.generation
-    cachedParams = p
+    cachedSnapshot = p
 
     for i in 0..<10 {
-      let gain = p.eqEnabled ? p.eqBands[i] : 0.0
+      let gain = p.eqEnabled ? Double(p.band(i)) : 0.0
       eqLeft[i].setPeaking(freq: Self.eqFreqs[i], gainDb: gain, q: 1.41, sampleRate: sampleRate)
       eqRight[i].setPeaking(freq: Self.eqFreqs[i], gainDb: gain, q: 1.41, sampleRate: sampleRate)
     }
 
-    let bassDb = (Double(p.bassBoost) / 1000.0) * 12.0
+    let bassDb = Double(p.bassBoostNorm) * 12.0
     bassLeft.setLowShelf(freq: 100.0, gainDb: bassDb, sampleRate: sampleRate)
     bassRight.setLowShelf(freq: 100.0, gainDb: bassDb, sampleRate: sampleRate)
 
     let feedback: Float
     let damp: Float
-    switch p.reverbMode {
-    case "hall":
+    switch p.reverbModeCode {
+    case 1: // hall
       feedback = 0.89
       damp = 0.16
-    case "plate":
+    case 2: // plate
       feedback = 0.84
       damp = 0.08
-    default:
-      feedback = p.reverbEnabled ? 0.78 : 0.60
-      damp = 0.25
+    default: // room
+      feedback = p.reverbEnabled ? 0.78 : 0.62
+      damp = 0.24
     }
     for c in combsL {
       c.feedback = feedback
@@ -316,21 +374,21 @@ private final class KhangIosDspProcessor {
 
   func processBufferList(_ bufferList: UnsafeMutablePointer<AudioBufferList>, frameCount: Int) {
     if !isFloat || frameCount <= 0 { return }
-    let p = KhangIosDspCenter.shared.snapshot()
+    let p = KhangIosDspCenter.shared.trySnapshot(fallback: cachedSnapshot)
     syncIfNeeded(p)
     if !p.hasAnyActive { return }
 
     let abl = UnsafeMutableAudioBufferListPointer(bufferList)
     guard abl.count > 0 else { return }
 
-    let preamp = Float(pow(10.0, (Double(p.loudnessGainMb) / 100.0) / 20.0))
+    let preamp = p.preampLinear
     let useReverb = p.reverbEnabled || p.audio8DEnabled
     let wetMix: Float
     if p.reverbEnabled {
-      switch p.reverbMode {
-      case "hall": wetMix = 0.62
-      case "plate": wetMix = 0.52
-      default: wetMix = 0.38
+      switch p.reverbModeCode {
+      case 1: wetMix = 0.68
+      case 2: wetMix = 0.56
+      default: wetMix = 0.42
       }
     } else if p.audio8DEnabled {
       wetMix = 0.24
@@ -339,6 +397,7 @@ private final class KhangIosDspProcessor {
     }
     let dryMix: Float = 1.0 - wetMix * 0.40
     let lfoStep = (2.0 * Double.pi * 0.16) / sampleRate
+    let hasBass = p.bassBoostNorm > 0.001
 
     if isNonInterleaved && abl.count >= 2,
        let ptrL = abl[0].mData?.assumingMemoryBound(to: Float.self),
@@ -353,7 +412,7 @@ private final class KhangIosDspProcessor {
             r = eqRight[b].process(r)
           }
         }
-        if p.bassBoost > 0 {
+        if hasBass {
           l = bassLeft.process(l)
           r = bassRight.process(r)
         }
@@ -362,7 +421,7 @@ private final class KhangIosDspProcessor {
         var fr = Float(r) * preamp
 
         if useReverb && combsL.count == 4 && allpassesL.count == 2 {
-          let monoIn = (fl + fr) * 0.22
+          let monoIn = (fl + fr) * 0.25
           var revL: Float = 0.0
           var revR: Float = 0.0
           for idx in 0..<4 {
@@ -402,7 +461,7 @@ private final class KhangIosDspProcessor {
             r = eqRight[b].process(r)
           }
         }
-        if p.bassBoost > 0 {
+        if hasBass {
           l = bassLeft.process(l)
           r = bassRight.process(r)
         }
@@ -411,7 +470,7 @@ private final class KhangIosDspProcessor {
         var fr = Float(r) * preamp
 
         if useReverb && combsL.count == 4 && allpassesL.count == 2 {
-          let monoIn = (fl + fr) * 0.22
+          let monoIn = (fl + fr) * 0.25
           var revL: Float = 0.0
           var revR: Float = 0.0
           for idx in 0..<4 {
@@ -443,10 +502,10 @@ private final class KhangIosDspProcessor {
         if p.eqEnabled {
           for b in 0..<10 { m = eqLeft[b].process(m) }
         }
-        if p.bassBoost > 0 { m = bassLeft.process(m) }
+        if hasBass { m = bassLeft.process(m) }
         var fm = Float(m) * preamp
         if useReverb && combsL.count == 4 && allpassesL.count == 2 {
-          let monoIn = fm * 0.22
+          let monoIn = fm * 0.25
           var rev: Float = 0.0
           for idx in 0..<4 { rev += combsL[idx].process(monoIn) }
           rev = allpassesL[1].process(allpassesL[0].process(rev))
@@ -515,28 +574,25 @@ private final class KhangItemTapInstaller: NSObject {
   init(item: AVPlayerItem) {
     super.init()
     statusObs = item.observe(\.status, options: [.initial, .new]) { [weak self] playerItem, _ in
-      guard let self = self, !self.attached else { return }
-      if playerItem.status == .readyToPlay {
-        self.tryInstallTap(on: playerItem)
-      }
+      self?.tryInstallTap(on: playerItem)
     }
     tracksObs = item.observe(\.tracks, options: [.initial, .new]) { [weak self] playerItem, _ in
-      guard let self = self, !self.attached else { return }
-      self.tryInstallTap(on: playerItem)
+      self?.tryInstallTap(on: playerItem)
     }
   }
 
-  private func tryInstallTap(on item: AVPlayerItem) {
+  func tryInstallTap(on item: AVPlayerItem) {
     guard !attached, item.audioMix == nil else { return }
-    let track = item.tracks.compactMap({ $0.assetTrack }).first(where: { $0.mediaType == .audio })
-      ?? item.asset.tracks(withMediaType: .audio).first
-    guard let audioTrack = track else { return }
+    guard KhangIosDspCenter.shared.isAnyEffectActive() else { return }
+    guard item.status == .readyToPlay else { return }
+    guard let audioTrack = item.tracks
+      .compactMap({ $0.assetTrack })
+      .first(where: { $0.mediaType == .audio }) else { return }
     attached = true
     installTap(on: item, track: audioTrack)
   }
 
   private func installTap(on item: AVPlayerItem, track: AVAssetTrack) {
-
     let context = KhangTapContext()
     var callbacks = MTAudioProcessingTapCallbacks(
       version: kMTAudioProcessingTapCallbacksVersion_0,
@@ -568,9 +624,15 @@ private final class KhangItemTapInstaller: NSObject {
   }
 }
 
-private func khangAttachItemTapObserver(_ item: AVPlayerItem?) {
+private func khangAttachItemTapObserver(_ item: AVPlayerItem?, forceInstallNow: Bool = false) {
   guard let item = item else { return }
-  if objc_getAssociatedObject(item, &khangPlayerObserverKey) != nil { return }
+  KhangIosDspCenter.shared.currentItem = item
+  if let existing = objc_getAssociatedObject(item, &khangPlayerObserverKey) as? KhangItemTapInstaller {
+    if forceInstallNow {
+      existing.tryInstallTap(on: item)
+    }
+    return
+  }
   let installer = KhangItemTapInstaller(item: item)
   objc_setAssociatedObject(
     item,
@@ -578,6 +640,9 @@ private func khangAttachItemTapObserver(_ item: AVPlayerItem?) {
     installer,
     .OBJC_ASSOCIATION_RETAIN_NONATOMIC
   )
+  if forceInstallNow {
+    installer.tryInstallTap(on: item)
+  }
 }
 
 extension AVPlayer {

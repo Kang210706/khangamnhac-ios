@@ -1,7 +1,7 @@
 name: khangamnhac_mobile
 description: "Khang Music iOS & Mobile Flutter App"
 publish_to: 'none'
-version: 3.1.0+4
+version: 3.3.0+8
 
 environment:
   sdk: ^3.10.0

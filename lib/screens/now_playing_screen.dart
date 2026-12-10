@@ -183,6 +183,9 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
     final transitionDir = ref.watch(
       appStateProvider.select((s) => s.trackTransitionDirection),
     );
+    final transitionDurationMs = ref.watch(
+      appStateProvider.select((s) => s.trackTransitionDurationMs),
+    );
     final isPlaying = ref.watch(isPlayingProvider);
     final isBuffering = ref.watch(isBufferingProvider);
     final isLoadingStream = ref.watch(
@@ -434,6 +437,10 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                                 laserHeight: 2.5,
                                                 direction: transitionDir,
                                                 accentColor: p.accent,
+                                                transitionDuration: Duration(
+                                                  milliseconds:
+                                                      transitionDurationMs,
+                                                ),
                                               ),
                                             ),
                                           ),

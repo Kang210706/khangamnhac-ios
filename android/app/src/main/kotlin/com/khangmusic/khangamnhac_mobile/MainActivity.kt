@@ -139,11 +139,13 @@ class MainActivity : AudioServiceActivity() {
         var virtualizerActive = false
         var loudnessActive = false
 
-        // 1. True 10-band DynamicsProcessing PreEq + Bass Shelf + Limiter + 8D Panning Host (API 28+)
+        // 1. True 10-band DynamicsProcessing PreEq + PostEq + Bass Shelf + Limiter + 8D Panning Host (API 28+)
         val preEqActive = eqEnabled || bassBoostStrength > 0
+        val postEqActive = reverbEnabled || audio8DEnabled
         val needDp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
-            (preEqActive || loudnessGainMb > 0 || audio8DEnabled)
+            (preEqActive || postEqActive || loudnessGainMb > 0)
         var preEqReadback = false
+        var postEqReadback = false
         var band0Db = 0f
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             try {
@@ -155,8 +157,8 @@ class MainActivity : AudioServiceActivity() {
                         10,
                         false,
                         0,
-                        false,
-                        0,
+                        true,
+                        10,
                         true
                     ).build()
                     fx.dynamicsProcessing = DynamicsProcessing(100, sessionId, config)
@@ -188,6 +190,33 @@ class MainActivity : AudioServiceActivity() {
                     }
                     dp.setPreEqAllChannelsTo(preEq)
 
+                    val postEq = DynamicsProcessing.Eq(true, postEqActive, 10)
+                    val revContour: FloatArray = when {
+                        reverbEnabled && reverbMode == "hall" ->
+                            floatArrayOf(2.5f, 3.0f, 2.5f, 1.5f, 0.5f, -0.5f, -1.5f, -2.5f, -3.5f, -4.5f)
+                        reverbEnabled && reverbMode == "plate" ->
+                            floatArrayOf(0.5f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f, 3.0f, 2.0f, 1.0f, 0.0f)
+                        reverbEnabled ->
+                            floatArrayOf(1.5f, 2.0f, 1.5f, 1.0f, 0.5f, 0.0f, -0.8f, -1.5f, -2.2f, -3.0f)
+                        else -> FloatArray(10) { 0f }
+                    }
+                    for (b in 0 until 10) {
+                        var gain = revContour[b]
+                        if (audio8DEnabled) {
+                            gain += when (b) {
+                                7 -> -2.0f
+                                8 -> -3.0f
+                                9 -> -3.5f
+                                else -> 0f
+                            }
+                        }
+                        val pBand = postEq.getBand(b)
+                        pBand.isEnabled = postEqActive
+                        pBand.cutoffFrequency = DP_CUTOFFS_HZ[b]
+                        pBand.gain = gain.coerceIn(-15f, 15f)
+                    }
+                    dp.setPostEqAllChannelsTo(postEq)
+
                     val limiter = DynamicsProcessing.Limiter(
                         true,
                         true,
@@ -199,12 +228,13 @@ class MainActivity : AudioServiceActivity() {
                         0.0f
                     )
                     dp.setLimiterAllChannelsTo(limiter)
-                    dp.enabled = preEqActive || loudnessGainMb > 0 || audio8DEnabled
+                    dp.enabled = preEqActive || postEqActive || loudnessGainMb > 0
                     dpActive = dp.enabled
                     try {
                         val readEq = dp.getPreEqByChannelIndex(0)
                         preEqReadback = readEq.isEnabled
                         band0Db = readEq.getBand(0).gain
+                        postEqReadback = dp.getPostEqByChannelIndex(0).isEnabled
                     } catch (_: Throwable) {}
                 }
             } catch (e: Throwable) {
@@ -404,7 +434,7 @@ class MainActivity : AudioServiceActivity() {
 
         Log.i(
             TAG,
-            "sessionId=$sessionId dpActive=$dpActive preEqEnabled=$preEqReadback band0Db=$band0Db eqActive=$eqActive reverbActive=$reverbActive($effectiveReverbMode level=$appliedReverbLevel decay=$appliedDecayTime) bassActive=$bassActive($bassBoostStrength) virtualizerActive=$virtualizerActive audio8DLfoActive=$audio8DLfoActive loudnessActive=$loudnessActive($loudnessGainMb) errors=$errors"
+            "sessionId=$sessionId dpActive=$dpActive preEqEnabled=$preEqReadback postEqEnabled=$postEqReadback band0Db=$band0Db eqActive=$eqActive reverbActive=$reverbActive($effectiveReverbMode level=$appliedReverbLevel decay=$appliedDecayTime) bassActive=$bassActive($bassBoostStrength) virtualizerActive=$virtualizerActive audio8DLfoActive=$audio8DLfoActive loudnessActive=$loudnessActive($loudnessGainMb) errors=$errors"
         )
 
         return mapOf(
@@ -412,9 +442,10 @@ class MainActivity : AudioServiceActivity() {
             "sessionId" to sessionId,
             "dpActive" to dpActive,
             "preEqEnabled" to preEqReadback,
+            "postEqEnabled" to postEqReadback,
             "band0Db" to band0Db,
             "eqActive" to (eqActive || preEqReadback),
-            "reverbActive" to reverbActive,
+            "reverbActive" to (reverbActive || (postEqReadback && reverbEnabled)),
             "reverbLevel" to appliedReverbLevel,
             "decayTime" to appliedDecayTime,
             "bassActive" to (bassActive || (preEqReadback && bassBoostStrength > 0)),
@@ -428,20 +459,25 @@ class MainActivity : AudioServiceActivity() {
     private fun startAudio8DLfo(sessionId: Int, baseGainDb: Float) {
         stopAudio8DLfo()
         audio8DLfoActive = true
+        var loggedSample = false
         val runnable = object : Runnable {
             override fun run() {
                 if (!audio8DLfoActive) return
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     val dp = sessionMap[sessionId]?.dynamicsProcessing
                     if (dp != null && dp.enabled) {
-                        // Smooth 6.5-second 360-degree L/R equal-power panning orbit
-                        audio8DAngle = (audio8DAngle + (2.0 * PI * 0.05 / 6.5)) % (2.0 * PI)
+                        // Smooth 6.0-second 360-degree L/R equal-power panning orbit (-24 dB sweep)
+                        audio8DAngle = (audio8DAngle + (2.0 * PI * 0.05 / 6.0)) % (2.0 * PI)
                         val pan = sin(audio8DAngle).toFloat() // -1.0 (left) .. +1.0 (right)
-                        val leftAtten = ((pan + 1.0f) * 0.5f) * 22.0f
-                        val rightAtten = ((1.0f - pan) * 0.5f) * 22.0f
+                        val leftGain = baseGainDb - ((pan + 1.0f) * 0.5f) * 24.0f
+                        val rightGain = baseGainDb - ((1.0f - pan) * 0.5f) * 24.0f
                         try {
-                            dp.setInputGainbyChannel(0, baseGainDb - leftAtten)
-                            dp.setInputGainbyChannel(1, baseGainDb - rightAtten)
+                            dp.setInputGainbyChannel(0, leftGain)
+                            dp.setInputGainbyChannel(1, rightGain)
+                            if (!loggedSample) {
+                                loggedSample = true
+                                Log.i(TAG, "8D LFO active session=$sessionId ch0Gain=$leftGain ch1Gain=$rightGain")
+                            }
                         } catch (_: Throwable) {}
                     }
                 }

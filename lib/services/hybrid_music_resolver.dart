@@ -246,6 +246,25 @@ class HybridMusicResolver {
           }
         }),
       );
+      if (Platform.isIOS) {
+        final proxyUri = await LocalHybridAudioProxy.instance.buildStreamUri(
+          streamKey: streamKey,
+          track: track,
+          upstreamUrl: entry.url,
+          contentLength: entry.contentLength,
+          mimeType: entry.url.contains('mime=audio%2Fwebm') ||
+                  entry.url.contains('mime=audio/webm')
+              ? 'audio/webm'
+              : 'audio/mp4',
+          headers: directHeaders,
+        );
+        return HybridResolvedSource(
+          proxyUri: proxyUri,
+          source: 'YT_IOS_PROXY',
+          resolvedMs: sw.elapsedMilliseconds,
+        );
+      }
+
       return HybridResolvedSource(
         url: entry.url,
         source: 'YT_ANDROID20_FULL',

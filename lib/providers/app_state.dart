@@ -215,6 +215,7 @@ class AppState extends ChangeNotifier {
   Timer? _rapidSwitchDebounce;
   DateTime _lastManualSwitchAt = DateTime.fromMillisecondsSinceEpoch(0);
   int _trackTransitionDirection = 1;
+  int _trackTransitionDurationMs = 1150;
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
   bool _isShuffle = false;
@@ -313,6 +314,7 @@ class AppState extends ChangeNotifier {
   bool get isBuffering => _isBuffering;
   bool get isLoadingStream => _isLoadingStream;
   int get trackTransitionDirection => _trackTransitionDirection;
+  int get trackTransitionDurationMs => _trackTransitionDurationMs;
   Duration get position => _position;
   Duration get duration => _duration;
   bool get isShuffle => _isShuffle;
@@ -490,6 +492,7 @@ class AppState extends ChangeNotifier {
 
   Future<void> _loadLocalState() async {
     await DspService.instance.loadSavedConfig();
+    unawaited(DspService.instance.applyToCurrentSession());
     unawaited(EncryptedSmartCacheService.instance.init());
     unawaited(YoutubeStreamService.instance.warmCdnConnections());
     unawaited(SoundCloudService.getClientId());
@@ -1524,6 +1527,7 @@ class AppState extends ChangeNotifier {
       _queue = [track, ..._queue];
     }
 
+    _trackTransitionDurationMs = 1150;
     if (transitionDirection != null) {
       _trackTransitionDirection = transitionDirection;
     } else if (prevIdx >= 0) {
@@ -1879,6 +1883,10 @@ class AppState extends ChangeNotifier {
         if (currentRequestId != _playRequestId) return;
         _retriedTrackIds.remove(next.id);
         _trackTransitionDirection = 1;
+        _trackTransitionDurationMs =
+            (!isManual && _crossfadeEnabled && _crossfadeDuration > 0)
+                ? (_crossfadeDuration * 1000).clamp(1500, 12000)
+                : 1150;
         _currentTrack = next;
         _position = Duration.zero;
         _duration = next.duration > 0

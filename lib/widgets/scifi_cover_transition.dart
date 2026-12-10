@@ -11,6 +11,7 @@ class SciFiCoverTransition extends StatefulWidget {
   final double laserHeight;
   final int direction; // 1 = next, -1 = prev
   final Color accentColor;
+  final Duration transitionDuration;
 
   const SciFiCoverTransition({
     super.key,
@@ -22,6 +23,7 @@ class SciFiCoverTransition extends StatefulWidget {
     this.laserHeight = 2.5,
     this.direction = 1,
     this.accentColor = const Color(0xFF38BDF8),
+    this.transitionDuration = const Duration(milliseconds: 1150),
   });
 
   @override
@@ -43,7 +45,7 @@ class _SciFiCoverTransitionState extends State<SciFiCoverTransition>
     _lastTrackKey = widget.trackKey;
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1100),
+      duration: widget.transitionDuration,
       value: 1.0,
     );
     _controller.addStatusListener((status) {
@@ -65,6 +67,7 @@ class _SciFiCoverTransitionState extends State<SciFiCoverTransition>
       _currentUrl = widget.url;
       _lastTrackKey = widget.trackKey;
       _activeDirection = widget.direction >= 0 ? 1 : -1;
+      _controller.duration = widget.transitionDuration;
       _controller.forward(from: 0.0);
     } else if (urlChanged) {
       _currentUrl = widget.url;
@@ -104,12 +107,20 @@ class _SciFiCoverTransitionState extends State<SciFiCoverTransition>
 
             final raw = _controller.value.clamp(0.0, 1.0);
             final dir = _activeDirection.toDouble();
+            final durMs = widget.transitionDuration.inMilliseconds;
+            final isLongCrossfade = durMs >= 2500;
+            final cycles = math.max(1, (durMs / 2000).round());
 
-            final sepT = _smooth(raw / 0.28);
-            final arcT = ((raw - 0.18) / 0.56).clamp(0.0, 1.0);
+            final sepEnd = isLongCrossfade ? 0.16 : 0.28;
+            final lockStart = isLongCrossfade ? 0.78 : 0.64;
+
+            final sepT = _smooth(raw / sepEnd);
+            final arcT = ((raw - sepEnd * 0.65) / (lockStart - sepEnd * 0.45))
+                .clamp(0.0, 1.0);
             final zoomT = Curves.easeOutBack
-                .transform(((raw - 0.64) / 0.36).clamp(0.0, 1.0));
-            final sweepT = ((raw - 0.72) / 0.28).clamp(0.0, 1.0);
+                .transform(((raw - lockStart) / (1.0 - lockStart)).clamp(0.0, 1.0));
+            final sweepT = ((raw - (lockStart + 0.08)) / (1.0 - lockStart - 0.08))
+                .clamp(0.0, 1.0);
 
             const miniScale = 0.44;
             final sideOffset = widget.size * 0.29;
@@ -117,15 +128,20 @@ class _SciFiCoverTransitionState extends State<SciFiCoverTransition>
             final oldScale = 1.0 - (1.0 - miniScale) * sepT;
             final oldDx = -dir * sideOffset * sepT;
             final oldTilt = dir * 0.28 * sepT;
-            final oldOpacity = (1.0 - _smooth(((raw - 0.62) / 0.32).clamp(0.0, 1.0))).clamp(0.0, 1.0);
+            final oldOpacity =
+                (1.0 - _smooth(((raw - (lockStart - 0.04)) / 0.24).clamp(0.0, 1.0)))
+                    .clamp(0.0, 1.0);
 
-            final newScale = (miniScale + (1.0 - miniScale) * zoomT).clamp(0.3, 1.05);
+            final newScale =
+                (miniScale + (1.0 - miniScale) * zoomT).clamp(0.3, 1.05);
             final newDx = dir * sideOffset * (1.0 - zoomT.clamp(0.0, 1.0));
             final newTilt = -dir * 0.26 * (1.0 - zoomT.clamp(0.0, 1.0));
-            final newOpacity = (sepT * 1.2).clamp(0.0, 1.0);
+            final newOpacity = (sepT * 1.25).clamp(0.0, 1.0);
 
-            final auraOpacity = (math.sin(raw * math.pi) * 0.52).clamp(0.0, 0.52);
-            final cardOpacity = (sepT * (1.0 - zoomT.clamp(0.0, 1.0))).clamp(0.0, 1.0);
+            final auraOpacity =
+                (math.sin(raw * math.pi) * 0.56).clamp(0.0, 0.56);
+            final cardOpacity =
+                (sepT * (1.0 - zoomT.clamp(0.0, 1.0))).clamp(0.0, 1.0);
 
             final oldCenter = Offset(widget.size / 2 + oldDx, widget.size / 2);
             final newCenter = Offset(widget.size / 2 + newDx, widget.size / 2);
@@ -138,13 +154,13 @@ class _SciFiCoverTransitionState extends State<SciFiCoverTransition>
                   Opacity(
                     opacity: auraOpacity,
                     child: Container(
-                      width: widget.size * 0.92,
-                      height: widget.size * 0.92,
+                      width: widget.size * 0.96,
+                      height: widget.size * 0.96,
                       decoration: BoxDecoration(
                         shape: BoxShape.circle,
                         gradient: RadialGradient(
                           colors: [
-                            widget.accentColor.withValues(alpha: 0.45),
+                            widget.accentColor.withValues(alpha: 0.48),
                             widget.accentColor.withValues(alpha: 0.0),
                           ],
                         ),
@@ -155,13 +171,20 @@ class _SciFiCoverTransitionState extends State<SciFiCoverTransition>
                   Opacity(
                     opacity: cardOpacity,
                     child: Container(
-                      width: widget.size * 0.78,
-                      height: widget.size * 0.78,
+                      width: widget.size * 0.80,
+                      height: widget.size * 0.80,
                       decoration: BoxDecoration(
                         borderRadius: BorderRadius.circular(24),
-                        color: Colors.white.withValues(alpha: 0.08),
+                        gradient: LinearGradient(
+                          begin: Alignment.topLeft,
+                          end: Alignment.bottomRight,
+                          colors: [
+                            Colors.white.withValues(alpha: 0.10),
+                            widget.accentColor.withValues(alpha: 0.06),
+                          ],
+                        ),
                         border: Border.all(
-                          color: widget.accentColor.withValues(alpha: 0.28),
+                          color: widget.accentColor.withValues(alpha: 0.32),
                           width: 0.9,
                         ),
                       ),
@@ -226,7 +249,7 @@ class _SciFiCoverTransitionState extends State<SciFiCoverTransition>
                                           end: Alignment.bottomRight,
                                           colors: [
                                             Colors.white.withValues(alpha: 0.0),
-                                            Colors.white.withValues(alpha: 0.24),
+                                            Colors.white.withValues(alpha: 0.28),
                                             Colors.white.withValues(alpha: 0.0),
                                           ],
                                         ),
@@ -249,6 +272,7 @@ class _SciFiCoverTransitionState extends State<SciFiCoverTransition>
                           from: oldCenter,
                           to: newCenter,
                           accent: widget.accentColor,
+                          cycles: cycles,
                         ),
                       ),
                     ),
@@ -267,12 +291,14 @@ class _ElectronTransferPainter extends CustomPainter {
   final Offset from;
   final Offset to;
   final Color accent;
+  final int cycles;
 
   _ElectronTransferPainter({
     required this.progress,
     required this.from,
     required this.to,
     required this.accent,
+    required this.cycles,
   });
 
   Offset _quadBezier(Offset p0, Offset p1, Offset p2, double t) {
@@ -289,22 +315,22 @@ class _ElectronTransferPainter extends CustomPainter {
     final span = (to.dx - from.dx).abs().clamp(40.0, size.width);
 
     final controlOffsets = <double>[
-      -span * 0.50,
-      span * 0.44,
-      -span * 0.22,
-      span * 0.18,
+      -span * 0.54,
+      span * 0.48,
+      -span * 0.24,
+      span * 0.20,
       0.0,
     ];
 
     final fade = math.sin(progress * math.pi).clamp(0.0, 1.0);
     final trackPaint = Paint()
       ..style = PaintingStyle.stroke
-      ..strokeWidth = 1.25
-      ..color = accent.withValues(alpha: 0.28 * fade);
+      ..strokeWidth = 1.35
+      ..color = accent.withValues(alpha: 0.30 * fade);
 
     final glowPaint = Paint()
       ..style = PaintingStyle.fill
-      ..color = accent.withValues(alpha: 0.44 * fade);
+      ..color = accent.withValues(alpha: 0.48 * fade);
 
     final corePaint = Paint()
       ..style = PaintingStyle.fill
@@ -317,19 +343,20 @@ class _ElectronTransferPainter extends CustomPainter {
         ..quadraticBezierTo(ctrl.dx, ctrl.dy, to.dx, to.dy);
       canvas.drawPath(path, trackPaint);
 
-      final localT = ((progress * 1.22) - i * 0.06).clamp(0.0, 1.0);
-      if (localT > 0.0 && localT < 1.0) {
+      final phase = (progress * cycles + i * 0.18) % 1.0;
+      final localT = phase.clamp(0.0, 1.0);
+      if (localT > 0.02 && localT < 0.98) {
         final pos = _quadBezier(from, ctrl, to, localT);
-        canvas.drawCircle(pos, 8.5, glowPaint);
-        canvas.drawCircle(pos, 3.2, corePaint);
+        canvas.drawCircle(pos, 8.8, glowPaint);
+        canvas.drawCircle(pos, 3.4, corePaint);
 
-        final tailT = (localT - 0.10).clamp(0.0, 1.0);
+        final tailT = (localT - 0.12).clamp(0.0, 1.0);
         final tailPos = _quadBezier(from, ctrl, to, tailT);
         final tailPaint = Paint()
           ..style = PaintingStyle.stroke
-          ..strokeWidth = 2.2
+          ..strokeWidth = 2.4
           ..strokeCap = StrokeCap.round
-          ..color = Colors.white.withValues(alpha: 0.65 * fade);
+          ..color = Colors.white.withValues(alpha: 0.68 * fade);
         canvas.drawLine(tailPos, pos, tailPaint);
       }
     }
@@ -338,9 +365,9 @@ class _ElectronTransferPainter extends CustomPainter {
       final ringT = ((progress - 0.72) / 0.28).clamp(0.0, 1.0);
       final ringPaint = Paint()
         ..style = PaintingStyle.stroke
-        ..strokeWidth = 2.0 * (1.0 - ringT)
-        ..color = accent.withValues(alpha: (1.0 - ringT) * 0.65);
-      canvas.drawCircle(to, 10.0 + ringT * (size.width * 0.22), ringPaint);
+        ..strokeWidth = 2.2 * (1.0 - ringT)
+        ..color = accent.withValues(alpha: (1.0 - ringT) * 0.72);
+      canvas.drawCircle(to, 10.0 + ringT * (size.width * 0.24), ringPaint);
     }
   }
 
@@ -348,6 +375,7 @@ class _ElectronTransferPainter extends CustomPainter {
   bool shouldRepaint(covariant _ElectronTransferPainter oldDelegate) {
     return oldDelegate.progress != progress ||
         oldDelegate.from != from ||
-        oldDelegate.to != to;
+        oldDelegate.to != to ||
+        oldDelegate.cycles != cycles;
   }
 }
