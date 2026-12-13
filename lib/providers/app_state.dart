@@ -1727,6 +1727,7 @@ class AppState extends ChangeNotifier {
     final cancelToken = CancelToken();
     _activeResolveCancelToken = cancelToken;
     ProgressiveAudioCacheService.instance.cancelAllExcept(track.id);
+    LocalHybridAudioProxy.instance.cancelAllExcept(track.id);
 
     _recoveringRequestId = null;
     if (!forceRefreshStream) {
@@ -1874,6 +1875,8 @@ class AppState extends ChangeNotifier {
           preferMuxed: preferMuxed,
           cancelToken: _activeResolveCancelToken,
         );
+        // Prevent unhandled error if this request is superseded before awaiting.
+        concurrentResolveFuture.ignore();
       }
       if (!effectiveStandbyHit) {
         await audioHandler.stopForSwitch(
@@ -1947,6 +1950,13 @@ class AppState extends ChangeNotifier {
           _isBuffering = false;
           _isPlaying = false;
           notifyListeners();
+          try {
+            await audioHandler.stop();
+          } catch (_) {}
+          if (currentRequestId != _playRequestId ||
+              currentSession != _playbackSessionId) {
+            return;
+          }
           showNotice('Không tìm thấy luồng phát cho "${track.title}".');
           return;
         }
@@ -2145,99 +2155,116 @@ class AppState extends ChangeNotifier {
     }
     final cancelToken = CancelToken();
     _activeResolveCancelToken = cancelToken;
-
-    final resolved = await HybridMusicResolver.resolve(
-      track: next,
-      cancelToken: cancelToken,
-    );
-    if (currentRequestId != _playRequestId ||
-        currentSession != _playbackSessionId) {
-      return;
-    }
-    if (resolved == null || !resolved.isValid) {
-      await playTrack(
-        next,
-        contextQueue: _queue,
-        isManualSwitch: isManual,
-        transitionDirection: 1,
-      );
-      return;
+    _recoveringRequestId = null;
+    if (isManual) {
+      _retryStageByTrackId.remove(next.id);
+      YoutubeStreamService.instance.resetCircuitForManualPlay();
     }
 
-    final resolvedExpectedDur =
-        resolved.durationSeconds > 0 ? resolved.durationSeconds : next.duration;
-    final succeeded = await audioHandler.beginTrueCrossfade(
-      track: next,
-      audioUrl: resolved.url,
-      proxyUri: resolved.proxyUri,
-      localFilePath: resolved.localFilePath,
-      headers: resolved.headers,
-      crossfadeSeconds: _crossfadeDuration,
-      normalizeVolume: _normalizeVolume,
-      isManualSwitch: isManual,
-      expectedDurationSeconds: resolvedExpectedDur,
-      onAudibleSwap: () {
-        if (currentRequestId != _playRequestId ||
-            currentSession != _playbackSessionId) {
-          return;
-        }
-        _retryStageByTrackId.remove(next.id);
-        _trackTransitionDirection = 1;
-        _trackTransitionDurationMs =
-            (!isManual && _crossfadeEnabled && _crossfadeDuration > 0)
-                ? (_crossfadeDuration * 1000).clamp(1500, 12000)
-                : 1150;
-        _bannerTransitionTriggered = false;
-        _bannerTargetTrack = null;
-        _currentTrack = next;
-        _position = Duration.zero;
-        _resolvedStreamDurationSec = resolved.durationSeconds;
-        _duration = resolvedExpectedDur > 0
-            ? Duration(seconds: resolvedExpectedDur)
-            : Duration.zero;
-        _activeSponsorSegments = const [];
-        _skippedSegmentHashes.clear();
-        _autoCrossfadeTriggered = false;
-        _prebufferTriggeredForCurrentTrack = false;
-        _isLoadingStream = false;
-        _isBuffering = false;
-        _isPlaying = true;
-        notifyListeners();
-
-        _recordHistory(next);
-        _sessionPlayedIds.add(next.id);
-        unawaited(_loadLyricsForTrack(next));
-        unawaited(_extractMeshColors(next));
-        if (_skipSponsorIntroEnabled) {
-          unawaited(_loadSponsorSegmentsForTrack(next, currentRequestId));
-        }
-        unawaited(_ensureInfiniteQueue(next));
-        _schedulePredictivePrefetch();
-      },
-      onCrossfadeFailed: () {
-        if (currentRequestId == _playRequestId &&
-            currentSession == _playbackSessionId) {
-          unawaited(
-            playTrack(
-              next,
-              contextQueue: _queue,
-              isManualSwitch: isManual,
-              transitionDirection: 1,
-            ),
-          );
-        }
-      },
-    );
-
-    if (!succeeded &&
-        currentRequestId == _playRequestId &&
-        currentSession == _playbackSessionId) {
-      await playTrack(
-        next,
-        contextQueue: _queue,
-        isManualSwitch: isManual,
-        transitionDirection: 1,
+    try {
+      final resolved = await HybridMusicResolver.resolve(
+        track: next,
+        cancelToken: cancelToken,
       );
+      if (currentRequestId != _playRequestId ||
+          currentSession != _playbackSessionId) {
+        return;
+      }
+      if (resolved == null || !resolved.isValid) {
+        await playTrack(
+          next,
+          contextQueue: _queue,
+          isManualSwitch: isManual,
+          transitionDirection: 1,
+        );
+        return;
+      }
+
+      final resolvedExpectedDur =
+          resolved.durationSeconds > 0 ? resolved.durationSeconds : next.duration;
+      final succeeded = await audioHandler.beginTrueCrossfade(
+        track: next,
+        audioUrl: resolved.url,
+        proxyUri: resolved.proxyUri,
+        localFilePath: resolved.localFilePath,
+        headers: resolved.headers,
+        crossfadeSeconds: _crossfadeDuration,
+        normalizeVolume: _normalizeVolume,
+        isManualSwitch: isManual,
+        expectedDurationSeconds: resolvedExpectedDur,
+        onAudibleSwap: () {
+          if (currentRequestId != _playRequestId ||
+              currentSession != _playbackSessionId) {
+            return;
+          }
+          _retryStageByTrackId.remove(next.id);
+          _trackTransitionDirection = 1;
+          _trackTransitionDurationMs =
+              (!isManual && _crossfadeEnabled && _crossfadeDuration > 0)
+                  ? (_crossfadeDuration * 1000).clamp(1500, 12000)
+                  : 1150;
+          _bannerTransitionTriggered = false;
+          _bannerTargetTrack = null;
+          _currentTrack = next;
+          _position = Duration.zero;
+          _resolvedStreamDurationSec = resolved.durationSeconds;
+          _duration = resolvedExpectedDur > 0
+              ? Duration(seconds: resolvedExpectedDur)
+              : Duration.zero;
+          _activeSponsorSegments = const [];
+          _skippedSegmentHashes.clear();
+          _autoCrossfadeTriggered = false;
+          _prebufferTriggeredForCurrentTrack = false;
+          _isLoadingStream = false;
+          _isBuffering = false;
+          _isPlaying = true;
+          notifyListeners();
+
+          _recordHistory(next);
+          _sessionPlayedIds.add(next.id);
+          unawaited(_loadLyricsForTrack(next));
+          unawaited(_extractMeshColors(next));
+          if (_skipSponsorIntroEnabled) {
+            unawaited(_loadSponsorSegmentsForTrack(next, currentRequestId));
+          }
+          unawaited(_ensureInfiniteQueue(next));
+          _schedulePredictivePrefetch();
+        },
+        onCrossfadeFailed: () {
+          if (currentRequestId == _playRequestId &&
+              currentSession == _playbackSessionId) {
+            unawaited(
+              playTrack(
+                next,
+                contextQueue: _queue,
+                isManualSwitch: isManual,
+                transitionDirection: 1,
+              ),
+            );
+          }
+        },
+      );
+
+      if (!succeeded &&
+          currentRequestId == _playRequestId &&
+          currentSession == _playbackSessionId) {
+        await playTrack(
+          next,
+          contextQueue: _queue,
+          isManualSwitch: isManual,
+          transitionDirection: 1,
+        );
+      }
+    } catch (_) {
+      if (currentRequestId == _playRequestId &&
+          currentSession == _playbackSessionId) {
+        await playTrack(
+          next,
+          contextQueue: _queue,
+          isManualSwitch: isManual,
+          transitionDirection: 1,
+        );
+      }
     }
   }
 
@@ -2247,6 +2274,7 @@ class AppState extends ChangeNotifier {
     Duration? resumePosition,
   }) async {
     final int currentRequestId = _playRequestId;
+    int activeRecoveryId = currentRequestId;
     if (_currentTrack?.id != track.id) return;
     if (_recoveringRequestId == currentRequestId) return;
     _recoveringRequestId = currentRequestId;
@@ -2289,59 +2317,87 @@ class AppState extends ChangeNotifier {
 
       if (stage == 1) {
         _retryStageByTrackId[track.id] = 2;
-        final vid = YoutubeStreamService.instance.getCachedVideoIdSync(track) ??
-            await YoutubeStreamService.instance.resolveVideoId(track);
-        if (currentRequestId != _playRequestId ||
-            _currentTrack?.id != track.id) {
-          return;
-        }
-        final backup = await BackupStreamService.resolveBackupStream(
-          track,
-          videoId: vid,
-        );
-        if (currentRequestId != _playRequestId ||
-            _currentTrack?.id != track.id) {
-          return;
-        }
-        if (backup != null &&
-            (backup.proxyUri != null || backup.url.isNotEmpty)) {
-          await audioHandler.stopForSwitch(
-            preserveForCrossfade: false,
-            preserveStandbyForTrackId: false,
-            restoreVolume: _normalizeVolume ? 0.85 : 1.0,
+        try {
+          final vid = YoutubeStreamService.instance.getCachedVideoIdSync(track) ??
+              await YoutubeStreamService.instance.resolveVideoId(track);
+          if (currentRequestId != _playRequestId ||
+              _currentTrack?.id != track.id) {
+            return;
+          }
+          final backup = await BackupStreamService.resolveBackupStream(
+            track,
+            videoId: vid,
           );
           if (currentRequestId != _playRequestId ||
               _currentTrack?.id != track.id) {
             return;
           }
-          await audioHandler.loadAndPlay(
-            track: track,
-            audioUrl: backup.proxyUri != null ? null : backup.url,
-            proxyUri: backup.proxyUri,
-            headers: backup.headers,
-            sourceLabel: backup.proxyUri != null
-                ? backup.source
-                : 'BACKUP_${backup.source}',
-            crossfadeEnabled: _crossfadeEnabled,
-            crossfadeSeconds: _crossfadeDuration,
-            normalizeVolume: _normalizeVolume,
-            isManualSwitch: true,
-            initialPosition: resumePosition,
-            expectedDurationSeconds: expectedDurationSeconds,
-          );
-          return;
+          if (backup != null &&
+              (backup.proxyUri != null || backup.url.isNotEmpty)) {
+            await audioHandler.stopForSwitch(
+              preserveForCrossfade: false,
+              preserveStandbyForTrackId: false,
+              nextTrackId: track.id,
+              restoreVolume: _normalizeVolume ? 0.85 : 1.0,
+            );
+            if (currentRequestId != _playRequestId ||
+                _currentTrack?.id != track.id) {
+              return;
+            }
+            // Advance request/session and clear _recoveringRequestId before loadAndPlay
+            // so callback-based or thrown Stage 1 failures always reach Stage 2.
+            final int stage1RequestId = ++_playRequestId;
+            ++_playbackSessionId;
+            _recoveringRequestId = null;
+            try {
+              await audioHandler.loadAndPlay(
+                track: track,
+                audioUrl: backup.proxyUri != null ? null : backup.url,
+                proxyUri: backup.proxyUri,
+                headers: backup.headers,
+                sourceLabel: backup.proxyUri != null
+                    ? backup.source
+                    : 'BACKUP_${backup.source}',
+                crossfadeEnabled: _crossfadeEnabled,
+                crossfadeSeconds: _crossfadeDuration,
+                normalizeVolume: _normalizeVolume,
+                isManualSwitch: true,
+                initialPosition: resumePosition,
+                expectedDurationSeconds: expectedDurationSeconds,
+              );
+              return;
+            } catch (_) {
+              if (stage1RequestId != _playRequestId ||
+                  _currentTrack?.id != track.id) {
+                return;
+              }
+              activeRecoveryId = stage1RequestId;
+              _recoveringRequestId = stage1RequestId;
+            }
+          }
+        } catch (_) {
+          if (currentRequestId != _playRequestId ||
+              _currentTrack?.id != track.id) {
+            return;
+          }
         }
       }
 
+      final int terminalRequestId = _playRequestId;
       _retryStageByTrackId[track.id] = 2;
       _isPlaying = false;
       _isLoadingStream = false;
       _isBuffering = false;
-      await audioHandler.stop();
       notifyListeners();
-      showNotice('Không thể phát "${track.title}". Vui lòng thử bài khác.');
+      try {
+        await audioHandler.stop();
+      } catch (_) {}
+      if (terminalRequestId == _playRequestId &&
+          _currentTrack?.id == track.id) {
+        showNotice('Không thể phát "${track.title}". Vui lòng thử bài khác.');
+      }
     } finally {
-      if (_recoveringRequestId == currentRequestId) {
+      if (_recoveringRequestId == activeRecoveryId) {
         _recoveringRequestId = null;
       }
     }
@@ -2393,6 +2449,15 @@ class AppState extends ChangeNotifier {
       unawaited(audioHandler.pause());
       return;
     }
+    ++_playRequestId;
+    ++_playbackSessionId;
+    if (_activeResolveCancelToken != null &&
+        !_activeResolveCancelToken!.isCancelled) {
+      _activeResolveCancelToken!.cancel('native_queue_advanced');
+    }
+    _activeResolveCancelToken = null;
+    _recoveringRequestId = null;
+    _retryStageByTrackId.remove(track.id);
     _bannerTransitionTriggered = false;
     _bannerTargetTrack = null;
     _currentTrack = track;

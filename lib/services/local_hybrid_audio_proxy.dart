@@ -55,6 +55,7 @@ class LocalHybridAudioProxy {
 
   HttpServer? _server;
   int _port = 0;
+  Future<int>? _startFuture;
   final Map<String, _RegisteredStreamMeta> _registry = {};
   final Map<String, ({String m3u8Text, DateTime expiresAt})> _hlsPlaylists = {};
   final Map<
@@ -76,6 +77,9 @@ class LocalHybridAudioProxy {
       streamServiceOverride ?? YoutubeStreamService.instance;
 
   int get port => _port;
+
+  @visibleForTesting
+  HttpServer? get serverForTest => _server;
 
   @visibleForTesting
   int get activeRequestCount =>
@@ -225,11 +229,37 @@ class LocalHybridAudioProxy {
 
   Future<int> ensureStarted() async {
     if (_server != null && _port > 0) return _port;
-    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-    _server = server;
-    _port = server.port;
-    server.listen(_handleRequest);
-    return _port;
+    final inflight = _startFuture;
+    if (inflight != null) return inflight;
+    final task = () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      _server = server;
+      _port = server.port;
+      server.listen(
+        _handleRequest,
+        onDone: () {
+          if (identical(_server, server)) {
+            _server = null;
+            _port = 0;
+          }
+        },
+        onError: (Object _, StackTrace __) {
+          if (identical(_server, server)) {
+            _server = null;
+            _port = 0;
+          }
+        },
+      );
+      return _port;
+    }();
+    _startFuture = task;
+    try {
+      return await task;
+    } finally {
+      if (identical(_startFuture, task)) {
+        _startFuture = null;
+      }
+    }
   }
 
   void cancelAllExcept(String? keepKey) {
@@ -441,16 +471,35 @@ class LocalHybridAudioProxy {
   }
 
   Future<int> _probeContentLength(
+    String streamKey,
+    int requestEpoch,
     String upstreamUrl,
     Map<String, String> headers,
   ) async {
+    if ((_cancelledStreamEpoch[streamKey] ?? 0) != requestEpoch) return 0;
     HttpClientRequest? req;
+    bool completedCleanly = false;
     try {
       req = await _openGetWithTimeout(Uri.parse(upstreamUrl), _probeTimeout);
+      if ((_cancelledStreamEpoch[streamKey] ?? 0) != requestEpoch) {
+        try {
+          req.abort();
+        } catch (_) {}
+        return 0;
+      }
+      _activeRequests
+          .putIfAbsent(streamKey, () => <HttpClientRequest>{})
+          .add(req);
       _buildUpstreamHeaders(upstreamUrl, headers)
           .forEach((k, v) => req!.headers.set(k, v));
       req.headers.set('Range', 'bytes=0-1');
       final res = await req.close().timeout(_probeTimeout);
+      if ((_cancelledStreamEpoch[streamKey] ?? 0) != requestEpoch) {
+        try {
+          req.abort();
+        } catch (_) {}
+        return 0;
+      }
       int total =
           _parseTotalFromContentRange(res.headers.value('content-range'));
       if (total <= 0 && res.statusCode == HttpStatus.ok) {
@@ -461,6 +510,7 @@ class LocalHybridAudioProxy {
         req.abort();
       } else {
         await res.drain<void>().timeout(_probeTimeout);
+        completedCleanly = true;
       }
       return total;
     } catch (_) {
@@ -468,6 +518,20 @@ class LocalHybridAudioProxy {
         req?.abort();
       } catch (_) {}
       return 0;
+    } finally {
+      if (req != null) {
+        if (!completedCleanly ||
+            (_cancelledStreamEpoch[streamKey] ?? 0) != requestEpoch) {
+          try {
+            req.abort();
+          } catch (_) {}
+        }
+        final activeSet = _activeRequests[streamKey];
+        activeSet?.remove(req);
+        if (activeSet != null && activeSet.isEmpty) {
+          _activeRequests.remove(streamKey);
+        }
+      }
     }
   }
 
@@ -933,6 +997,11 @@ class LocalHybridAudioProxy {
       }
 
       if (upstreamUrl.isEmpty) {
+        if (clientClosed ||
+            (_cancelledStreamEpoch[streamKey] ?? 0) != requestEpoch) {
+          await res.close();
+          return;
+        }
         final CachedStreamEntry? resolved = meta != null
             ? await _streamService
                 .resolveStreamEntry(meta.track, preferMuxed: true)
@@ -944,6 +1013,11 @@ class LocalHybridAudioProxy {
                 ),
                 preferMuxed: true,
               );
+        if (clientClosed ||
+            (_cancelledStreamEpoch[streamKey] ?? 0) != requestEpoch) {
+          await res.close();
+          return;
+        }
         if (resolved == null ||
             resolved.url.isEmpty ||
             resolved.container == 'm3u8' ||
@@ -985,7 +1059,17 @@ class LocalHybridAudioProxy {
       }
 
       if (totalLen <= 0) {
-        totalLen = await _probeContentLength(upstreamUrl, reqHeaders);
+        totalLen = await _probeContentLength(
+          streamKey,
+          requestEpoch,
+          upstreamUrl,
+          reqHeaders,
+        );
+        if (clientClosed ||
+            (_cancelledStreamEpoch[streamKey] ?? 0) != requestEpoch) {
+          await res.close();
+          return;
+        }
       }
 
       final int start = range.start;
@@ -1070,6 +1154,7 @@ class LocalHybridAudioProxy {
         Timer? inactivityTimer;
         void Function()? cancelChunk;
         bool chunkCompletedCleanly = false;
+        bool upstreamDone = false;
         try {
           upstreamReq = await _openGetWithTimeout(
             Uri.parse(upstreamUrl),
@@ -1099,6 +1184,7 @@ class LocalHybridAudioProxy {
             try {
               await upstreamRes.drain<void>().timeout(_drainTimeout);
               chunkCompletedCleanly = true;
+              upstreamDone = true;
             } catch (_) {
               try {
                 await upstreamRes.listen((_) {}).cancel();
@@ -1106,6 +1192,10 @@ class LocalHybridAudioProxy {
             }
             if (refreshAttempts < 2 &&
                 (statusCode == 403 || statusCode == 410 || statusCode == 429)) {
+              if (clientClosed ||
+                  (_cancelledStreamEpoch[streamKey] ?? 0) != requestEpoch) {
+                break;
+              }
               refreshAttempts++;
               final expectedContainer =
                   mimeType.contains('webm') ? 'webm' : 'mp4';
@@ -1120,12 +1210,17 @@ class LocalHybridAudioProxy {
               final refreshed = await _streamService.resolveStreamEntry(
                 trackForRefresh,
                 forceRefresh: true,
+                countForCircuit: false,
                 requiredContainer: expectedContainer,
                 preferredItag:
                     (currentItag != null && currentItag.isNotEmpty)
                         ? currentItag
                         : null,
               );
+              if (clientClosed ||
+                  (_cancelledStreamEpoch[streamKey] ?? 0) != requestEpoch) {
+                break;
+              }
               final isHls = refreshed != null &&
                   (refreshed.container == 'm3u8' ||
                       refreshed.url.contains('.m3u8'));
@@ -1186,7 +1281,6 @@ class LocalHybridAudioProxy {
 
           int receivedInChunk = 0;
           final chunkDone = Completer<void>();
-          bool upstreamDone = false;
 
           void disarmInactivityTimer() {
             inactivityTimer?.cancel();
@@ -1235,8 +1329,24 @@ class LocalHybridAudioProxy {
               disarmInactivityTimer();
               upstreamSub?.pause();
               try {
-                final newReceived = receivedInChunk + data.length;
-                if (targetEnd >= 0 && cursor + newReceived > targetEnd) {
+                final int remaining = targetEnd >= 0
+                    ? (targetEnd - cursor - receivedInChunk + 1)
+                    : data.length;
+                if (targetEnd >= 0 && remaining <= 0) {
+                  chunkCompletedCleanly = true;
+                  abortChunk();
+                  return;
+                }
+                final List<int> chunkToSend =
+                    (targetEnd >= 0 && data.length > remaining)
+                        ? (data is Uint8List
+                            ? Uint8List.sublistView(data, 0, remaining)
+                            : data.sublist(0, remaining))
+                        : data;
+                final newReceived = receivedInChunk + chunkToSend.length;
+                final reachedTarget =
+                    targetEnd >= 0 && cursor + newReceived > targetEnd;
+                if (reachedTarget) {
                   // Clear active tracking before writing the final bytes to the
                   // unbuffered socket so callers observing Content-Length EOF
                   // immediately see activeRequestCount == 0.
@@ -1247,7 +1357,7 @@ class LocalHybridAudioProxy {
                     _activeRequests.remove(streamKey);
                   }
                 }
-                res.add(data);
+                res.add(chunkToSend);
                 receivedInChunk = newReceived;
                 if (!flushedFirstBytes) {
                   flushedFirstBytes = true;
@@ -1262,7 +1372,8 @@ class LocalHybridAudioProxy {
                     if (clientClosed ||
                         (_cancelledStreamEpoch[streamKey] ?? 0) !=
                             requestEpoch ||
-                        chunkDone.isCompleted) {
+                        chunkDone.isCompleted ||
+                        reachedTarget) {
                       abortChunk();
                       return;
                     }
@@ -1358,6 +1469,7 @@ class LocalHybridAudioProxy {
           }
           if (upstreamSub != null) {
             if (!chunkCompletedCleanly ||
+                !upstreamDone ||
                 clientClosed ||
                 (_cancelledStreamEpoch[streamKey] ?? 0) != requestEpoch) {
               try {
@@ -1367,6 +1479,7 @@ class LocalHybridAudioProxy {
           }
           if (upstreamReq != null) {
             if (!chunkCompletedCleanly ||
+                !upstreamDone ||
                 clientClosed ||
                 (_cancelledStreamEpoch[streamKey] ?? 0) != requestEpoch) {
               try {
@@ -1447,6 +1560,7 @@ class LocalHybridAudioProxy {
 
   Future<void> dispose() async {
     cancelAllExcept(null);
+    _startFuture = null;
     _httpClient.close(force: true);
     await _server?.close(force: true);
     _server = null;

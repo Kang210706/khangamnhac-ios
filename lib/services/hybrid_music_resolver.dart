@@ -231,6 +231,7 @@ class HybridMusicResolver {
         track,
         videoId: vid,
       );
+      if (cancelToken?.isCancelled ?? false) return null;
       sw.stop();
       if (backup != null) {
         if (backup.proxyUri != null && backup.url.isNotEmpty) {
@@ -310,6 +311,7 @@ class HybridMusicResolver {
           : 'audio/mp4';
 
       if (Platform.isIOS) {
+        if (cancelToken?.isCancelled ?? false) return null;
         final proxyUri = await LocalHybridAudioProxy.instance.buildStreamUri(
           streamKey: streamKey,
           track: track,
@@ -329,6 +331,7 @@ class HybridMusicResolver {
 
       // On Android, proxy adaptive URLs from non-full-session clients to prevent 40s 403 cutoffs.
       if (shouldProxyOnAndroid(entry.url)) {
+        if (cancelToken?.isCancelled ?? false) return null;
         final proxyUri = await LocalHybridAudioProxy.instance.buildStreamUri(
           streamKey: streamKey,
           track: track,
