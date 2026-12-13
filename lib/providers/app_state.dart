@@ -1883,6 +1883,7 @@ class AppState extends ChangeNotifier {
           preserveForCrossfade: false,
           preserveStandbyForTrackId: false,
           quickFadeOut: quickFadeOut,
+          keepPlayingState: !isManualSwitch && _isAppInBackground,
           nextTrackId: track.id,
           restoreVolume: _normalizeVolume ? 0.85 : 1.0,
         );
@@ -2075,7 +2076,11 @@ class AppState extends ChangeNotifier {
           : 999.0;
       if (pos.inSeconds >= 5 || remainingSec <= 35.0) {
         _prebufferTriggeredForCurrentTrack = true;
-        unawaited(_preloadNextIntoStandby());
+        if (_isAppInBackground) {
+          unawaited(_prebufferNextThreeIntoHardwareQueue());
+        } else {
+          unawaited(_preloadNextIntoStandby());
+        }
       }
     }
 
@@ -2419,26 +2424,48 @@ class AppState extends ChangeNotifier {
       for (final track in upcoming) {
         if (gen != _hardwareQueuePrefetchGen) return;
         if (audioHandler.isTrackInHardwareQueue(track.id)) continue;
+        bool appended = false;
         try {
           final localOffline = OfflineDownloadService.getLocalPathIfExists(
             track.id,
           );
-          String? path = localOffline;
-          if (path == null || !File(path).existsSync()) {
-            final file = await ProgressiveAudioCacheService.instance
-                .prefetchTrack(track);
-            if (file != null && file.existsSync()) {
-              path = file.path;
+          final cachedVid = YoutubeStreamService.instance.getCachedVideoIdSync(
+            track,
+          );
+          final cachedProg = cachedVid != null
+              ? ProgressiveAudioCacheService.instance
+                  .getCachedFileSync(cachedVid)
+                  ?.path
+              : null;
+          final localPath = (localOffline != null && File(localOffline).existsSync())
+              ? localOffline
+              : (cachedProg != null && File(cachedProg).existsSync()
+                  ? cachedProg
+                  : null);
+          if (localPath != null) {
+            appended = await audioHandler.appendTrackToHardwareQueue(
+              track: track,
+              localFilePath: localPath,
+            );
+          } else {
+            final resolved = await HybridMusicResolver.resolve(
+              track: track,
+              countForCircuit: false,
+            );
+            if (gen != _hardwareQueuePrefetchGen) return;
+            if (resolved != null && resolved.isValid) {
+              appended = await audioHandler.appendTrackToHardwareQueue(
+                track: track,
+                localFilePath: resolved.localFilePath,
+                proxyUri: resolved.proxyUri,
+                audioUrl: resolved.url,
+                headers: resolved.headers,
+              );
             }
           }
-          if (gen != _hardwareQueuePrefetchGen) return;
-          if (path != null && File(path).existsSync()) {
-            await audioHandler.appendTrackToHardwareQueue(
-              track: track,
-              localFilePath: path,
-            );
-          }
         } catch (_) {}
+        // Preserve strict queue order: never append a later cached track ahead of an unresolved one.
+        if (!appended) break;
       }
     } finally {
       if (_hardwareQueuePrefetchKey == key) {
@@ -2496,21 +2523,26 @@ class AppState extends ChangeNotifier {
   void onAppLifecycleResumed() {
     _isAppInBackground = false;
     audioHandler.setBackgroundMode(false);
+    audioHandler.syncLockScreenState();
+    notifyListeners();
   }
 
   void onAppLifecyclePaused() {
     _isAppInBackground = true;
     audioHandler.setBackgroundMode(true);
     if (_isPlaying && _currentTrack != null) {
-      if (_autoplayRadioEnabled && _collectUpcomingTracks(count: 3).length < 3) {
-        unawaited(
-          _ensureInfiniteQueue(_currentTrack!).then((_) {
-            unawaited(_prebufferNextThreeIntoHardwareQueue());
-          }),
-        );
-      } else {
-        unawaited(_prebufferNextThreeIntoHardwareQueue());
-      }
+      final seed = _currentTrack!;
+      audioHandler.beginBackgroundTransition();
+      unawaited(() async {
+        try {
+          if (_autoplayRadioEnabled && _collectUpcomingTracks(count: 3).length < 3) {
+            await _ensureInfiniteQueue(seed);
+          }
+          await _prebufferNextThreeIntoHardwareQueue();
+        } finally {
+          audioHandler.endBackgroundTransition();
+        }
+      }());
       return;
     }
     _prefetchTimer?.cancel();

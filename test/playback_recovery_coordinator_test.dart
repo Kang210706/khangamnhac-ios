@@ -255,6 +255,7 @@ class _StubAudioHandler extends KhangAudioHandler {
     bool preserveForCrossfade = false,
     bool preserveStandbyForTrackId = false,
     bool quickFadeOut = false,
+    bool keepPlayingState = false,
     String? nextTrackId,
     double restoreVolume = 1.0,
   }) async {

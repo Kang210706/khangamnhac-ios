@@ -60,7 +60,10 @@ class _BannerTestAudioHandler implements KhangAudioHandler {
   @override
   Future<bool> appendTrackToHardwareQueue({
     required Track track,
-    required String localFilePath,
+    String? localFilePath,
+    Uri? proxyUri,
+    String? audioUrl,
+    Map<String, String>? headers,
   }) async =>
       false;
 
@@ -75,6 +78,7 @@ class _BannerTestAudioHandler implements KhangAudioHandler {
     bool preserveForCrossfade = false,
     bool preserveStandbyForTrackId = false,
     bool quickFadeOut = false,
+    bool keepPlayingState = false,
     String? nextTrackId,
     double restoreVolume = 1.0,
   }) async {}

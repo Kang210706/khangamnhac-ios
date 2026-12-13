@@ -87,6 +87,28 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   int _expectedDurationSec = 0;
   int _standbyExpectedDurationSec = 0;
   DateTime _lastPositionBroadcastAt = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _lastNativeAdvanceAt = DateTime.fromMillisecondsSinceEpoch(0);
+  bool _didCorrectPostAdvancePos = false;
+
+  MediaItem _buildMediaItem(Track track, Duration duration) {
+    final rawArt = track.artworkUrl.trim();
+    final parsedArt = rawArt.isNotEmpty ? Uri.tryParse(rawArt) : null;
+    final safeArt = (parsedArt != null &&
+            (parsedArt.scheme == 'http' ||
+                parsedArt.scheme == 'https' ||
+                parsedArt.scheme == 'file' ||
+                parsedArt.scheme == 'content'))
+        ? parsedArt
+        : null;
+    return MediaItem(
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      album: track.album,
+      duration: duration > Duration.zero ? duration : null,
+      artUri: safeArt,
+    );
+  }
 
   static Duration sanitizeDuration(Duration? raw, {int expectedSec = 0}) {
     if (raw == null || raw <= Duration.zero) {
@@ -247,28 +269,39 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
 
   Future<bool> appendTrackToHardwareQueue({
     required Track track,
-    required String localFilePath,
+    String? localFilePath,
+    Uri? proxyUri,
+    String? audioUrl,
+    Map<String, String>? headers,
   }) async {
     if (_disposed || !_allowHardwareQueue) return false;
-    if (!File(localFilePath).existsSync()) return false;
+    final hasLocal = localFilePath != null && File(localFilePath).existsSync();
+    final hasRemote =
+        proxyUri != null || (audioUrl != null && audioUrl.isNotEmpty);
+    if (!hasLocal && !hasRemote) return false;
     return _runSerialized(() async {
       if (_disposed || !_allowHardwareQueue) return false;
       final playlist = _activePlaylist;
       final tracks = _activePlaylistTracks;
-      if (playlist == null || tracks.any((t) => t.id == track.id)) {
+      if (playlist == null ||
+          _activeTrack?.id == track.id ||
+          tracks.any((t) => t.id == track.id)) {
         return false;
       }
       try {
-        final tag = MediaItem(
-          id: track.id,
-          title: track.title,
-          artist: track.artist,
-          album: track.album,
-          duration:
-              track.duration > 0 ? Duration(seconds: track.duration) : null,
-          artUri: Uri.tryParse(track.artworkUrl),
-        );
-        final source = AudioSource.file(localFilePath, tag: tag);
+        final dur = track.duration > 0
+            ? Duration(seconds: track.duration)
+            : Duration.zero;
+        final tag = _buildMediaItem(track, dur);
+        final source = hasLocal
+            ? AudioSource.file(localFilePath, tag: tag)
+            : (proxyUri != null
+                ? AudioSource.uri(proxyUri, tag: tag)
+                : AudioSource.uri(
+                    Uri.parse(audioUrl!),
+                    headers: headers ?? YoutubeStreamService.iosPlaybackHeaders,
+                    tag: tag,
+                  ));
         tracks.add(track);
         await _withControlTimeout(
           playlist.add(source),
@@ -633,10 +666,12 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
         final nextTrack = tracks[idx];
         if (_activeTrack?.id == nextTrack.id) return;
 
-        _openGeneration++;
+        final int advanceGen = ++_openGeneration;
         _pausedDuringOpen = false;
         _loggedFirstFrame = false;
         _lastOpenAt = DateTime.now();
+        _lastNativeAdvanceAt = _lastOpenAt;
+        _didCorrectPostAdvancePos = false;
         _prematureEofRecoveredKey = null;
         _cancelStallWatchdog();
         _cancelMidTrackStallTimer();
@@ -645,25 +680,19 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
         _preloadedSignaledTrackId = nextTrack.id;
         _position = Duration.zero;
         _buffered = Duration.zero;
+        _lastPositionBroadcastAt = DateTime.fromMillisecondsSinceEpoch(0);
         _expectedDurationSec = nextTrack.duration > 0 ? nextTrack.duration : 0;
-        _duration = sanitizeDuration(
-          deck.duration,
-          expectedSec: _expectedDurationSec,
-        );
+        _duration = nextTrack.duration > 0
+            ? Duration(seconds: nextTrack.duration)
+            : sanitizeDuration(
+                deck.duration,
+                expectedSec: _expectedDurationSec,
+              );
         _expectingPlay = false;
         _emitBuffering(false);
         _emitPlaying(true);
 
-        mediaItem.add(
-          MediaItem(
-            id: nextTrack.id,
-            title: nextTrack.title,
-            artist: nextTrack.artist,
-            album: nextTrack.album,
-            duration: _duration > Duration.zero ? _duration : null,
-            artUri: Uri.tryParse(nextTrack.artworkUrl),
-          ),
-        );
+        mediaItem.add(_buildMediaItem(nextTrack, _duration));
         if (!_positionCtrl.isClosed) _positionCtrl.add(Duration.zero);
         if (!_durationCtrl.isClosed) {
           _durationCtrl.add(_duration);
@@ -671,12 +700,26 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
         _broadcastState();
         _attachDspNow();
         onNativeQueueAdvancedCallback?.call(nextTrack);
+        Future<void>.delayed(const Duration(milliseconds: 250), () {
+          if (_disposed || _openGeneration != advanceGen) return;
+          _lastPositionBroadcastAt = DateTime.fromMillisecondsSinceEpoch(0);
+          _broadcastState();
+        });
       }),
     );
 
     deckSubs.add(
       deck.positionStream.listen((pos) {
         if (!isActive()) return;
+        final msSinceAdvance =
+            DateTime.now().difference(_lastNativeAdvanceAt).inMilliseconds;
+        if (msSinceAdvance < 1200 && pos > const Duration(seconds: 5)) {
+          if (Platform.isIOS && !_didCorrectPostAdvancePos) {
+            _didCorrectPostAdvancePos = true;
+            unawaited(_withControlTimeout(deck.seek(Duration.zero)).catchError((_) {}));
+          }
+          return;
+        }
         _position = pos;
         if (pos > Duration.zero) {
           if (pos != _watchdogAnchorPos) {
@@ -1079,6 +1122,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     bool preserveForCrossfade = false,
     bool preserveStandbyForTrackId = false,
     bool quickFadeOut = false,
+    bool keepPlayingState = false,
     String? nextTrackId,
     double restoreVolume = 1.0,
   }) {
@@ -1102,9 +1146,14 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
       if (preserveForCrossfade && _activeDeckHasActiveAudio()) {
         return;
       }
-      _expectingPlay = false;
-      _emitBuffering(false);
-      _emitPlaying(false);
+      if (keepPlayingState) {
+        _lastOpenAt = DateTime.now();
+      }
+      _expectingPlay = keepPlayingState;
+      _emitBuffering(keepPlayingState);
+      if (!keepPlayingState) {
+        _emitPlaying(false);
+      }
       _broadcastState();
       final keepStandby = preserveStandbyForTrackId &&
           nextTrackId != null &&
@@ -1168,9 +1217,14 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
         );
       }
       if (!_disposed && gen == _openGeneration) {
-        _expectingPlay = false;
-        _emitBuffering(false);
-        _emitPlaying(false);
+        if (keepPlayingState) {
+          _lastOpenAt = DateTime.now();
+        }
+        _expectingPlay = keepPlayingState;
+        _emitBuffering(keepPlayingState);
+        if (!keepPlayingState) {
+          _emitPlaying(false);
+        }
         _broadcastState();
       }
     });
@@ -1311,16 +1365,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
             _emitBuffering(false);
             _emitPlaying(true);
 
-            mediaItem.add(
-              MediaItem(
-                id: track.id,
-                title: track.title,
-                artist: track.artist,
-                album: track.album,
-                duration: _duration > Duration.zero ? _duration : null,
-                artUri: Uri.tryParse(track.artworkUrl),
-              ),
-            );
+            mediaItem.add(_buildMediaItem(track, _duration));
             if (!_positionCtrl.isClosed) _positionCtrl.add(_position);
             if (!_durationCtrl.isClosed) {
               _durationCtrl.add(_duration);
@@ -1411,18 +1456,6 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
         if (openGen != _openGeneration || _disposed) return;
       }
 
-      mediaItem.add(
-        MediaItem(
-          id: track.id,
-          title: track.title,
-          artist: track.artist,
-          album: track.album,
-          duration: _duration > Duration.zero ? _duration : null,
-          artUri: Uri.tryParse(track.artworkUrl),
-        ),
-      );
-      _broadcastState();
-
       if (standbyHit &&
           _standbyPlayer.processingState == ProcessingState.ready) {
         LocalHybridAudioProxy.instance.cancelAllExcept(track.id);
@@ -1440,6 +1473,8 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
           _duration = standbyDur;
           if (!_durationCtrl.isClosed) _durationCtrl.add(standbyDur);
         }
+        mediaItem.add(_buildMediaItem(track, _duration));
+        _broadcastState();
         try {
           await _withControlTimeout(_activePlayer.setVolume(targetVolume));
           if (initialPosition != null && initialPosition > Duration.zero) {
@@ -1477,6 +1512,8 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
               }
             }),
           );
+          _lastPositionBroadcastAt = DateTime.fromMillisecondsSinceEpoch(0);
+          _broadcastState();
           if (!standbyWasLocal && openGen == _openGeneration) {
             _startStallWatchdog(track, expectedGeneration: openGen);
           }
@@ -1504,6 +1541,9 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
         }
         return;
       }
+
+      mediaItem.add(_buildMediaItem(track, _duration));
+      _broadcastState();
 
       try {
         await _withControlTimeout(_standbyPlayer.stop());
@@ -1540,7 +1580,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
           headers: headers,
         );
         final playlist = ConcatenatingAudioSource(
-          useLazyPreparation: false,
+          useLazyPreparation: true,
           children: [source],
         );
         if (_isPlayerAActive) {
@@ -1754,6 +1794,13 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     try {
       await _playerB.setLoopMode(_loopMode);
     } catch (_) {}
+  }
+
+  void syncLockScreenState() {
+    if (_disposed || _activeTrack == null) return;
+    mediaItem.add(_buildMediaItem(_activeTrack!, _duration));
+    _lastPositionBroadcastAt = DateTime.fromMillisecondsSinceEpoch(0);
+    _broadcastState();
   }
 
   void _broadcastState() {
