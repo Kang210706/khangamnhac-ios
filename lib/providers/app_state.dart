@@ -2404,7 +2404,10 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _prebufferNextThreeIntoHardwareQueue() async {
-    if (_crossfadeEnabled && _crossfadeDuration > 0) return;
+    if ((_crossfadeEnabled && _crossfadeDuration > 0 && !_isAppInBackground) ||
+        _repeatMode == RepeatMode.one) {
+      return;
+    }
     final upcoming = _collectUpcomingTracks(count: 3);
     if (upcoming.isEmpty) return;
     final key = upcoming.map((t) => t.id).join(',');
@@ -2492,10 +2495,12 @@ class AppState extends ChangeNotifier {
 
   void onAppLifecycleResumed() {
     _isAppInBackground = false;
+    audioHandler.setBackgroundMode(false);
   }
 
   void onAppLifecyclePaused() {
     _isAppInBackground = true;
+    audioHandler.setBackgroundMode(true);
     if (_isPlaying && _currentTrack != null) {
       if (_autoplayRadioEnabled && _collectUpcomingTracks(count: 3).length < 3) {
         unawaited(
@@ -2656,78 +2661,73 @@ class AppState extends ChangeNotifier {
     );
   }
 
-  Future<void> setEqEnabled(bool enabled) async {
-    await DspService.instance.updateConfig(
-      dspConfig.copyWith(eqEnabled: enabled),
-    );
+  Future<void> _updateDspConfig(DspConfig next) async {
+    if (Platform.isAndroid && DspService.instance.activeSessionId == null) {
+      await DspService.instance.attachToSession(
+        audioHandler.activeAndroidAudioSessionId,
+      );
+    }
+    await DspService.instance.updateConfig(next);
     notifyListeners();
+  }
+
+  Future<void> setEqEnabled(bool enabled) async {
+    await _updateDspConfig(dspConfig.copyWith(eqEnabled: enabled));
   }
 
   Future<void> setEqPreset(String presetName) async {
     final bands = DspService.eqPresets[presetName];
     if (bands == null) return;
-    await DspService.instance.updateConfig(
+    await _updateDspConfig(
       dspConfig.copyWith(
         eqEnabled: true,
         eqPreset: presetName,
         eqBands: List<double>.from(bands),
       ),
     );
-    notifyListeners();
   }
 
   Future<void> setEqBand(int index, double db) async {
     if (index < 0 || index >= 10) return;
     final nextBands = List<double>.from(dspConfig.eqBands);
     nextBands[index] = db.clamp(-12.0, 12.0);
-    await DspService.instance.updateConfig(
+    await _updateDspConfig(
       dspConfig.copyWith(
         eqEnabled: true,
         eqPreset: 'Custom',
         eqBands: nextBands,
       ),
     );
-    notifyListeners();
   }
 
   Future<void> setReverbEnabled(bool enabled) async {
-    await DspService.instance.updateConfig(
-      dspConfig.copyWith(reverbEnabled: enabled),
-    );
-    notifyListeners();
+    await _updateDspConfig(dspConfig.copyWith(reverbEnabled: enabled));
   }
 
   Future<void> setReverbMode(String mode) async {
-    await DspService.instance.updateConfig(
+    await _updateDspConfig(
       dspConfig.copyWith(reverbEnabled: true, reverbMode: mode),
     );
-    notifyListeners();
   }
 
   Future<void> setBassBoost(int strength) async {
-    await DspService.instance.updateConfig(
+    await _updateDspConfig(
       dspConfig.copyWith(bassBoost: strength.clamp(0, 1000)),
     );
-    notifyListeners();
   }
 
   Future<void> setAudio8DEnabled(bool enabled) async {
-    await DspService.instance.updateConfig(
-      dspConfig.copyWith(audio8DEnabled: enabled),
-    );
-    notifyListeners();
+    await _updateDspConfig(dspConfig.copyWith(audio8DEnabled: enabled));
   }
 
   Future<void> setLoudnessGain(int gainMb) async {
-    await DspService.instance.updateConfig(
+    await _updateDspConfig(
       dspConfig.copyWith(loudnessGainMb: gainMb.clamp(0, 600)),
     );
-    notifyListeners();
   }
 
   Future<void> resetDsp() async {
-    await DspService.instance.updateConfig(const DspConfig());
-    notifyListeners();
+    await _updateDspConfig(const DspConfig());
   }
 
   void toggleShuffle() {
@@ -2799,7 +2799,9 @@ class AppState extends ChangeNotifier {
     }
 
     if (target == null) return;
-    if (_isPlaying && audioHandler.isStandbyReadyFor(target.id)) {
+    if (!_isAppInBackground &&
+        _isPlaying &&
+        audioHandler.isStandbyReadyFor(target.id)) {
       await _executeTrueCrossfade(target, isManual: isManual);
       return;
     }
@@ -2837,6 +2839,12 @@ class AppState extends ChangeNotifier {
     }
     if (_repeatMode == RepeatMode.one && _currentTrack != null) {
       unawaited(seekTo(Duration.zero).then((_) => audioHandler.play()));
+    } else if (nextTrack == null &&
+        _autoplayRadioEnabled &&
+        _currentTrack != null) {
+      unawaited(
+        _ensureInfiniteQueue(_currentTrack!).then((_) => skipNext(isManual: false)),
+      );
     } else {
       unawaited(skipNext(isManual: false));
     }

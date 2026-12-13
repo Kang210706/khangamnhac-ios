@@ -24,6 +24,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   bool _standbyReady = false;
   bool _standbyIsLocal = false;
   bool _crossfadeEnabled = false;
+  bool _isInBackground = false;
   bool _crossfadeInProgress = false;
   Track? _crossfadeIncomingTrack;
   void Function()? _onCrossfadeFailed;
@@ -120,8 +121,17 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     );
   }
 
+  int? get activeAndroidAudioSessionId => _activePlayer.androidAudioSessionId;
+
   void _attachDspNow() {
-    if (!Platform.isAndroid || _disposed) return;
+    if (_disposed) return;
+    if (Platform.isIOS) {
+      if (DspService.instance.config.hasAnyActive) {
+        unawaited(DspService.instance.applyToCurrentSession(force: true));
+      }
+      return;
+    }
+    if (!Platform.isAndroid) return;
     final sid = _activePlayer.androidAudioSessionId;
     if (sid != null && sid > 0) {
       unawaited(DspService.instance.attachToSession(sid));
@@ -178,10 +188,19 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
 
   void setCrossfadeEnabled(bool enabled) {
     _crossfadeEnabled = enabled;
-    if (enabled && !_disposed) {
+    if (enabled && !_isInBackground && !_disposed) {
       unawaited(_runSerialized(() => _clearUpcomingHardwareQueue()));
     }
   }
+
+  void setBackgroundMode(bool inBackground) {
+    _isInBackground = inBackground;
+    if (!inBackground && _crossfadeEnabled && !_disposed) {
+      unawaited(_runSerialized(() => _clearUpcomingHardwareQueue()));
+    }
+  }
+
+  bool get _allowHardwareQueue => !_crossfadeEnabled || _isInBackground;
 
   Future<void> _clearUpcomingHardwareQueue() async {
     await _trimPlaylistAfterCurrent(_playlistA, _playlistTracksA, _playerA);
@@ -217,7 +236,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   AudioPlayer get player => _activePlayer;
 
   bool get _hasMoreInHardwareQueue {
-    if (_crossfadeEnabled) return false;
+    if (!_allowHardwareQueue) return false;
     final idx = _activePlayer.currentIndex ?? 0;
     return idx + 1 < _activePlaylistTracks.length;
   }
@@ -230,10 +249,10 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     required Track track,
     required String localFilePath,
   }) async {
-    if (_disposed || _crossfadeEnabled) return false;
+    if (_disposed || !_allowHardwareQueue) return false;
     if (!File(localFilePath).existsSync()) return false;
     return _runSerialized(() async {
-      if (_disposed || _crossfadeEnabled) return false;
+      if (_disposed || !_allowHardwareQueue) return false;
       final playlist = _activePlaylist;
       final tracks = _activePlaylistTracks;
       if (playlist == null || tracks.any((t) => t.id == track.id)) {
@@ -554,9 +573,13 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
             }
           }
           _expectingPlay = false;
-          _emitPlaying(false);
-          _broadcastState();
+          beginBackgroundTransition();
+          final int genBefore = _openGeneration;
           onTrackCompletedCallback?.call();
+          if (!_disposed && _openGeneration == genBefore && !_expectingPlay) {
+            _emitPlaying(false);
+            _broadcastState();
+          }
           return;
         }
 
@@ -646,6 +669,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
           _durationCtrl.add(_duration);
         }
         _broadcastState();
+        _attachDspNow();
         onNativeQueueAdvancedCallback?.call(nextTrack);
       }),
     );

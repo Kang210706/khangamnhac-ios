@@ -114,6 +114,8 @@ private final class KhangIosDspCenter {
       currentPlayer = candidate
       currentItem = candidate.currentItem
       standbyCandidatePlayer = nil
+    } else if let player = currentPlayer, let liveItem = player.currentItem {
+      currentItem = liveItem
     }
     snapshotState.b0 = clampBand(0)
     snapshotState.b1 = clampBand(1)
@@ -317,6 +319,7 @@ private final class KhangIosDspProcessor {
   var sampleRate: Double = 44100.0
   var channels: Int = 2
   var isFloat: Bool = true
+  var isSignedInt16: Bool = false
   var isNonInterleaved: Bool = true
 
   private var eqLeft: [BiquadFilter] = Array(repeating: BiquadFilter(), count: 10)
@@ -333,10 +336,11 @@ private final class KhangIosDspProcessor {
   private var cachedSnapshot = KhangDspSnapshot()
   private var lfoPhase: Double = 0.0
 
-  func prepare(sampleRate: Double, channels: Int, isFloat: Bool, isNonInterleaved: Bool) {
+  func prepare(sampleRate: Double, channels: Int, isFloat: Bool, isSignedInt16: Bool, isNonInterleaved: Bool) {
     self.sampleRate = max(8000.0, sampleRate)
     self.channels = max(1, channels)
     self.isFloat = isFloat
+    self.isSignedInt16 = isSignedInt16
     self.isNonInterleaved = isNonInterleaved
 
     let scale = self.sampleRate / 44100.0
@@ -393,8 +397,64 @@ private final class KhangIosDspProcessor {
     }
   }
 
+  @inline(__always)
+  private func processStereoSample(
+    _ leftIn: Double,
+    _ rightIn: Double,
+    p: KhangDspSnapshot,
+    preamp: Float,
+    useReverb: Bool,
+    wetMix: Float,
+    dryMix: Float,
+    lfoStep: Double,
+    hasBass: Bool
+  ) -> (Float, Float) {
+    var l = leftIn
+    var r = rightIn
+
+    if p.eqEnabled {
+      for b in 0..<10 {
+        l = eqLeft[b].process(l)
+        r = eqRight[b].process(r)
+      }
+    }
+    if hasBass {
+      l = bassLeft.process(l)
+      r = bassRight.process(r)
+    }
+
+    var fl = Float(l) * preamp
+    var fr = Float(r) * preamp
+
+    if useReverb && combsL.count == 4 && allpassesL.count == 2 {
+      let monoIn = (fl + fr) * 0.25
+      var revL: Float = 0.0
+      var revR: Float = 0.0
+      for idx in 0..<4 {
+        revL += combsL[idx].process(monoIn)
+        revR += combsR[idx].process(monoIn)
+      }
+      revL = allpassesL[1].process(allpassesL[0].process(revL))
+      revR = allpassesR[1].process(allpassesR[0].process(revR))
+      fl = fl * dryMix + revL * wetMix
+      fr = fr * dryMix + revR * wetMix
+    }
+
+    if p.audio8DEnabled {
+      let pan = 0.5 + 0.48 * sin(lfoPhase)
+      let gainL = Float(cos(pan * Double.pi * 0.5) * 1.32)
+      let gainR = Float(sin(pan * Double.pi * 0.5) * 1.32)
+      fl *= gainL
+      fr *= gainR
+      lfoPhase += lfoStep
+      if lfoPhase >= 2.0 * Double.pi { lfoPhase -= 2.0 * Double.pi }
+    }
+
+    return (tanhf(fl), tanhf(fr))
+  }
+
   func processBufferList(_ bufferList: UnsafeMutablePointer<AudioBufferList>, frameCount: Int) {
-    if !isFloat || frameCount <= 0 { return }
+    if (!isFloat && !isSignedInt16) || frameCount <= 0 { return }
     let p = KhangIosDspCenter.shared.trySnapshot(fallback: cachedSnapshot)
     syncIfNeeded(p)
     if !p.hasAnyActive { return }
@@ -421,106 +481,83 @@ private final class KhangIosDspProcessor {
     let lfoStep = (2.0 * Double.pi * 0.16) / sampleRate
     let hasBass = p.bassBoostNorm > 0.001
 
+    if isFloat {
+      if isNonInterleaved && abl.count >= 2,
+         let ptrL = abl[0].mData?.assumingMemoryBound(to: Float.self),
+         let ptrR = abl[1].mData?.assumingMemoryBound(to: Float.self) {
+        for i in 0..<frameCount {
+          let (outL, outR) = processStereoSample(
+            Double(ptrL[i]), Double(ptrR[i]),
+            p: p, preamp: preamp, useReverb: useReverb, wetMix: wetMix, dryMix: dryMix, lfoStep: lfoStep, hasBass: hasBass
+          )
+          ptrL[i] = outL
+          ptrR[i] = outR
+        }
+      } else if !isNonInterleaved && abl.count == 1 && channels >= 2,
+                let ptr = abl[0].mData?.assumingMemoryBound(to: Float.self) {
+        let stride = channels
+        for i in 0..<frameCount {
+          let base = i * stride
+          let (outL, outR) = processStereoSample(
+            Double(ptr[base]), Double(ptr[base + 1]),
+            p: p, preamp: preamp, useReverb: useReverb, wetMix: wetMix, dryMix: dryMix, lfoStep: lfoStep, hasBass: hasBass
+          )
+          ptr[base] = outL
+          ptr[base + 1] = outR
+        }
+      } else if let ptr = abl[0].mData?.assumingMemoryBound(to: Float.self) {
+        for i in 0..<frameCount {
+          var m = Double(ptr[i])
+          if p.eqEnabled {
+            for b in 0..<10 { m = eqLeft[b].process(m) }
+          }
+          if hasBass { m = bassLeft.process(m) }
+          var fm = Float(m) * preamp
+          if useReverb && combsL.count == 4 && allpassesL.count == 2 {
+            let monoIn = fm * 0.25
+            var rev: Float = 0.0
+            for idx in 0..<4 { rev += combsL[idx].process(monoIn) }
+            rev = allpassesL[1].process(allpassesL[0].process(rev))
+            fm = fm * dryMix + rev * wetMix
+          }
+          ptr[i] = tanhf(fm)
+        }
+      }
+      return
+    }
+
+    let invScale = 1.0 / 32768.0
+    @inline(__always) func toInt16(_ v: Float) -> Int16 {
+      let scaled = max(-1.0, min(1.0, v)) * 32767.0
+      return Int16(scaled)
+    }
+
     if isNonInterleaved && abl.count >= 2,
-       let ptrL = abl[0].mData?.assumingMemoryBound(to: Float.self),
-       let ptrR = abl[1].mData?.assumingMemoryBound(to: Float.self) {
+       let ptrL = abl[0].mData?.assumingMemoryBound(to: Int16.self),
+       let ptrR = abl[1].mData?.assumingMemoryBound(to: Int16.self) {
       for i in 0..<frameCount {
-        var l = Double(ptrL[i])
-        var r = Double(ptrR[i])
-
-        if p.eqEnabled {
-          for b in 0..<10 {
-            l = eqLeft[b].process(l)
-            r = eqRight[b].process(r)
-          }
-        }
-        if hasBass {
-          l = bassLeft.process(l)
-          r = bassRight.process(r)
-        }
-
-        var fl = Float(l) * preamp
-        var fr = Float(r) * preamp
-
-        if useReverb && combsL.count == 4 && allpassesL.count == 2 {
-          let monoIn = (fl + fr) * 0.25
-          var revL: Float = 0.0
-          var revR: Float = 0.0
-          for idx in 0..<4 {
-            revL += combsL[idx].process(monoIn)
-            revR += combsR[idx].process(monoIn)
-          }
-          revL = allpassesL[1].process(allpassesL[0].process(revL))
-          revR = allpassesR[1].process(allpassesR[0].process(revR))
-          fl = fl * dryMix + revL * wetMix
-          fr = fr * dryMix + revR * wetMix
-        }
-
-        if p.audio8DEnabled {
-          let pan = 0.5 + 0.48 * sin(lfoPhase)
-          let gainL = Float(cos(pan * Double.pi * 0.5) * 1.32)
-          let gainR = Float(sin(pan * Double.pi * 0.5) * 1.32)
-          fl *= gainL
-          fr *= gainR
-          lfoPhase += lfoStep
-          if lfoPhase >= 2.0 * Double.pi { lfoPhase -= 2.0 * Double.pi }
-        }
-
-        ptrL[i] = tanhf(fl)
-        ptrR[i] = tanhf(fr)
+        let (outL, outR) = processStereoSample(
+          Double(ptrL[i]) * invScale, Double(ptrR[i]) * invScale,
+          p: p, preamp: preamp, useReverb: useReverb, wetMix: wetMix, dryMix: dryMix, lfoStep: lfoStep, hasBass: hasBass
+        )
+        ptrL[i] = toInt16(outL)
+        ptrR[i] = toInt16(outR)
       }
     } else if !isNonInterleaved && abl.count == 1 && channels >= 2,
-              let ptr = abl[0].mData?.assumingMemoryBound(to: Float.self) {
+              let ptr = abl[0].mData?.assumingMemoryBound(to: Int16.self) {
       let stride = channels
       for i in 0..<frameCount {
         let base = i * stride
-        var l = Double(ptr[base])
-        var r = Double(ptr[base + 1])
-
-        if p.eqEnabled {
-          for b in 0..<10 {
-            l = eqLeft[b].process(l)
-            r = eqRight[b].process(r)
-          }
-        }
-        if hasBass {
-          l = bassLeft.process(l)
-          r = bassRight.process(r)
-        }
-
-        var fl = Float(l) * preamp
-        var fr = Float(r) * preamp
-
-        if useReverb && combsL.count == 4 && allpassesL.count == 2 {
-          let monoIn = (fl + fr) * 0.25
-          var revL: Float = 0.0
-          var revR: Float = 0.0
-          for idx in 0..<4 {
-            revL += combsL[idx].process(monoIn)
-            revR += combsR[idx].process(monoIn)
-          }
-          revL = allpassesL[1].process(allpassesL[0].process(revL))
-          revR = allpassesR[1].process(allpassesR[0].process(revR))
-          fl = fl * dryMix + revL * wetMix
-          fr = fr * dryMix + revR * wetMix
-        }
-
-        if p.audio8DEnabled {
-          let pan = 0.5 + 0.48 * sin(lfoPhase)
-          let gainL = Float(cos(pan * Double.pi * 0.5) * 1.32)
-          let gainR = Float(sin(pan * Double.pi * 0.5) * 1.32)
-          fl *= gainL
-          fr *= gainR
-          lfoPhase += lfoStep
-          if lfoPhase >= 2.0 * Double.pi { lfoPhase -= 2.0 * Double.pi }
-        }
-
-        ptr[base] = tanhf(fl)
-        ptr[base + 1] = tanhf(fr)
+        let (outL, outR) = processStereoSample(
+          Double(ptr[base]) * invScale, Double(ptr[base + 1]) * invScale,
+          p: p, preamp: preamp, useReverb: useReverb, wetMix: wetMix, dryMix: dryMix, lfoStep: lfoStep, hasBass: hasBass
+        )
+        ptr[base] = toInt16(outL)
+        ptr[base + 1] = toInt16(outR)
       }
-    } else if let ptr = abl[0].mData?.assumingMemoryBound(to: Float.self) {
+    } else if let ptr = abl[0].mData?.assumingMemoryBound(to: Int16.self) {
       for i in 0..<frameCount {
-        var m = Double(ptr[i])
+        var m = Double(ptr[i]) * invScale
         if p.eqEnabled {
           for b in 0..<10 { m = eqLeft[b].process(m) }
         }
@@ -533,7 +570,7 @@ private final class KhangIosDspProcessor {
           rev = allpassesL[1].process(allpassesL[0].process(rev))
           fm = fm * dryMix + rev * wetMix
         }
-        ptr[i] = tanhf(fm)
+        ptr[i] = toInt16(tanhf(fm))
       }
     }
   }
@@ -558,11 +595,15 @@ private let khangTapPrepare: MTAudioProcessingTapPrepareCallback = { tap, _, pro
   let ctx = Unmanaged<KhangTapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
   let asbd = processingFormat.pointee
   let isFloat = (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0
+  let isSignedInt16 = !isFloat &&
+    (asbd.mFormatFlags & kAudioFormatFlagIsSignedInteger) != 0 &&
+    asbd.mBitsPerChannel == 16
   let isNonInterleaved = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
   ctx.processor.prepare(
     sampleRate: asbd.mSampleRate,
     channels: Int(asbd.mChannelsPerFrame),
     isFloat: isFloat,
+    isSignedInt16: isSignedInt16,
     isNonInterleaved: isNonInterleaved
   )
 }
@@ -609,7 +650,8 @@ private final class KhangItemTapInstaller: NSObject {
     guard item.status == .readyToPlay else { return }
     guard let audioTrack = item.tracks
       .compactMap({ $0.assetTrack })
-      .first(where: { $0.mediaType == .audio }) else { return }
+      .first(where: { $0.mediaType == .audio })
+      ?? item.asset.tracks(withMediaType: .audio).first else { return }
     attached = true
     installTap(on: item, track: audioTrack)
   }
@@ -642,15 +684,23 @@ private final class KhangItemTapInstaller: NSObject {
     params.audioTapProcessor = createdTap
     let mix = AVMutableAudioMix()
     mix.inputParameters = [params]
-    item.audioMix = mix
 
     if let player = KhangIosDspCenter.shared.currentPlayer,
        player.currentItem === item,
        player.rate > 0 {
+      let savedRate = player.rate
       let now = player.currentTime()
+      player.pause()
+      item.audioMix = mix
       if now.isValid && !now.isIndefinite {
-        player.seek(to: now, toleranceBefore: .zero, toleranceAfter: .zero)
+        player.seek(to: now, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+          player.rate = savedRate
+        }
+      } else {
+        player.rate = savedRate
       }
+    } else {
+      item.audioMix = mix
     }
   }
 }
@@ -722,6 +772,21 @@ extension AVPlayer {
     }
     khang_play()
   }
+
+  @objc dynamic func khang_setRate(_ rate: Float) {
+    if rate > 0.0 && self.volume > 0.0 {
+      KhangIosDspCenter.shared.currentPlayer = self
+      if KhangIosDspCenter.shared.standbyCandidatePlayer === self {
+        KhangIosDspCenter.shared.standbyCandidatePlayer = nil
+      }
+      khangAttachItemTapObserver(
+        self.currentItem,
+        forceInstallNow: KhangIosDspCenter.shared.isAnyEffectActive(),
+        updateCurrentItem: true
+      )
+    }
+    khang_setRate(rate)
+  }
 }
 
 extension AVQueuePlayer {
@@ -755,6 +820,11 @@ private func installKhangPlayerDspSwizzling() {
   if let origPlay = class_getInstanceMethod(AVPlayer.self, #selector(AVPlayer.play)),
      let swizzledPlay = class_getInstanceMethod(AVPlayer.self, #selector(AVPlayer.khang_play)) {
     method_exchangeImplementations(origPlay, swizzledPlay)
+  }
+
+  if let origRate = class_getInstanceMethod(AVPlayer.self, #selector(setter: AVPlayer.rate)),
+     let swizzledRate = class_getInstanceMethod(AVPlayer.self, #selector(AVPlayer.khang_setRate(_:))) {
+    method_exchangeImplementations(origRate, swizzledRate)
   }
 
   if let origQ = class_getInstanceMethod(AVQueuePlayer.self, #selector(AVQueuePlayer.insert(_:after:))),
@@ -913,7 +983,7 @@ private func installKhangPlayerDspSwizzling() {
             loudnessGainMb: loudnessGainMb
           )
           result(status)
-        case "release":
+        case "release", "releaseAll":
           KhangIosDspCenter.shared.reset()
           result(true)
         default:

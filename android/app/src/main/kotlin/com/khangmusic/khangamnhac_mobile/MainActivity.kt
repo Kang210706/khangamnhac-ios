@@ -371,8 +371,8 @@ class MainActivity : AudioServiceActivity() {
             }
         }
 
-        // Universal hardware Equalizer (always active whenever EQ, Bass Boost, or Reverb is enabled)
-        val hwEqActive = eqEnabled || bassBoostStrength > 0 || reverbEnabled
+        // Universal hardware Equalizer (fallback when DynamicsProcessing is unavailable/inactive)
+        val hwEqActive = !dpActive && (eqEnabled || bassBoostStrength > 0 || reverbEnabled)
         try {
             if (fx.equalizer == null && hwEqActive) {
                 fx.equalizer = Equalizer(100, sessionId)
@@ -608,12 +608,6 @@ class MainActivity : AudioServiceActivity() {
                         try {
                             dp.setInputGainbyChannel(0, leftGain)
                             dp.setInputGainbyChannel(1, rightGain)
-                            val ch0 = dp.getChannelByChannelIndex(0)
-                            ch0.inputGain = leftGain
-                            dp.setChannelTo(0, ch0)
-                            val ch1 = dp.getChannelByChannelIndex(1)
-                            ch1.inputGain = rightGain
-                            dp.setChannelTo(1, ch1)
                             if (!loggedSample) {
                                 loggedSample = true
                                 Log.i(TAG, "8D LFO active session=$sessionId ch0Gain=$leftGain ch1Gain=$rightGain")

@@ -49,7 +49,8 @@ Future<void> main() async {
           config: const AudioServiceConfig(
             androidNotificationChannelId: 'com.khangmusic.audio',
             androidNotificationChannelName: 'Khang Music',
-            androidNotificationOngoing: true,
+            androidNotificationOngoing: false,
+            androidStopForegroundOnPause: false,
           ),
         );
 
