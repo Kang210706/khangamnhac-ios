@@ -98,7 +98,6 @@ class ProgressiveAudioCacheService {
 
   static const List<String> _supportedExts = ['m4a', 'webm', 'ogg', 'mp3'];
 
-  @visibleForTesting
   static String? detectContainerFromMagicBytes(List<int> head) {
     if (head.length >= 2 && head[0] == 0x1A && head[1] == 0x45) {
       return 'webm';
@@ -396,6 +395,8 @@ class ProgressiveAudioCacheService {
       );
       if (cancelToken.isCancelled) return null;
 
+      int effectiveTotalSize = totalSize;
+
       if (totalSize >= 524288) {
         final ok = await _downloadParallel4Chunks(
           streamUrl: streamUrl,
@@ -418,7 +419,7 @@ class ProgressiveAudioCacheService {
           );
         }
       } else {
-        await _dio.download(
+        final downloadRes = await _dio.download(
           streamUrl,
           tmpPath,
           cancelToken: cancelToken,
@@ -430,6 +431,21 @@ class ProgressiveAudioCacheService {
             },
           ),
         );
+        if (effectiveTotalSize <= 0) {
+          final cr = downloadRes.headers.value('content-range');
+          if (cr != null) {
+            final m = RegExp(r'/(\d+)').firstMatch(cr);
+            if (m != null) {
+              effectiveTotalSize = int.tryParse(m.group(1) ?? '') ?? 0;
+            }
+          }
+          if (effectiveTotalSize <= 0 &&
+              (cr == null || downloadRes.statusCode == HttpStatus.ok)) {
+            effectiveTotalSize =
+                int.tryParse(downloadRes.headers.value('content-length') ?? '') ??
+                    0;
+          }
+        }
       }
 
       if (cancelToken.isCancelled || !await tmpFile.exists()) {
@@ -439,8 +455,8 @@ class ProgressiveAudioCacheService {
         return null;
       }
 
-      if (totalSize > 0) {
-        final minRequired = (totalSize * 0.98).floor();
+      if (effectiveTotalSize > 0) {
+        final minRequired = (effectiveTotalSize * 0.98).floor();
         for (int attempt = 0; attempt < 3; attempt++) {
           final currentSize = await tmpFile.length();
           if (currentSize >= minRequired) break;
@@ -449,14 +465,14 @@ class ProgressiveAudioCacheService {
             streamUrl: streamUrl,
             tmpFile: tmpFile,
             startByte: currentSize,
-            endByte: totalSize - 1,
+            endByte: effectiveTotalSize - 1,
             cancelToken: cancelToken,
           );
           if (!appended) break;
         }
 
         final verifiedSize = await tmpFile.length();
-        final maxAllowed = (totalSize * 1.02).ceil();
+        final maxAllowed = (effectiveTotalSize * 1.02).ceil();
         if (verifiedSize < minRequired || verifiedSize > maxAllowed) {
           await tmpFile.delete().catchError((_) => tmpFile);
           return null;

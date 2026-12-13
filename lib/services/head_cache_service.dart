@@ -7,6 +7,7 @@ import 'package:path_provider/path_provider.dart';
 import '../models/music_models.dart';
 import 'hive_cache_service.dart';
 import 'offline_download_service.dart';
+import 'progressive_audio_cache_service.dart';
 import 'youtube_stream_service.dart';
 
 class HeadCacheEntry {
@@ -134,7 +135,11 @@ class HeadCacheService {
       if (await file.exists()) {
         try {
           bytes = await file.readAsBytes();
-          if (bytes.isNotEmpty) {
+          if (bytes.isNotEmpty &&
+              ProgressiveAudioCacheService.detectContainerFromMagicBytes(
+                    bytes,
+                  ) !=
+                  null) {
             _putMemoryHead(videoId, bytes);
             unawaited(
               file.setLastModified(DateTime.now()).catchError((_) => file),
@@ -147,6 +152,11 @@ class HeadCacheService {
     }
 
     if (bytes == null || bytes.isEmpty) return null;
+    if (ProgressiveAudioCacheService.detectContainerFromMagicBytes(bytes) ==
+        null) {
+      await invalidate(videoId);
+      return null;
+    }
 
     final meta = HiveCacheService.getHeadCacheMetaSync(videoId);
     final upstreamUrl = meta?['url']?.toString() ?? '';
@@ -232,6 +242,10 @@ class HeadCacheService {
       final bytes = rawBytes.length > headSizeBytes
           ? Uint8List.fromList(rawBytes.sublist(0, headSizeBytes))
           : Uint8List.fromList(rawBytes);
+      if (ProgressiveAudioCacheService.detectContainerFromMagicBytes(bytes) ==
+          null) {
+        return;
+      }
       final safeId = vid.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
       final file = File('${dir.path}/$safeId.head');
       await file.writeAsBytes(bytes, flush: true);

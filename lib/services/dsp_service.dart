@@ -60,6 +60,38 @@ class DspConfig {
         'loudnessGainMb': loudnessGainMb,
       };
 
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) return true;
+    if (other is! DspConfig) return false;
+    if (eqEnabled != other.eqEnabled ||
+        eqPreset != other.eqPreset ||
+        reverbEnabled != other.reverbEnabled ||
+        reverbMode != other.reverbMode ||
+        bassBoost != other.bassBoost ||
+        audio8DEnabled != other.audio8DEnabled ||
+        loudnessGainMb != other.loudnessGainMb ||
+        eqBands.length != other.eqBands.length) {
+      return false;
+    }
+    for (var i = 0; i < eqBands.length; i++) {
+      if (eqBands[i] != other.eqBands[i]) return false;
+    }
+    return true;
+  }
+
+  @override
+  int get hashCode => Object.hash(
+        eqEnabled,
+        eqPreset,
+        Object.hashAll(eqBands),
+        reverbEnabled,
+        reverbMode,
+        bassBoost,
+        audio8DEnabled,
+        loudnessGainMb,
+      );
+
   factory DspConfig.fromJson(Map<String, dynamic> json) {
     final rawBands = (json['eqBands'] as List?) ?? const [];
     final bands = rawBands.length == 10
@@ -120,6 +152,8 @@ class DspService {
   DspConfig _config = const DspConfig();
   int? _activeSessionId;
   Map<String, dynamic>? _lastStatus;
+  int? _lastAppliedSessionId;
+  DspConfig? _lastAppliedConfig;
 
   DspConfig get config => _config;
   int? get activeSessionId => _activeSessionId;
@@ -144,7 +178,7 @@ class DspService {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_storageKey, jsonEncode(next.toJson()));
     } catch (_) {}
-    await applyToCurrentSession();
+    await applyToCurrentSession(force: true);
   }
 
   Future<void> attachToSession(int? sessionId) async {
@@ -153,30 +187,47 @@ class DspService {
     await applyToCurrentSession();
   }
 
-  Future<void> applyToCurrentSession() async {
+  Future<void> applyToCurrentSession({bool force = false}) async {
     if (!Platform.isAndroid && !Platform.isIOS) return;
+    if (!_config.hasAnyActive && _lastStatus == null) return;
     final sid = Platform.isIOS ? 1 : _activeSessionId;
     if (sid == null || sid <= 0) return;
+    if (!force &&
+        sid == _lastAppliedSessionId &&
+        _lastAppliedConfig == _config) {
+      return;
+    }
+    final appliedConfig = _config;
+    _lastAppliedSessionId = sid;
+    _lastAppliedConfig = appliedConfig;
     try {
       final res = await _channel.invokeMethod<dynamic>('applyDsp', {
         'sessionId': sid,
-        'eqEnabled': _config.eqEnabled,
-        'eqBands': _config.eqBands,
-        'reverbEnabled': _config.reverbEnabled,
-        'reverbMode': _config.reverbMode,
-        'bassBoost': _config.bassBoost,
-        'audio8DEnabled': _config.audio8DEnabled,
-        'loudnessGainMb': _config.loudnessGainMb,
+        'eqEnabled': appliedConfig.eqEnabled,
+        'eqBands': appliedConfig.eqBands,
+        'reverbEnabled': appliedConfig.reverbEnabled,
+        'reverbMode': appliedConfig.reverbMode,
+        'bassBoost': appliedConfig.bassBoost,
+        'audio8DEnabled': appliedConfig.audio8DEnabled,
+        'loudnessGainMb': appliedConfig.loudnessGainMb,
       });
       if (res is Map) {
         _lastStatus = Map<String, dynamic>.from(res);
       }
-    } catch (_) {}
+    } catch (_) {
+      if (_lastAppliedSessionId == sid &&
+          _lastAppliedConfig == appliedConfig) {
+        _lastAppliedSessionId = null;
+        _lastAppliedConfig = null;
+      }
+    }
   }
 
   Future<void> releaseAll() async {
     _activeSessionId = null;
     _lastStatus = null;
+    _lastAppliedSessionId = null;
+    _lastAppliedConfig = null;
     if (!Platform.isAndroid && !Platform.isIOS) return;
     try {
       await _channel.invokeMethod<dynamic>('releaseAll');

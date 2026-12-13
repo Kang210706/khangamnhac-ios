@@ -83,6 +83,7 @@ private final class KhangIosDspCenter {
   private var processedFrames: Int64 = 0
   weak var currentItem: AVPlayerItem?
   weak var currentPlayer: AVPlayer?
+  weak var standbyCandidatePlayer: AVPlayer?
 
   private init() {}
 
@@ -106,6 +107,14 @@ private final class KhangIosDspCenter {
     let activeNow = eqEnabled || reverbEnabled || clampedBass > 0 || audio8DEnabled || clampedLoud > 0
 
     os_unfair_lock_lock(&lock)
+    if (currentPlayer?.rate ?? 0) == 0,
+       let candidate = standbyCandidatePlayer,
+       candidate.rate > 0,
+       candidate.volume > 0 {
+      currentPlayer = candidate
+      currentItem = candidate.currentItem
+      standbyCandidatePlayer = nil
+    }
     snapshotState.b0 = clampBand(0)
     snapshotState.b1 = clampBand(1)
     snapshotState.b2 = clampBand(2)
@@ -595,6 +604,7 @@ private final class KhangItemTapInstaller: NSObject {
   }
 
   func tryInstallTap(on item: AVPlayerItem) {
+    guard KhangIosDspCenter.shared.isAnyEffectActive() else { return }
     guard !attached, item.audioMix == nil else { return }
     guard item.status == .readyToPlay else { return }
     guard let audioTrack = item.tracks
@@ -645,9 +655,15 @@ private final class KhangItemTapInstaller: NSObject {
   }
 }
 
-private func khangAttachItemTapObserver(_ item: AVPlayerItem?, forceInstallNow: Bool = false) {
+private func khangAttachItemTapObserver(
+  _ item: AVPlayerItem?,
+  forceInstallNow: Bool = false,
+  updateCurrentItem: Bool = true
+) {
   guard let item = item else { return }
-  KhangIosDspCenter.shared.currentItem = item
+  if updateCurrentItem {
+    KhangIosDspCenter.shared.currentItem = item
+  }
   if let existing = objc_getAssociatedObject(item, &khangPlayerObserverKey) as? KhangItemTapInstaller {
     if forceInstallNow {
       existing.tryInstallTap(on: item)
@@ -668,22 +684,61 @@ private func khangAttachItemTapObserver(_ item: AVPlayerItem?, forceInstallNow: 
 
 extension AVPlayer {
   @objc dynamic func khang_replaceCurrentItem(with item: AVPlayerItem?) {
-    KhangIosDspCenter.shared.currentPlayer = self
-    khangAttachItemTapObserver(item)
+    let isMutedStandby = self.volume == 0.0 &&
+      KhangIosDspCenter.shared.currentPlayer != nil &&
+      KhangIosDspCenter.shared.currentPlayer !== self
+    if isMutedStandby {
+      if item != nil {
+        KhangIosDspCenter.shared.standbyCandidatePlayer = self
+      } else if KhangIosDspCenter.shared.standbyCandidatePlayer === self {
+        KhangIosDspCenter.shared.standbyCandidatePlayer = nil
+      }
+      khangAttachItemTapObserver(item, updateCurrentItem: false)
+    } else {
+      KhangIosDspCenter.shared.currentPlayer = self
+      if KhangIosDspCenter.shared.standbyCandidatePlayer === self {
+        KhangIosDspCenter.shared.standbyCandidatePlayer = nil
+      }
+      khangAttachItemTapObserver(item, updateCurrentItem: true)
+    }
     khang_replaceCurrentItem(with: item)
   }
 
   @objc dynamic func khang_play() {
-    KhangIosDspCenter.shared.currentPlayer = self
-    khangAttachItemTapObserver(self.currentItem)
+    let isMutedStandby = self.volume == 0.0 &&
+      KhangIosDspCenter.shared.currentPlayer != nil &&
+      KhangIosDspCenter.shared.currentPlayer !== self
+    if isMutedStandby {
+      if self.currentItem != nil {
+        KhangIosDspCenter.shared.standbyCandidatePlayer = self
+      }
+      khangAttachItemTapObserver(self.currentItem, updateCurrentItem: false)
+    } else {
+      KhangIosDspCenter.shared.currentPlayer = self
+      if KhangIosDspCenter.shared.standbyCandidatePlayer === self {
+        KhangIosDspCenter.shared.standbyCandidatePlayer = nil
+      }
+      khangAttachItemTapObserver(self.currentItem, updateCurrentItem: true)
+    }
     khang_play()
   }
 }
 
 extension AVQueuePlayer {
   @objc dynamic func khang_insertItem(_ item: AVPlayerItem, after afterItem: AVPlayerItem?) {
-    KhangIosDspCenter.shared.currentPlayer = self
-    khangAttachItemTapObserver(item)
+    let isMutedStandby = self.volume == 0.0 &&
+      KhangIosDspCenter.shared.currentPlayer != nil &&
+      KhangIosDspCenter.shared.currentPlayer !== self
+    if isMutedStandby {
+      KhangIosDspCenter.shared.standbyCandidatePlayer = self
+      khangAttachItemTapObserver(item, updateCurrentItem: false)
+    } else {
+      KhangIosDspCenter.shared.currentPlayer = self
+      if KhangIosDspCenter.shared.standbyCandidatePlayer === self {
+        KhangIosDspCenter.shared.standbyCandidatePlayer = nil
+      }
+      khangAttachItemTapObserver(item, updateCurrentItem: true)
+    }
     khang_insertItem(item, after: afterItem)
   }
 }

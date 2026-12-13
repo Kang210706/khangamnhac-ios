@@ -195,8 +195,16 @@ class SoundCloudService {
     return tracks ?? const [];
   }
 
+  static void invalidateTrackCache(String trackId) {
+    _resolvedStreamCache.remove(trackId);
+  }
+
   static Future<({int status, SoundCloudResolvedStream? stream})>
-      _resolveByNumericIdWithClient(String scNumericId, String clientId) async {
+      _resolveByNumericIdWithClient(
+    String scNumericId,
+    String clientId, {
+    String? trackId,
+  }) async {
     final res = await _dio.get<dynamic>(
       'https://api-v2.soundcloud.com/tracks/${Uri.encodeComponent(scNumericId)}',
       queryParameters: {'client_id': clientId},
@@ -286,10 +294,14 @@ class SoundCloudService {
         final m3u8Text = m3u8Res.data!;
         if (!m3u8Text.contains('#EXTINF')) continue;
 
+        const streamHeaders = {'User-Agent': _scUa};
         final hlsProxyUri = await LocalHybridAudioProxy.instance
             .registerHlsPlaylist(
           key: 'sc_$scNumericId',
           m3u8Text: m3u8Text,
+          baseUrl: m3u8Url,
+          trackId: trackId ?? 'sc-$scNumericId',
+          headers: streamHeaders,
         );
 
         return (
@@ -297,7 +309,7 @@ class SoundCloudService {
           stream: SoundCloudResolvedStream(
             url: m3u8Url,
             proxyUri: hlsProxyUri,
-            headers: const {'User-Agent': _scUa},
+            headers: streamHeaders,
             mimeType: 'application/vnd.apple.mpegurl',
             expiresAt: DateTime.now().add(const Duration(minutes: 45)),
           ),
@@ -308,10 +320,17 @@ class SoundCloudService {
     return (status: 404, stream: null);
   }
 
-  static Future<SoundCloudResolvedStream?> resolveStreamUrl(Track track) async {
-    final cached = _resolvedStreamCache[track.id];
-    if (cached != null && DateTime.now().isBefore(cached.expiresAt)) {
-      return cached;
+  static Future<SoundCloudResolvedStream?> resolveStreamUrl(
+    Track track, {
+    bool forceRefresh = false,
+  }) async {
+    if (forceRefresh) {
+      invalidateTrackCache(track.id);
+    } else {
+      final cached = _resolvedStreamCache[track.id];
+      if (cached != null && DateTime.now().isBefore(cached.expiresAt)) {
+        return cached;
+      }
     }
     final isExplicitSc = track.id.startsWith('sc-');
     var scNumericId = isExplicitSc ? track.id.substring(3) : '';
@@ -372,7 +391,11 @@ class SoundCloudService {
     var clientId = await getClientId(forceRefresh: false);
     if (clientId == null) return null;
 
-    final firstTry = await _resolveByNumericIdWithClient(scNumericId, clientId);
+    final firstTry = await _resolveByNumericIdWithClient(
+      scNumericId,
+      clientId,
+      trackId: track.id,
+    );
     if (firstTry.stream != null) {
       _resolvedStreamCache[track.id] = firstTry.stream!;
       return firstTry.stream;
@@ -382,8 +405,11 @@ class SoundCloudService {
       invalidateClientId();
       clientId = await getClientId(forceRefresh: true);
       if (clientId != null) {
-        final secondTry =
-            await _resolveByNumericIdWithClient(scNumericId, clientId);
+        final secondTry = await _resolveByNumericIdWithClient(
+          scNumericId,
+          clientId,
+          trackId: track.id,
+        );
         if (secondTry.stream != null) {
           _resolvedStreamCache[track.id] = secondTry.stream!;
           return secondTry.stream;

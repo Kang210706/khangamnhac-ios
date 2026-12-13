@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import '../models/music_models.dart';
 import 'encrypted_smart_cache_service.dart';
@@ -56,6 +57,14 @@ class LocalHybridAudioProxy {
   int _port = 0;
   final Map<String, _RegisteredStreamMeta> _registry = {};
   final Map<String, ({String m3u8Text, DateTime expiresAt})> _hlsPlaylists = {};
+  final Map<
+      String,
+      ({
+        List<({String url, bool isInit})> segments,
+        Map<String, String> headers,
+        DateTime expiresAt,
+      })> _hlsSegments = {};
+  final Map<String, String> _hlsTrackIds = {};
   final Map<String, Set<HttpClientRequest>> _activeRequests = {};
   final Map<String, Set<void Function()>> _activeCancels = {};
   final Map<String, int> _cancelledStreamEpoch = {};
@@ -74,7 +83,54 @@ class LocalHybridAudioProxy {
 
   void _pruneExpiredHlsPlaylists() {
     final now = DateTime.now();
-    _hlsPlaylists.removeWhere((_, entry) => now.isAfter(entry.expiresAt));
+    final expired = _hlsPlaylists.entries
+        .where((e) => now.isAfter(e.value.expiresAt))
+        .map((e) => e.key)
+        .toList();
+    for (final k in expired) {
+      _hlsPlaylists.remove(k);
+      _hlsSegments.remove(k);
+      _hlsTrackIds.remove(k);
+    }
+    _hlsSegments.removeWhere((_, entry) => now.isAfter(entry.expiresAt));
+    _hlsTrackIds.removeWhere((k, _) => !_hlsPlaylists.containsKey(k));
+  }
+
+  /// Strips ISO BMFF segment-index boxes (styp, sidx, prft, emsg) from HLS fMP4 (.m4s) segments.
+  static Uint8List stripFmp4SegmentIndexBoxes(Uint8List bytes) {
+    int offset = 0;
+    bool strippedAny = false;
+    final builder = BytesBuilder(copy: false);
+
+    while (offset + 8 <= bytes.length) {
+      final size = (bytes[offset] << 24) |
+          (bytes[offset + 1] << 16) |
+          (bytes[offset + 2] << 8) |
+          bytes[offset + 3];
+      if (size < 8 || offset + size > bytes.length) {
+        if (strippedAny) {
+          builder.add(Uint8List.sublistView(bytes, offset));
+        }
+        break;
+      }
+      final boxType = String.fromCharCodes(bytes, offset + 4, offset + 8);
+      if (boxType == 'styp' ||
+          boxType == 'sidx' ||
+          boxType == 'prft' ||
+          boxType == 'emsg') {
+        if (!strippedAny) {
+          if (offset > 0) {
+            builder.add(Uint8List.sublistView(bytes, 0, offset));
+          }
+          strippedAny = true;
+        }
+      } else if (strippedAny) {
+        builder.add(Uint8List.sublistView(bytes, offset, offset + size));
+      }
+      offset += size;
+    }
+
+    return strippedAny ? builder.takeBytes() : bytes;
   }
 
   void _bumpCancelledEpoch(String key) {
@@ -99,13 +155,69 @@ class LocalHybridAudioProxy {
   Future<Uri> registerHlsPlaylist({
     required String key,
     required String m3u8Text,
+    String? baseUrl,
+    String? trackId,
+    Map<String, String>? headers,
   }) async {
     final port = await ensureStarted();
     _pruneExpiredHlsPlaylists();
+    final expiresAt = DateTime.now().add(const Duration(minutes: 45));
+    final baseUri =
+        (baseUrl != null && baseUrl.isNotEmpty) ? Uri.tryParse(baseUrl) : null;
+    final segments = <({String url, bool isInit})>[];
+    final rewrittenLines = <String>[];
+
+    for (final line in m3u8Text.split(RegExp(r'\r?\n'))) {
+      final trimmed = line.trim();
+      if (trimmed.isEmpty) {
+        rewrittenLines.add(line);
+        continue;
+      }
+      if (trimmed.startsWith('#EXT-X-MAP:')) {
+        final match = RegExp(r'URI="([^"]+)"').firstMatch(line);
+        if (match != null && match.group(1) != null) {
+          final rawUri = match.group(1)!;
+          final resolvedUrl =
+              baseUri != null ? baseUri.resolve(rawUri).toString() : rawUri;
+          final idx = segments.length;
+          segments.add((url: resolvedUrl, isInit: true));
+          final proxySegUrl =
+              'http://127.0.0.1:$port/hls-seg/${Uri.encodeComponent(key)}/$idx';
+          rewrittenLines.add(
+            line.replaceRange(match.start, match.end, 'URI="$proxySegUrl"'),
+          );
+        } else {
+          rewrittenLines.add(line);
+        }
+        continue;
+      }
+      if (trimmed.startsWith('#')) {
+        rewrittenLines.add(line);
+        continue;
+      }
+      final resolvedUrl =
+          baseUri != null ? baseUri.resolve(trimmed).toString() : trimmed;
+      final idx = segments.length;
+      segments.add((url: resolvedUrl, isInit: false));
+      rewrittenLines.add(
+        'http://127.0.0.1:$port/hls-seg/${Uri.encodeComponent(key)}/$idx',
+      );
+    }
+
     _hlsPlaylists[key] = (
-      m3u8Text: m3u8Text,
-      expiresAt: DateTime.now().add(const Duration(minutes: 45)),
+      m3u8Text: rewrittenLines.join('\n'),
+      expiresAt: expiresAt,
     );
+    _hlsSegments[key] = (
+      segments: segments,
+      headers: Map<String, String>.from(headers ?? const {}),
+      expiresAt: expiresAt,
+    );
+    if (trackId != null && trackId.isNotEmpty) {
+      _hlsTrackIds[key] = trackId;
+    } else {
+      _hlsTrackIds.remove(key);
+    }
     return Uri.parse(
       'http://127.0.0.1:$port/hls/${Uri.encodeComponent(key)}.m3u8',
     );
@@ -127,7 +239,9 @@ class LocalHybridAudioProxy {
     }.where(
       (k) =>
           keepKey == null ||
-          (k != keepKey && _registry[k]?.track.id != keepKey),
+          (k != keepKey &&
+              _registry[k]?.track.id != keepKey &&
+              _hlsTrackIds[k] != keepKey),
     ).toList();
     for (final key in keysToCancel) {
       _bumpCancelledEpoch(key);
@@ -152,19 +266,16 @@ class LocalHybridAudioProxy {
 
   void invalidateStream(String keyOrTrackId) {
     if (keyOrTrackId.isEmpty) return;
+    bool matches(String k) =>
+        k == keyOrTrackId ||
+        _registry[k]?.track.id == keyOrTrackId ||
+        _hlsTrackIds[k] == keyOrTrackId;
     final matchedKeys = <String>{
-      ..._activeRequests.keys.where(
-        (k) => k == keyOrTrackId || _registry[k]?.track.id == keyOrTrackId,
-      ),
-      ..._activeCancels.keys.where(
-        (k) => k == keyOrTrackId || _registry[k]?.track.id == keyOrTrackId,
-      ),
-      ..._registry.keys.where(
-        (k) => k == keyOrTrackId || _registry[k]?.track.id == keyOrTrackId,
-      ),
-      ..._hlsPlaylists.keys.where(
-        (k) => k == keyOrTrackId || _registry[k]?.track.id == keyOrTrackId,
-      ),
+      ..._activeRequests.keys.where(matches),
+      ..._activeCancels.keys.where(matches),
+      ..._registry.keys.where(matches),
+      ..._hlsPlaylists.keys.where(matches),
+      ..._hlsSegments.keys.where(matches),
     };
     for (final key in matchedKeys) {
       _bumpCancelledEpoch(key);
@@ -186,6 +297,8 @@ class LocalHybridAudioProxy {
       }
       _registry.remove(key);
       _hlsPlaylists.remove(key);
+      _hlsSegments.remove(key);
+      _hlsTrackIds.remove(key);
     }
   }
 
@@ -358,10 +471,26 @@ class LocalHybridAudioProxy {
     }
   }
 
+  String _hlsSegmentContentType(String segPath) {
+    if (segPath.endsWith('.aac')) return 'audio/aac';
+    if (segPath.endsWith('.ogg') || segPath.endsWith('.opus')) {
+      return 'audio/ogg';
+    }
+    if (segPath.endsWith('.ts')) return 'video/mp2t';
+    if (segPath.endsWith('.m4s') ||
+        segPath.endsWith('.mp4') ||
+        segPath.endsWith('.m4a')) {
+      return 'audio/mp4';
+    }
+    if (segPath.endsWith('.mp3')) return 'audio/mpeg';
+    return 'application/octet-stream';
+  }
+
   Future<void> _handleRequest(HttpRequest req) async {
     final res = req.response;
     bool clientClosed = false;
     bool socketDetached = false;
+    Future<void>? pendingFlush;
     try {
       if (req.method == 'OPTIONS') {
         res.statusCode = HttpStatus.noContent;
@@ -442,29 +571,36 @@ class LocalHybridAudioProxy {
             return;
           }
 
+          unawaited(res.done.whenComplete(() {
+            clientClosed = true;
+          }).catchError((_) {
+            clientClosed = true;
+          }));
+
+          res.bufferOutput = false;
           await raf.setPosition(EncryptedSmartCacheService.headerSize + start);
           const sliceSize = 131072; // 128 KB streaming decryption
           int pos = start;
-          bool isFirstSlice = true;
-          while (pos <= end) {
+          while (pos <= end && !clientClosed) {
             final sliceEnd =
                 (pos + sliceSize - 1) > end ? end : (pos + sliceSize - 1);
             final toRead = sliceEnd - pos + 1;
             final cipher = await raf.read(toRead);
-            if (cipher.isEmpty) break;
+            if (cipher.isEmpty || clientClosed) break;
             final dec = EncryptedSmartCacheService.xorTransformAtOffset(
               cipher,
               salt16,
               pos,
             );
+            if (clientClosed) break;
             res.add(dec);
-            if (isFirstSlice) {
-              await res.flush();
-              isFirstSlice = false;
-            }
+            await res.flush();
+            if (clientClosed) break;
             pos += cipher.length;
           }
-          await res.close();
+          if (!clientClosed) {
+            await res.close();
+          }
           return;
         } finally {
           await raf.close();
@@ -487,6 +623,265 @@ class LocalHybridAudioProxy {
         res.headers.set('Content-Type', 'application/vnd.apple.mpegurl; charset=utf-8');
         res.headers.set('Cache-Control', 'no-cache');
         res.write(entry.m3u8Text);
+        await res.close();
+        return;
+      }
+
+      if (req.uri.path.startsWith('/hls-seg/')) {
+        _pruneExpiredHlsPlaylists();
+        final rest = req.uri.path.substring('/hls-seg/'.length);
+        final parts = rest.split('/');
+        final idx = parts.length == 2 ? int.tryParse(parts[1]) : null;
+        final key =
+            (parts.length == 2 && parts[0].isNotEmpty)
+                ? Uri.decodeComponent(parts[0])
+                : '';
+        final segEntry = key.isNotEmpty ? _hlsSegments[key] : null;
+        if (segEntry == null ||
+            DateTime.now().isAfter(segEntry.expiresAt) ||
+            idx == null ||
+            idx < 0 ||
+            idx >= segEntry.segments.length) {
+          res.statusCode = HttpStatus.notFound;
+          await res.close();
+          return;
+        }
+
+        final seg = segEntry.segments[idx];
+        final segPath = (Uri.tryParse(seg.url)?.path ?? seg.url).toLowerCase();
+        final contentType = _hlsSegmentContentType(segPath);
+        final int requestEpoch = _cancelledStreamEpoch[key] ?? 0;
+
+        void Function()? abortOnClientClose;
+        unawaited(res.done.whenComplete(() {
+          clientClosed = true;
+          abortOnClientClose?.call();
+        }).catchError((_) {
+          clientClosed = true;
+          abortOnClientClose?.call();
+        }));
+
+        Uint8List? segBytes;
+        int lastHttpError = HttpStatus.badGateway;
+        for (int attempt = 0; attempt < 3; attempt++) {
+          if (clientClosed || (_cancelledStreamEpoch[key] ?? 0) != requestEpoch) {
+            break;
+          }
+          HttpClientRequest? upstreamReq;
+          StreamSubscription<List<int>>? upstreamSub;
+          Timer? segInactivityTimer;
+          void Function()? cancelSeg;
+          bool segCompletedCleanly = false;
+          try {
+            upstreamReq =
+                await _openGetWithTimeout(Uri.parse(seg.url), _reqCloseTimeout);
+            segEntry.headers.forEach((k, v) => upstreamReq!.headers.set(k, v));
+            if (upstreamReq.headers.value(HttpHeaders.acceptHeader) == null) {
+              upstreamReq.headers.set(HttpHeaders.acceptHeader, '*/*');
+            }
+            upstreamReq.headers.set(HttpHeaders.connectionHeader, 'keep-alive');
+
+            _activeRequests
+                .putIfAbsent(key, () => <HttpClientRequest>{})
+                .add(upstreamReq);
+
+            final upstreamRes =
+                await upstreamReq.close().timeout(_reqCloseTimeout);
+            if (upstreamRes.statusCode >= 400) {
+              final statusCode = upstreamRes.statusCode;
+              lastHttpError = statusCode;
+              try {
+                await upstreamRes.drain<void>().timeout(_drainTimeout);
+                segCompletedCleanly = true;
+              } catch (_) {
+                try {
+                  await upstreamRes.listen((_) {}).cancel();
+                } catch (_) {}
+              }
+              if (statusCode >= 500 && attempt < 2) {
+                await Future<void>.delayed(const Duration(milliseconds: 200));
+                continue;
+              }
+              if (!clientClosed) {
+                res.statusCode = statusCode == HttpStatus.notFound
+                    ? HttpStatus.notFound
+                    : HttpStatus.badGateway;
+                await res.close();
+              }
+              return;
+            }
+
+            final builder = BytesBuilder(copy: false);
+            final segDone = Completer<void>();
+
+            void disarmSegTimer() {
+              segInactivityTimer?.cancel();
+              segInactivityTimer = null;
+            }
+
+            void armSegTimer() {
+              segInactivityTimer?.cancel();
+              segInactivityTimer = Timer(_chunkInactivityTimeout, () {
+                segInactivityTimer = null;
+                if (!segDone.isCompleted) {
+                  segDone.completeError(
+                    TimeoutException(
+                      'HLS segment inactivity timeout',
+                      _chunkInactivityTimeout,
+                    ),
+                  );
+                }
+                unawaited(upstreamSub?.cancel().catchError((_) {}));
+              });
+            }
+
+            void abortSeg() {
+              disarmSegTimer();
+              unawaited(upstreamSub?.cancel().catchError((_) {}));
+              if (!segDone.isCompleted) {
+                segDone.complete();
+              }
+            }
+
+            cancelSeg = abortSeg;
+            abortOnClientClose = abortSeg;
+            _activeCancels
+                .putIfAbsent(key, () => <void Function()>{})
+                .add(cancelSeg);
+
+            armSegTimer();
+            upstreamSub = upstreamRes.listen(
+              (data) {
+                if (clientClosed ||
+                    (_cancelledStreamEpoch[key] ?? 0) != requestEpoch) {
+                  abortSeg();
+                  return;
+                }
+                armSegTimer();
+                builder.add(data);
+              },
+              onError: (Object e, StackTrace st) {
+                disarmSegTimer();
+                if (!segDone.isCompleted) {
+                  segDone.completeError(e, st);
+                }
+              },
+              onDone: () {
+                disarmSegTimer();
+                if (!segDone.isCompleted) {
+                  segDone.complete();
+                }
+              },
+              cancelOnError: true,
+            );
+
+            if (clientClosed ||
+                (_cancelledStreamEpoch[key] ?? 0) != requestEpoch) {
+              abortSeg();
+            }
+
+            await segDone.future;
+            if (clientClosed ||
+                (_cancelledStreamEpoch[key] ?? 0) != requestEpoch) {
+              break;
+            }
+            segCompletedCleanly = true;
+            segBytes = builder.takeBytes();
+            break;
+          } catch (_) {
+            if (clientClosed ||
+                (_cancelledStreamEpoch[key] ?? 0) != requestEpoch) {
+              break;
+            }
+            if (attempt < 2) {
+              await Future<void>.delayed(const Duration(milliseconds: 200));
+            }
+          } finally {
+            segInactivityTimer?.cancel();
+            abortOnClientClose = null;
+            if (cancelSeg != null) {
+              final cancelSet = _activeCancels[key];
+              cancelSet?.remove(cancelSeg);
+              if (cancelSet != null && cancelSet.isEmpty) {
+                _activeCancels.remove(key);
+              }
+            }
+            if (upstreamSub != null &&
+                (!segCompletedCleanly ||
+                    clientClosed ||
+                    (_cancelledStreamEpoch[key] ?? 0) != requestEpoch)) {
+              try {
+                await upstreamSub.cancel();
+              } catch (_) {}
+            }
+            if (upstreamReq != null) {
+              if (!segCompletedCleanly ||
+                  clientClosed ||
+                  (_cancelledStreamEpoch[key] ?? 0) != requestEpoch) {
+                try {
+                  upstreamReq.abort();
+                } catch (_) {}
+              }
+              final activeSet = _activeRequests[key];
+              activeSet?.remove(upstreamReq);
+              if (activeSet != null && activeSet.isEmpty) {
+                _activeRequests.remove(key);
+              }
+            }
+          }
+        }
+
+        if (clientClosed || (_cancelledStreamEpoch[key] ?? 0) != requestEpoch) {
+          if (!clientClosed) {
+            await res.close();
+          }
+          return;
+        }
+        if (segBytes == null || segBytes.isEmpty) {
+          res.statusCode = lastHttpError >= 500
+              ? HttpStatus.badGateway
+              : HttpStatus.badGateway;
+          await res.close();
+          return;
+        }
+
+        final shouldStrip = !seg.isInit &&
+            (segPath.endsWith('.m4s') || segPath.endsWith('.mp4'));
+        final payload =
+            shouldStrip ? stripFmp4SegmentIndexBoxes(segBytes) : segBytes;
+        final totalLen = payload.length;
+        final rangeHeader = req.headers.value(HttpHeaders.rangeHeader);
+        final hasRange = rangeHeader != null && rangeHeader.isNotEmpty;
+        final parsed = _parseRange(rangeHeader);
+        final start = parsed.start;
+
+        if (totalLen <= 0 || start >= totalLen) {
+          res.statusCode = HttpStatus.requestedRangeNotSatisfiable;
+          res.headers.set('Content-Range', 'bytes */$totalLen');
+          await res.close();
+          return;
+        }
+
+        final end = (parsed.end ?? (totalLen - 1)).clamp(start, totalLen - 1);
+        final sliceLen = end - start + 1;
+
+        res.statusCode =
+            hasRange ? HttpStatus.partialContent : HttpStatus.ok;
+        res.headers.set('Content-Type', contentType);
+        res.headers.set('Accept-Ranges', 'bytes');
+        res.headers.set('Cache-Control', 'no-cache');
+        res.headers.set('Access-Control-Allow-Origin', '*');
+        res.headers.set('Content-Length', '$sliceLen');
+        if (hasRange) {
+          res.headers.set('Content-Range', 'bytes $start-$end/$totalLen');
+        }
+
+        if (req.method == 'HEAD') {
+          await res.close();
+          return;
+        }
+
+        res.add(hasRange ? Uint8List.sublistView(payload, start, end + 1) : payload);
         await res.close();
         return;
       }
@@ -649,7 +1044,12 @@ class LocalHybridAudioProxy {
             : head.bytes.length - 1;
         if (headEnd >= cursor) {
           res.add(head.bytes.sublist(cursor, headEnd + 1));
-          await res.flush();
+          final flushFuture = res.flush();
+          pendingFlush = flushFuture;
+          await flushFuture;
+          if (identical(pendingFlush, flushFuture)) {
+            pendingFlush = null;
+          }
           flushedFirstBytes = true;
           cursor = headEnd + 1;
         }
@@ -667,6 +1067,7 @@ class LocalHybridAudioProxy {
 
         HttpClientRequest? upstreamReq;
         StreamSubscription<List<int>>? upstreamSub;
+        Timer? inactivityTimer;
         void Function()? cancelChunk;
         bool chunkCompletedCleanly = false;
         try {
@@ -714,10 +1115,16 @@ class LocalHybridAudioProxy {
                     title: streamKey,
                     artist: 'YouTube Music',
                   );
+              final currentItag =
+                  Uri.tryParse(upstreamUrl)?.queryParameters['itag'];
               final refreshed = await _streamService.resolveStreamEntry(
                 trackForRefresh,
                 forceRefresh: true,
                 requiredContainer: expectedContainer,
+                preferredItag:
+                    (currentItag != null && currentItag.isNotEmpty)
+                        ? currentItag
+                        : null,
               );
               final isHls = refreshed != null &&
                   (refreshed.container == 'm3u8' ||
@@ -779,7 +1186,31 @@ class LocalHybridAudioProxy {
 
           int receivedInChunk = 0;
           final chunkDone = Completer<void>();
+          bool upstreamDone = false;
+
+          void disarmInactivityTimer() {
+            inactivityTimer?.cancel();
+            inactivityTimer = null;
+          }
+
+          void armInactivityTimer() {
+            inactivityTimer?.cancel();
+            inactivityTimer = Timer(_chunkInactivityTimeout, () {
+              inactivityTimer = null;
+              if (!chunkDone.isCompleted) {
+                chunkDone.completeError(
+                  TimeoutException(
+                    'Upstream chunk inactivity timeout',
+                    _chunkInactivityTimeout,
+                  ),
+                );
+              }
+              unawaited(upstreamSub?.cancel().catchError((_) {}));
+            });
+          }
+
           void abortChunk() {
+            disarmInactivityTimer();
             unawaited(upstreamSub?.cancel().catchError((_) {}));
             if (!chunkDone.isCompleted) {
               chunkDone.complete();
@@ -792,13 +1223,17 @@ class LocalHybridAudioProxy {
               .putIfAbsent(streamKey, () => <void Function()>{})
               .add(cancelChunk);
 
-          upstreamSub = upstreamRes.timeout(_chunkInactivityTimeout).listen(
+          armInactivityTimer();
+          upstreamSub = upstreamRes.listen(
             (data) {
               if (clientClosed ||
                   (_cancelledStreamEpoch[streamKey] ?? 0) != requestEpoch) {
                 abortChunk();
                 return;
               }
+              if (data.isEmpty) return;
+              disarmInactivityTimer();
+              upstreamSub?.pause();
               try {
                 final newReceived = receivedInChunk + data.length;
                 if (targetEnd >= 0 && cursor + newReceived > targetEnd) {
@@ -814,21 +1249,58 @@ class LocalHybridAudioProxy {
                 }
                 res.add(data);
                 receivedInChunk = newReceived;
-                if (!flushedFirstBytes && data.isNotEmpty) {
+                if (!flushedFirstBytes) {
                   flushedFirstBytes = true;
                 }
+                final flushFuture = res.flush();
+                pendingFlush = flushFuture;
+                flushFuture.then(
+                  (_) {
+                    if (identical(pendingFlush, flushFuture)) {
+                      pendingFlush = null;
+                    }
+                    if (clientClosed ||
+                        (_cancelledStreamEpoch[streamKey] ?? 0) !=
+                            requestEpoch ||
+                        chunkDone.isCompleted) {
+                      abortChunk();
+                      return;
+                    }
+                    if (!upstreamDone) {
+                      armInactivityTimer();
+                      upstreamSub?.resume();
+                    }
+                  },
+                  onError: (Object _, StackTrace __) {
+                    if (identical(pendingFlush, flushFuture)) {
+                      pendingFlush = null;
+                    }
+                    clientClosed = true;
+                    abortChunk();
+                  },
+                );
               } catch (_) {
                 clientClosed = true;
                 abortChunk();
               }
             },
             onError: (Object e, StackTrace st) {
+              disarmInactivityTimer();
               if (!chunkDone.isCompleted) {
                 chunkDone.completeError(e, st);
               }
             },
             onDone: () {
-              if (!chunkDone.isCompleted) {
+              disarmInactivityTimer();
+              upstreamDone = true;
+              final inflight = pendingFlush;
+              if (inflight != null) {
+                inflight.whenComplete(() {
+                  if (!chunkDone.isCompleted) {
+                    chunkDone.complete();
+                  }
+                });
+              } else if (!chunkDone.isCompleted) {
                 chunkDone.complete();
               }
             },
@@ -875,6 +1347,7 @@ class LocalHybridAudioProxy {
           transientErrors++;
           await Future<void>.delayed(const Duration(milliseconds: 250));
         } finally {
+          inactivityTimer?.cancel();
           abortOnClientClose = null;
           if (cancelChunk != null) {
             final cancelSet = _activeCancels[streamKey];
@@ -906,6 +1379,25 @@ class LocalHybridAudioProxy {
               _activeRequests.remove(streamKey);
             }
           }
+          final inflight = pendingFlush;
+          if (inflight != null) {
+            try {
+              await inflight;
+            } catch (_) {}
+            if (identical(pendingFlush, inflight)) {
+              pendingFlush = null;
+            }
+          }
+        }
+      }
+
+      final inflight = pendingFlush;
+      if (inflight != null) {
+        try {
+          await inflight;
+        } catch (_) {}
+        if (identical(pendingFlush, inflight)) {
+          pendingFlush = null;
         }
       }
 
@@ -939,6 +1431,12 @@ class LocalHybridAudioProxy {
         } catch (_) {}
       }
     } catch (_) {
+      final inflight = pendingFlush;
+      if (inflight != null) {
+        try {
+          await inflight;
+        } catch (_) {}
+      }
       if (!clientClosed && !socketDetached) {
         try {
           await res.close();

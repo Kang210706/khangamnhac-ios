@@ -7,6 +7,7 @@ import '../models/music_models.dart';
 import 'backup_stream_service.dart';
 import 'hive_cache_service.dart';
 import 'hybrid_music_resolver.dart';
+import 'local_hybrid_audio_proxy.dart';
 import 'music_api_service.dart';
 import 'progressive_audio_cache_service.dart';
 import 'youtube_stream_service.dart';
@@ -374,24 +375,30 @@ class OfflineDownloadService {
       if (m3u8Res.statusCode != 200 || m3u8Res.data == null) return false;
 
       final baseUri = Uri.parse(m3u8Url);
-      final segmentUrls = <String>[];
+      final segmentEntries = <({String url, bool isInit})>[];
       for (final rawLine in m3u8Res.data!.split(RegExp(r'\r?\n'))) {
         final line = rawLine.trim();
         if (line.isEmpty) continue;
         if (line.startsWith('#EXT-X-MAP:')) {
           final match = RegExp(r'URI="([^"]+)"').firstMatch(line);
           if (match != null && match.group(1) != null) {
-            segmentUrls.add(baseUri.resolve(match.group(1)!).toString());
+            segmentEntries.add((
+              url: baseUri.resolve(match.group(1)!).toString(),
+              isInit: true,
+            ));
           }
           continue;
         }
         if (line.startsWith('#')) continue;
-        segmentUrls.add(baseUri.resolve(line).toString());
+        segmentEntries.add((
+          url: baseUri.resolve(line).toString(),
+          isInit: false,
+        ));
       }
 
-      if (segmentUrls.isEmpty) return false;
+      if (segmentEntries.isEmpty) return false;
 
-      final numSegments = segmentUrls.length;
+      final numSegments = segmentEntries.length;
       final segments = List<List<int>?>.filled(numSegments, null);
       var cursor = 0;
       var completed = 0;
@@ -402,7 +409,8 @@ class OfflineDownloadService {
         while (!failed && !cancelToken.isCancelled) {
           final idx = cursor++;
           if (idx >= numSegments) break;
-          final segUrl = segmentUrls[idx];
+          final seg = segmentEntries[idx];
+          final segUrl = seg.url;
           List<int>? bytes;
           for (int attempt = 0; attempt < 3; attempt++) {
             if (failed || cancelToken.isCancelled) break;
@@ -429,6 +437,13 @@ class OfflineDownloadService {
           if (bytes == null || bytes.isEmpty) {
             failed = true;
             break;
+          }
+          final segPath = (Uri.tryParse(segUrl)?.path ?? segUrl).toLowerCase();
+          if (!seg.isInit &&
+              (segPath.endsWith('.m4s') || segPath.endsWith('.mp4'))) {
+            bytes = LocalHybridAudioProxy.stripFmp4SegmentIndexBoxes(
+              Uint8List.fromList(bytes),
+            );
           }
           segments[idx] = bytes;
           completed++;

@@ -254,6 +254,8 @@ class AppState extends ChangeNotifier {
   final Set<int> _skippedSegmentHashes = {};
   bool _autoCrossfadeTriggered = false;
   bool _prebufferTriggeredForCurrentTrack = false;
+  String? _standbyPreloadingTrackId;
+  String? _hardwareQueuePrefetchKey;
   bool _applyingRemote = false;
   bool _isLoadingRadioQueue = false;
   bool _disposed = false;
@@ -2106,17 +2108,29 @@ class AppState extends ChangeNotifier {
 
   Future<void> _preloadNextIntoStandby() async {
     final next = nextTrack;
-    if (next == null || audioHandler.isStandbyReadyFor(next.id)) return;
-    final file = await ProgressiveAudioCacheService.instance.prefetchTrack(next);
-    if (file == null || !file.existsSync()) return;
-    if (nextTrack?.id != next.id) return;
-    final knownDur =
-        YoutubeStreamService.instance.getDurationSecondsForTrackSync(next);
-    await audioHandler.preloadStandby(
-      track: next,
-      localFilePath: file.path,
-      expectedDurationSeconds: knownDur > 0 ? knownDur : next.duration,
-    );
+    if (next == null ||
+        _standbyPreloadingTrackId == next.id ||
+        audioHandler.isStandbyReadyFor(next.id)) {
+      return;
+    }
+    _standbyPreloadingTrackId = next.id;
+    try {
+      final file =
+          await ProgressiveAudioCacheService.instance.prefetchTrack(next);
+      if (file == null || !file.existsSync()) return;
+      if (nextTrack?.id != next.id) return;
+      final knownDur =
+          YoutubeStreamService.instance.getDurationSecondsForTrackSync(next);
+      await audioHandler.preloadStandby(
+        track: next,
+        localFilePath: file.path,
+        expectedDurationSeconds: knownDur > 0 ? knownDur : next.duration,
+      );
+    } finally {
+      if (_standbyPreloadingTrackId == next.id) {
+        _standbyPreloadingTrackId = null;
+      }
+    }
   }
 
   Future<void> _executeTrueCrossfade(
@@ -2335,33 +2349,42 @@ class AppState extends ChangeNotifier {
 
   Future<void> _prebufferNextThreeIntoHardwareQueue() async {
     if (_crossfadeEnabled && _crossfadeDuration > 0) return;
-    final int gen = ++_hardwareQueuePrefetchGen;
     final upcoming = _collectUpcomingTracks(count: 3);
     if (upcoming.isEmpty) return;
+    final key = upcoming.map((t) => t.id).join(',');
+    if (_hardwareQueuePrefetchKey == key) return;
+    _hardwareQueuePrefetchKey = key;
+    final int gen = ++_hardwareQueuePrefetchGen;
 
-    for (final track in upcoming) {
-      if (gen != _hardwareQueuePrefetchGen) return;
-      if (audioHandler.isTrackInHardwareQueue(track.id)) continue;
-      try {
-        final localOffline = OfflineDownloadService.getLocalPathIfExists(
-          track.id,
-        );
-        String? path = localOffline;
-        if (path == null || !File(path).existsSync()) {
-          final file = await ProgressiveAudioCacheService.instance
-              .prefetchTrack(track);
-          if (file != null && file.existsSync()) {
-            path = file.path;
-          }
-        }
+    try {
+      for (final track in upcoming) {
         if (gen != _hardwareQueuePrefetchGen) return;
-        if (path != null && File(path).existsSync()) {
-          await audioHandler.appendTrackToHardwareQueue(
-            track: track,
-            localFilePath: path,
+        if (audioHandler.isTrackInHardwareQueue(track.id)) continue;
+        try {
+          final localOffline = OfflineDownloadService.getLocalPathIfExists(
+            track.id,
           );
-        }
-      } catch (_) {}
+          String? path = localOffline;
+          if (path == null || !File(path).existsSync()) {
+            final file = await ProgressiveAudioCacheService.instance
+                .prefetchTrack(track);
+            if (file != null && file.existsSync()) {
+              path = file.path;
+            }
+          }
+          if (gen != _hardwareQueuePrefetchGen) return;
+          if (path != null && File(path).existsSync()) {
+            await audioHandler.appendTrackToHardwareQueue(
+              track: track,
+              localFilePath: path,
+            );
+          }
+        } catch (_) {}
+      }
+    } finally {
+      if (_hardwareQueuePrefetchKey == key) {
+        _hardwareQueuePrefetchKey = null;
+      }
     }
   }
 
@@ -2409,13 +2432,14 @@ class AppState extends ChangeNotifier {
   void onAppLifecyclePaused() {
     _isAppInBackground = true;
     if (_isPlaying && _currentTrack != null) {
-      unawaited(_prebufferNextThreeIntoHardwareQueue());
       if (_autoplayRadioEnabled && _collectUpcomingTracks(count: 3).length < 3) {
         unawaited(
           _ensureInfiniteQueue(_currentTrack!).then((_) {
             unawaited(_prebufferNextThreeIntoHardwareQueue());
           }),
         );
+      } else {
+        unawaited(_prebufferNextThreeIntoHardwareQueue());
       }
       return;
     }
@@ -2425,9 +2449,6 @@ class AppState extends ChangeNotifier {
 
   void _schedulePredictivePrefetch() {
     _prefetchTimer?.cancel();
-    if (!(_crossfadeEnabled && _crossfadeDuration > 0)) {
-      unawaited(_prebufferNextThreeIntoHardwareQueue());
-    }
     _prefetchTimer = Timer(const Duration(milliseconds: 500), () async {
       if (!_isPlaying || _currentTrack == null || _queue.isEmpty) return;
       if (!(_crossfadeEnabled && _crossfadeDuration > 0)) {
@@ -2441,9 +2462,6 @@ class AppState extends ChangeNotifier {
             countForCircuit: false,
           );
         } catch (_) {}
-      }
-      if (!_isAppInBackground && _crossfadeEnabled && _crossfadeDuration > 0) {
-        await _preloadNextIntoStandby();
       }
     });
   }

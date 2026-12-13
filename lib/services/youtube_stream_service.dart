@@ -421,9 +421,16 @@ class YoutubeStreamService {
     return act == req;
   }
 
+  static bool _matchesPreferredItag(String url, String? preferredItag) {
+    final pref = preferredItag?.trim();
+    if (pref == null || pref.isEmpty) return true;
+    return Uri.tryParse(url)?.queryParameters['itag'] == pref;
+  }
+
   CachedStreamEntry? getCachedEntryByVideoIdSync(
     String videoId, {
     String? requiredContainer,
+    String? preferredItag,
   }) {
     if (videoId.isEmpty) return null;
     final memEntry = _memoryUrlCache[videoId];
@@ -431,7 +438,8 @@ class YoutubeStreamService {
       if (memEntry.isValid &&
           !isAdaptiveCutoffUrl(memEntry.url) &&
           !isLikelyVideoOnlyStreamUrl(memEntry.url)) {
-        return _matchesContainer(memEntry.container, requiredContainer)
+        return (_matchesContainer(memEntry.container, requiredContainer) &&
+                _matchesPreferredItag(memEntry.url, preferredItag))
             ? memEntry
             : null;
       }
@@ -443,7 +451,8 @@ class YoutubeStreamService {
       if (!isAdaptiveCutoffUrl(diskEntry.url) &&
           !isLikelyVideoOnlyStreamUrl(diskEntry.url)) {
         _memoryUrlCache[videoId] = diskEntry;
-        return _matchesContainer(diskEntry.container, requiredContainer)
+        return (_matchesContainer(diskEntry.container, requiredContainer) &&
+                _matchesPreferredItag(diskEntry.url, preferredItag))
             ? diskEntry
             : null;
       }
@@ -658,26 +667,35 @@ class YoutubeStreamService {
     bool preferHls = false,
     bool allowAdaptive = true,
     String? requiredContainer,
+    String? preferredItag,
   }) {
     final excludeWebm = isIos ?? Platform.isIOS;
     final reqContainer = requiredContainer?.toLowerCase() == 'm4a'
         ? 'mp4'
         : requiredContainer?.toLowerCase();
+    final prefItag = int.tryParse((preferredItag ?? '').trim());
     final effectiveLowEnd = lowEnd ?? lowEndMode;
     final effectiveSlow =
         slowNetwork ?? NetworkSpeedEstimator.instance.isSlowNetwork;
     final capBps = maxBitrateBps ??
         ((effectiveLowEnd || effectiveSlow) ? 140000 : 280000);
 
-    ResolvedFastStream? pickMuxed() {
+    ResolvedFastStream? pickMuxed({bool onlyPreferred = false}) {
       if (reqContainer == 'webm') return null;
       Map<dynamic, dynamic>? bestMuxed;
       for (final raw in formats) {
         if (raw is! Map) continue;
         final url = (raw['url'] ?? '').toString();
-        if (url.isEmpty) continue;
+        if (url.isEmpty || isLikelyVideoOnlyStreamUrl(url)) continue;
         final mime = (raw['mimeType'] ?? '').toString().toLowerCase();
         final itag = (raw['itag'] as num?)?.toInt() ?? 0;
+        if (onlyPreferred) {
+          if (prefItag != null && itag == prefItag) {
+            bestMuxed = raw;
+            break;
+          }
+          continue;
+        }
         if (itag == 18 || mime.contains('mp4')) {
           bestMuxed = raw;
           if (itag == 18) break;
@@ -695,7 +713,7 @@ class YoutubeStreamService {
         url: url,
         bitrate: bitrate,
         container: 'mp4',
-        source: itag == 18 ? '${sourcePrefix}_18' : '${sourcePrefix}_MUXED',
+        source: itag > 0 ? '${sourcePrefix}_$itag' : '${sourcePrefix}_MUXED',
         contentLength: clen,
       );
     }
@@ -713,7 +731,7 @@ class YoutubeStreamService {
       );
     }
 
-    ResolvedFastStream? pickAdaptive() {
+    ResolvedFastStream? pickAdaptive({bool onlyPreferred = false}) {
       if (!allowAdaptive) return null;
       final candidates = <({
         String url,
@@ -760,32 +778,51 @@ class YoutubeStreamService {
 
       if (candidates.isEmpty) return null;
 
-      final withinCap = candidates.where((c) => c.bitrate <= capBps).toList();
-      final chosen = () {
-        if (withinCap.isNotEmpty) {
-          withinCap.sort((a, b) {
-            if (a.bitrate != b.bitrate) {
-              return b.bitrate.compareTo(a.bitrate);
-            }
-            // Prefer MP4/AAC on exact bitrate tie for broadest hardware decode.
-            if (a.isWebm != b.isWebm) {
-              return a.isWebm ? 1 : -1;
-            }
-            return 0;
-          });
-          return withinCap.first;
+      ({
+        String url,
+        int itag,
+        int bitrate,
+        bool isWebm,
+        int clen,
+      })? preferred;
+      if (prefItag != null) {
+        for (final c in candidates) {
+          if (c.itag == prefItag) {
+            preferred = c;
+            break;
+          }
         }
-        candidates.sort((a, b) {
-          if (a.bitrate != b.bitrate) {
-            return a.bitrate.compareTo(b.bitrate);
-          }
-          if (a.isWebm != b.isWebm) {
-            return a.isWebm ? 1 : -1;
-          }
-          return 0;
-        });
-        return candidates.first;
-      }();
+      }
+      if (onlyPreferred && preferred == null) return null;
+
+      final chosen = preferred ??
+          () {
+            final withinCap =
+                candidates.where((c) => c.bitrate <= capBps).toList();
+            if (withinCap.isNotEmpty) {
+              withinCap.sort((a, b) {
+                if (a.bitrate != b.bitrate) {
+                  return b.bitrate.compareTo(a.bitrate);
+                }
+                // Prefer MP4/AAC on exact bitrate tie for broadest hardware decode.
+                if (a.isWebm != b.isWebm) {
+                  return a.isWebm ? 1 : -1;
+                }
+                return 0;
+              });
+              return withinCap.first;
+            }
+            candidates.sort((a, b) {
+              if (a.bitrate != b.bitrate) {
+                return a.bitrate.compareTo(b.bitrate);
+              }
+              if (a.isWebm != b.isWebm) {
+                return a.isWebm ? 1 : -1;
+              }
+              return 0;
+            });
+            return candidates.first;
+          }();
 
       final tagSuffix = chosen.itag > 0
           ? '${chosen.itag}'
@@ -797,6 +834,15 @@ class YoutubeStreamService {
         source: '${sourcePrefix}_$tagSuffix',
         contentLength: chosen.clen,
       );
+    }
+
+    if (prefItag != null) {
+      final preferredMatch = preferMuxed
+          ? (pickMuxed(onlyPreferred: true) ??
+              pickAdaptive(onlyPreferred: true))
+          : (pickAdaptive(onlyPreferred: true) ??
+              pickMuxed(onlyPreferred: true));
+      if (preferredMatch != null) return preferredMatch;
     }
 
     if (preferMuxed) {
@@ -812,10 +858,42 @@ class YoutubeStreamService {
     StreamManifest manifest, {
     bool preferMuxed = false,
     String? requiredContainer,
+    String? preferredItag,
   }) {
     final reqContainer = requiredContainer?.toLowerCase() == 'm4a'
         ? 'mp4'
         : requiredContainer?.toLowerCase();
+    final prefItag = int.tryParse((preferredItag ?? '').trim());
+    if (prefItag != null) {
+      final audioAllowed = manifest.audioOnly.where((s) {
+        final container = s.container.name.toLowerCase();
+        if (_isIos && container == 'webm') return false;
+        if (reqContainer != null && reqContainer.isNotEmpty) {
+          return container == reqContainer;
+        }
+        return container == 'mp4' || (!_isIos && container == 'webm');
+      });
+      StreamInfo? audioMatch;
+      for (final s in audioAllowed) {
+        if (s.tag == prefItag) {
+          audioMatch = s;
+          break;
+        }
+      }
+      StreamInfo? muxedMatch;
+      if (reqContainer != 'webm') {
+        for (final s in manifest.muxed) {
+          if (s.tag == prefItag) {
+            muxedMatch = s;
+            break;
+          }
+        }
+      }
+      final matched = preferMuxed
+          ? (muxedMatch ?? audioMatch)
+          : (audioMatch ?? muxedMatch);
+      if (matched != null) return matched;
+    }
     if (preferMuxed && reqContainer != 'webm' && manifest.muxed.isNotEmpty) {
       return manifest.muxed.withHighestBitrate();
     }
@@ -969,6 +1047,7 @@ class YoutubeStreamService {
     bool allowRetry = true,
     bool preferMuxed = false,
     String? requiredContainer,
+    String? preferredItag,
   }) async {
     final ready = await _ensureWebSession().timeout(
       const Duration(milliseconds: 2000),
@@ -1056,6 +1135,7 @@ class YoutubeStreamService {
               allowRetry: false,
               preferMuxed: preferMuxed,
               requiredContainer: requiredContainer,
+              preferredItag: preferredItag,
             );
           }
         }
@@ -1075,6 +1155,7 @@ class YoutubeStreamService {
         isIos: _isIos,
         preferMuxed: preferMuxed,
         requiredContainer: requiredContainer,
+        preferredItag: preferredItag,
       );
       if (picked != null) {
         final durSec = extractDurationSeconds(
@@ -1099,6 +1180,7 @@ class YoutubeStreamService {
     bool preferMuxed = false,
     bool preferHls = false,
     String? requiredContainer,
+    String? preferredItag,
   }) async {
     try {
       final res = await _transport.postPlayer(
@@ -1133,6 +1215,7 @@ class YoutubeStreamService {
         preferMuxed: preferMuxed,
         preferHls: preferHls,
         requiredContainer: requiredContainer,
+        preferredItag: preferredItag,
       );
       if (picked != null) {
         final durSec = extractDurationSeconds(
@@ -1152,6 +1235,7 @@ class YoutubeStreamService {
     String videoId, {
     bool preferMuxed = false,
     String? requiredContainer,
+    String? preferredItag,
   }) {
     final vrVersion = RemoteConfigService.current.androidVrClientVersion;
     return _queryInnerTubeClient(
@@ -1174,6 +1258,7 @@ class YoutubeStreamService {
       },
       preferMuxed: preferMuxed,
       requiredContainer: requiredContainer,
+      preferredItag: preferredItag,
     );
   }
 
@@ -1181,6 +1266,7 @@ class YoutubeStreamService {
     String videoId, {
     bool preferMuxed = false,
     String? requiredContainer,
+    String? preferredItag,
   }) {
     return _queryInnerTubeClient(
       videoId: videoId,
@@ -1205,6 +1291,7 @@ class YoutubeStreamService {
       },
       preferMuxed: preferMuxed,
       requiredContainer: requiredContainer,
+      preferredItag: preferredItag,
     );
   }
 
@@ -1212,6 +1299,7 @@ class YoutubeStreamService {
     String videoId, {
     bool preferMuxed = false,
     String? requiredContainer,
+    String? preferredItag,
   }) {
     final cfg = RemoteConfigService.current;
     return _queryInnerTubeClient(
@@ -1237,12 +1325,14 @@ class YoutubeStreamService {
       preferMuxed: preferMuxed,
       preferHls: false,
       requiredContainer: requiredContainer,
+      preferredItag: preferredItag,
     );
   }
 
   Future<ResolvedFastStream?> _queryAndroid(
     String videoId, {
     String? requiredContainer,
+    String? preferredItag,
   }) {
     return _queryInnerTubeClient(
       videoId: videoId,
@@ -1260,6 +1350,7 @@ class YoutubeStreamService {
       },
       preferMuxed: true,
       requiredContainer: requiredContainer,
+      preferredItag: preferredItag,
     );
   }
 
@@ -1267,6 +1358,7 @@ class YoutubeStreamService {
     String videoId, {
     bool preferMuxed = false,
     String? requiredContainer,
+    String? preferredItag,
   }) async {
     const clients = [
       (name: 'ANDROID_SDKLESS', client: YoutubeApiClient.androidSdkless),
@@ -1282,6 +1374,7 @@ class YoutubeStreamService {
           manifest,
           preferMuxed: preferMuxed,
           requiredContainer: requiredContainer,
+          preferredItag: preferredItag,
         );
         if (picked != null &&
             picked.url.toString().isNotEmpty &&
@@ -1307,6 +1400,7 @@ class YoutubeStreamService {
     bool allowExplodeFallback = true,
     bool countForCircuit = true,
     String? requiredContainer,
+    String? preferredItag,
   }) async {
     if (isYtCircuitOpen) {
       return null;
@@ -1322,6 +1416,7 @@ class YoutubeStreamService {
           videoId,
           preferMuxed: preferMuxed,
           requiredContainer: requiredContainer,
+          preferredItag: preferredItag,
         ),
       ),
       (
@@ -1330,6 +1425,7 @@ class YoutubeStreamService {
           videoId,
           preferMuxed: preferMuxed,
           requiredContainer: requiredContainer,
+          preferredItag: preferredItag,
         ),
       ),
       (
@@ -1338,6 +1434,7 @@ class YoutubeStreamService {
           videoId,
           preferMuxed: preferMuxed,
           requiredContainer: requiredContainer,
+          preferredItag: preferredItag,
         ),
       ),
       (
@@ -1346,6 +1443,7 @@ class YoutubeStreamService {
           videoId,
           preferMuxed: preferMuxed,
           requiredContainer: requiredContainer,
+          preferredItag: preferredItag,
         ),
       ),
       (
@@ -1353,6 +1451,7 @@ class YoutubeStreamService {
         run: () => _queryAndroid(
           videoId,
           requiredContainer: requiredContainer,
+          preferredItag: preferredItag,
         ),
       ),
       if (allowExplodeFallback)
@@ -1362,6 +1461,7 @@ class YoutubeStreamService {
             videoId,
             preferMuxed: preferMuxed,
             requiredContainer: requiredContainer,
+            preferredItag: preferredItag,
           ),
         ),
     ];
@@ -1417,16 +1517,18 @@ class YoutubeStreamService {
     bool allowExplodeFallback = true,
     bool countForCircuit = true,
     String? requiredContainer,
+    String? preferredItag,
   }) async {
     if (_disposed) return null;
     final inflightKey =
-        '${track.id}:${requiredContainer ?? ''}:${countForCircuit ? 1 : 0}';
+        '${track.id}:${requiredContainer ?? ''}:${preferredItag ?? ''}:${countForCircuit ? 1 : 0}';
     if (!forceRefresh && !preferMuxed) {
       final vid = getCachedVideoIdSync(track);
       if (vid != null) {
         final instant = getCachedEntryByVideoIdSync(
           vid,
           requiredContainer: requiredContainer,
+          preferredItag: preferredItag,
         );
         if (instant != null) return instant;
       }
@@ -1442,6 +1544,7 @@ class YoutubeStreamService {
           allowExplodeFallback: allowExplodeFallback,
           countForCircuit: countForCircuit,
           requiredContainer: requiredContainer,
+          preferredItag: preferredItag,
         ).timeout(const Duration(seconds: 22), onTimeout: () => null);
 
     final future = countForCircuit
@@ -1471,6 +1574,7 @@ class YoutubeStreamService {
     required bool allowExplodeFallback,
     required bool countForCircuit,
     String? requiredContainer,
+    String? preferredItag,
   }) async {
     final videoId = await resolveVideoId(track);
     if (videoId == null) return null;
@@ -1479,6 +1583,7 @@ class YoutubeStreamService {
       final cached = getCachedEntryByVideoIdSync(
         videoId,
         requiredContainer: requiredContainer,
+        preferredItag: preferredItag,
       );
       if (cached != null) return cached;
     } else {
@@ -1492,6 +1597,7 @@ class YoutubeStreamService {
       allowExplodeFallback: allowExplodeFallback,
       countForCircuit: countForCircuit,
       requiredContainer: requiredContainer,
+      preferredItag: preferredItag,
     );
     if (resolved == null || resolved.url.isEmpty) return null;
 
@@ -1513,6 +1619,7 @@ class YoutubeStreamService {
     bool allowExplodeFallback = true,
     bool countForCircuit = true,
     String? requiredContainer,
+    String? preferredItag,
   }) async {
     final entry = await resolveStreamEntry(
       track,
@@ -1521,6 +1628,7 @@ class YoutubeStreamService {
       allowExplodeFallback: allowExplodeFallback,
       countForCircuit: countForCircuit,
       requiredContainer: requiredContainer,
+      preferredItag: preferredItag,
     );
     return entry?.url;
   }

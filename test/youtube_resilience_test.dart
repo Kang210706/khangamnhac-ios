@@ -480,15 +480,24 @@ void main() {
           ),
           isTrue,
         );
+        for (final client in const [
+          'VISIONOS',
+          'ANDROID_VR',
+          'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
+          'IOS',
+          'ANDROID',
+        ]) {
+          expect(
+            HybridMusicResolver.shouldProxyOnAndroid(
+              'https://rr1.googlevideo.com/videoplayback?itag=140&c=$client',
+            ),
+            isTrue,
+            reason: 'Expected $client non-HLS URL to be proxied on Android',
+          );
+        }
         expect(
           HybridMusicResolver.shouldProxyOnAndroid(
-            'https://rr1.googlevideo.com/videoplayback?itag=140&c=ANDROID',
-          ),
-          isTrue,
-        );
-        expect(
-          HybridMusicResolver.shouldProxyOnAndroid(
-            'https://rr1.googlevideo.com/videoplayback?itag=140&c=ANDROID_VR',
+            'https://manifest.googlevideo.com/api/manifest/hls_playlist/index.m3u8',
           ),
           isFalse,
         );

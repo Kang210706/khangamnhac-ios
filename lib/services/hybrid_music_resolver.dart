@@ -39,8 +39,17 @@ class HybridResolvedSource {
 }
 
 class HybridMusicResolver {
-  static bool shouldProxyOnAndroid(String url) =>
-      YoutubeStreamService.isAdaptiveCutoffUrl(url);
+  static bool shouldProxyOnAndroid(String url) {
+    final trimmed = url.trim();
+    if (trimmed.isEmpty) return false;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null ||
+        !uri.hasAuthority ||
+        (uri.scheme != 'http' && uri.scheme != 'https')) {
+      return false;
+    }
+    return !trimmed.toLowerCase().contains('.m3u8');
+  }
 
   static Future<HybridResolvedSource?> resolve({
     required Track track,
@@ -119,7 +128,10 @@ class HybridMusicResolver {
     }
 
     if (track.id.startsWith('sc-') || track.source == 'soundcloud') {
-      final sc = await SoundCloudService.resolveStreamUrl(track);
+      final sc = await SoundCloudService.resolveStreamUrl(
+        track,
+        forceRefresh: forceRefresh,
+      );
       if (cancelToken?.isCancelled ?? false) return null;
       if (sc != null) {
         if (sc.proxyUri != null) {
