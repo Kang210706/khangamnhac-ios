@@ -52,19 +52,45 @@ class HeadCacheService {
   static Directory? _cacheDir;
   static bool _isPrewarmingBatch = false;
   static bool _initialized = false;
+  static Future<void>? _initFuture;
 
-  static Future<void> init() async {
-    if (_initialized) return;
-    try {
-      final tmp = await getTemporaryDirectory();
-      final dir = Directory('${tmp.path}/head_cache');
-      if (!await dir.exists()) {
-        await dir.create(recursive: true);
+  static bool get isInitialized => _initialized;
+
+  @visibleForTesting
+  static void resetForTest() {
+    _initialized = false;
+    _initFuture = null;
+    _cacheDir = null;
+    _memoryHeads.clear();
+    _inflightIds.clear();
+  }
+
+  static Future<void> init() {
+    if (_initialized) return Future.value();
+    final inflight = _initFuture;
+    if (inflight != null) return inflight;
+    final task = () async {
+      try {
+        final tmp = await getTemporaryDirectory();
+        final legacyDir = Directory('${tmp.path}/head_cache');
+        if (await legacyDir.exists()) {
+          await legacyDir.delete(recursive: true).catchError((_) => legacyDir);
+          await HiveCacheService.clearHeadCacheMetaAll();
+        }
+        final dir = Directory('${tmp.path}/head_cache_v2');
+        if (!await dir.exists()) {
+          await dir.create(recursive: true);
+        }
+        _cacheDir = dir;
+        _initialized = true;
+        unawaited(_enforceLruBudget());
+      } catch (_) {
+      } finally {
+        _initFuture = null;
       }
-      _cacheDir = dir;
-      _initialized = true;
-      unawaited(_enforceLruBudget());
-    } catch (_) {}
+    }();
+    _initFuture = task;
+    return task;
   }
 
   static Future<Directory?> _ensureDir() async {
@@ -123,20 +149,24 @@ class HeadCacheService {
     if (bytes == null || bytes.isEmpty) return null;
 
     final meta = HiveCacheService.getHeadCacheMetaSync(videoId);
-    final streamEntry =
-        YoutubeStreamService.instance.getCachedEntryByVideoIdSync(videoId);
+    final upstreamUrl = meta?['url']?.toString() ?? '';
+    final contentLength = (meta?['contentLength'] as num?)?.toInt() ?? 0;
+    final mimeType = meta?['mimeType']?.toString() ?? '';
+    final expireEpochSeconds =
+        (meta?['expireEpochSeconds'] as num?)?.toInt() ?? 0;
 
-    final upstreamUrl = (streamEntry != null && streamEntry.isValid)
-        ? streamEntry.url
-        : (meta?['url']?.toString() ?? '');
-    final contentLength = (streamEntry != null && streamEntry.contentLength > 0)
-        ? streamEntry.contentLength
-        : ((meta?['contentLength'] as num?)?.toInt() ?? 0);
-    final mimeType = (meta?['mimeType']?.toString().isNotEmpty ?? false)
-        ? meta!['mimeType'].toString()
-        : 'audio/mp4';
-    final expireEpochSeconds = streamEntry?.expireEpochSeconds ??
-        ((meta?['expireEpochSeconds'] as num?)?.toInt() ?? 0);
+    if (mimeType.toLowerCase().startsWith('video/') ||
+        YoutubeStreamService.isLikelyVideoOnlyStreamUrl(upstreamUrl)) {
+      _memoryHeads.remove(videoId);
+      await HiveCacheService.deleteHeadCacheMeta(videoId);
+      if (dir != null) {
+        final poisonedFile = File('${dir.path}/$safeId.head');
+        if (await poisonedFile.exists()) {
+          await poisonedFile.delete().catchError((_) => poisonedFile);
+        }
+      }
+      return null;
+    }
 
     return HeadCacheEntry(
       videoId: videoId,
@@ -162,15 +192,20 @@ class HeadCacheService {
       final entry = await YoutubeStreamService.instance.resolveStreamEntry(
         track,
       );
-      if (entry == null || entry.url.isEmpty) return;
+      if (entry == null ||
+          entry.url.isEmpty ||
+          entry.container == 'm3u8' ||
+          entry.url.contains('.m3u8') ||
+          YoutubeStreamService.isLikelyVideoOnlyStreamUrl(entry.url)) {
+        return;
+      }
 
       final res = await _dio.get<List<int>>(
         entry.url,
         options: Options(
           responseType: ResponseType.bytes,
-          headers: const {
-            'User-Agent': YoutubeStreamService.android20UserAgent,
-            'Accept': '*/*',
+          headers: {
+            ...YoutubeStreamService.playbackHeadersForUrl(entry.url),
             'Range': 'bytes=0-${headSizeBytes - 1}',
           },
           validateStatus: (code) => code != null && code >= 200 && code < 400,
@@ -180,7 +215,9 @@ class HeadCacheService {
       final rawBytes = res.data;
       if (rawBytes == null || rawBytes.isEmpty) return;
 
-      final bytes = Uint8List.fromList(rawBytes);
+      final bytes = rawBytes.length > headSizeBytes
+          ? Uint8List.fromList(rawBytes.sublist(0, headSizeBytes))
+          : Uint8List.fromList(rawBytes);
       final safeId = vid.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
       final file = File('${dir.path}/$safeId.head');
       await file.writeAsBytes(bytes, flush: true);
@@ -194,9 +231,14 @@ class HeadCacheService {
           totalLen = int.tryParse(match.group(1) ?? '') ?? 0;
         }
       }
+      if (totalLen <= 0 && res.statusCode == 200) {
+        totalLen = int.tryParse(res.headers.value('content-length') ?? '') ?? 0;
+      }
 
-      final mimeType =
-          entry.container == 'webm' ? 'audio/webm' : 'audio/mp4';
+      final isWebm = entry.container == 'webm' ||
+          entry.url.contains('mime=audio%2Fwebm') ||
+          entry.url.contains('mime=audio/webm');
+      final mimeType = isWebm ? 'audio/webm' : 'audio/mp4';
 
       await HiveCacheService.saveHeadCacheMeta(vid, {
         'url': entry.url,

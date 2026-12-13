@@ -30,6 +30,7 @@ class LocalHybridAudioProxy {
   static final LocalHybridAudioProxy instance =
       LocalHybridAudioProxy._internal();
 
+  static const int _initialChunkSizeBytes = 262144;
   static const int _chunkSizeBytes = 1048576;
   static const String androidYoutubeUserAgent =
       'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip';
@@ -199,17 +200,29 @@ class LocalHybridAudioProxy {
     String upstreamUrl,
     Map<String, String> headers,
   ) async {
+    HttpClientRequest? req;
     try {
-      final req = await _httpClient.getUrl(Uri.parse(upstreamUrl));
+      req = await _httpClient.getUrl(Uri.parse(upstreamUrl));
       _buildUpstreamHeaders(upstreamUrl, headers)
-          .forEach((k, v) => req.headers.set(k, v));
+          .forEach((k, v) => req!.headers.set(k, v));
       req.headers.set('Range', 'bytes=0-1');
       final res = await req.close();
-      final total =
+      int total =
           _parseTotalFromContentRange(res.headers.value('content-range'));
-      await res.drain<void>();
+      if (total <= 0 && res.statusCode == HttpStatus.ok) {
+        total = int.tryParse(res.headers.value('content-length') ?? '') ?? 0;
+      }
+      if (res.statusCode == HttpStatus.ok) {
+        // Server ignored Range and began full body; abort instead of draining.
+        req.abort();
+      } else {
+        await res.drain<void>();
+      }
       return total;
     } catch (_) {
+      try {
+        req?.abort();
+      } catch (_) {}
       return 0;
     }
   }
@@ -227,6 +240,9 @@ class LocalHybridAudioProxy {
       }
 
       if (req.uri.path.startsWith('/enc/')) {
+        if (!EncryptedSmartCacheService.instance.isInitialized) {
+          await EncryptedSmartCacheService.instance.init();
+        }
         final key = Uri.decodeComponent(req.uri.path.substring('/enc/'.length));
         final encFile =
             EncryptedSmartCacheService.instance.getCachedEncryptedFileSync(key);
@@ -245,51 +261,81 @@ class LocalHybridAudioProxy {
         final end = (parsed.end ?? (plainLen - 1)).clamp(start, plainLen - 1);
         final contentLen = end - start + 1;
 
-        final headBytes = await EncryptedSmartCacheService.readDecryptedRange(
-          encFile,
-          0,
-          plainLen > 16 ? 15 : plainLen - 1,
-        );
-        String mime = 'audio/mp4';
-        if (headBytes != null && headBytes.length >= 3) {
-          if ((headBytes[0] == 0x49 && headBytes[1] == 0x44 && headBytes[2] == 0x33) ||
-              (headBytes[0] == 0xFF && (headBytes[1] & 0xE0) == 0xE0)) {
-            mime = 'audio/mpeg';
-          } else if (headBytes[0] == 0x1A && headBytes[1] == 0x45) {
-            mime = 'audio/webm';
+        final raf = await encFile.open(mode: FileMode.read);
+        try {
+          final hdr = await raf.read(EncryptedSmartCacheService.headerSize);
+          final salt16 = EncryptedSmartCacheService.extractSaltFromHeader(hdr);
+          if (salt16 == null) {
+            res.statusCode = HttpStatus.notFound;
+            await res.close();
+            return;
           }
-        }
 
-        res.headers.set('Accept-Ranges', 'bytes');
-        res.headers.set('Content-Type', mime);
-        res.headers.set('Content-Length', contentLen.toString());
-        if (rangeHeader != null && rangeHeader.isNotEmpty) {
-          res.statusCode = HttpStatus.partialContent;
-          res.headers.set('Content-Range', 'bytes $start-$end/$plainLen');
-        } else {
-          res.statusCode = HttpStatus.ok;
-        }
+          await raf.setPosition(EncryptedSmartCacheService.headerSize);
+          final headCipher = await raf.read(plainLen > 16 ? 16 : plainLen);
+          final headBytes = EncryptedSmartCacheService.xorTransformAtOffset(
+            headCipher,
+            salt16,
+            0,
+          );
+          String mime = 'audio/mp4';
+          if (headBytes.length >= 3) {
+            if ((headBytes[0] == 0x49 && headBytes[1] == 0x44 && headBytes[2] == 0x33) ||
+                (headBytes[0] == 0xFF && (headBytes[1] & 0xE0) == 0xE0)) {
+              mime = 'audio/mpeg';
+            } else if (headBytes[0] == 0x1A && headBytes[1] == 0x45) {
+              mime = 'audio/webm';
+            } else if (headBytes.length >= 4 &&
+                headBytes[0] == 0x4F &&
+                headBytes[1] == 0x67 &&
+                headBytes[2] == 0x67 &&
+                headBytes[3] == 0x53) {
+              mime = 'audio/ogg';
+            }
+          }
 
-        if (req.method == 'HEAD') {
+          res.headers.set('Accept-Ranges', 'bytes');
+          res.headers.set('Content-Type', mime);
+          res.headers.set('Content-Length', contentLen.toString());
+          if (rangeHeader != null && rangeHeader.isNotEmpty) {
+            res.statusCode = HttpStatus.partialContent;
+            res.headers.set('Content-Range', 'bytes $start-$end/$plainLen');
+          } else {
+            res.statusCode = HttpStatus.ok;
+          }
+
+          if (req.method == 'HEAD') {
+            await res.close();
+            return;
+          }
+
+          await raf.setPosition(EncryptedSmartCacheService.headerSize + start);
+          const sliceSize = 131072; // 128 KB streaming decryption
+          int pos = start;
+          bool isFirstSlice = true;
+          while (pos <= end) {
+            final sliceEnd =
+                (pos + sliceSize - 1) > end ? end : (pos + sliceSize - 1);
+            final toRead = sliceEnd - pos + 1;
+            final cipher = await raf.read(toRead);
+            if (cipher.isEmpty) break;
+            final dec = EncryptedSmartCacheService.xorTransformAtOffset(
+              cipher,
+              salt16,
+              pos,
+            );
+            res.add(dec);
+            if (isFirstSlice) {
+              await res.flush();
+              isFirstSlice = false;
+            }
+            pos += cipher.length;
+          }
           await res.close();
           return;
+        } finally {
+          await raf.close();
         }
-
-        const sliceSize = 131072; // 128 KB streaming decryption
-        int pos = start;
-        while (pos <= end) {
-          final sliceEnd = (pos + sliceSize - 1) > end ? end : (pos + sliceSize - 1);
-          final dec = await EncryptedSmartCacheService.readDecryptedRange(
-            encFile,
-            pos,
-            sliceEnd,
-          );
-          if (dec == null || dec.isEmpty) break;
-          res.add(dec);
-          pos = sliceEnd + 1;
-        }
-        await res.close();
-        return;
       }
 
       if (req.uri.path.startsWith('/hls/') &&
@@ -323,16 +369,33 @@ class LocalHybridAudioProxy {
       final range = _parseRange(rangeHeader);
 
       _RegisteredStreamMeta? meta = _registry[streamKey];
-      final head = await HeadCacheService.getHeadEntry(streamKey);
+      final rawHead = await HeadCacheService.getHeadEntry(streamKey);
+      final head = (rawHead != null &&
+              !rawHead.mimeType.toLowerCase().startsWith('video/') &&
+              !YoutubeStreamService.isLikelyVideoOnlyStreamUrl(
+                rawHead.upstreamUrl,
+              ))
+          ? rawHead
+          : null;
 
       String upstreamUrl = meta?.url ?? '';
       int totalLen = meta?.contentLength ?? 0;
       String mimeType = meta?.mimeType ?? 'audio/mp4';
+      if (meta != null &&
+          (meta.mimeType.toLowerCase().startsWith('video/') ||
+              YoutubeStreamService.isLikelyVideoOnlyStreamUrl(meta.url))) {
+        res.statusCode = HttpStatus.notFound;
+        await res.close();
+        return;
+      }
 
-      if (upstreamUrl.isEmpty && head != null && head.isUrlValid) {
+      if (upstreamUrl.isEmpty &&
+          head != null &&
+          head.isUrlValid &&
+          !head.upstreamUrl.toLowerCase().contains('.m3u8')) {
         upstreamUrl = head.upstreamUrl;
         if (totalLen <= 0) totalLen = head.contentLength;
-        mimeType = head.mimeType;
+        if (head.mimeType.isNotEmpty) mimeType = head.mimeType;
       }
 
       if (upstreamUrl.isEmpty) {
@@ -347,7 +410,11 @@ class LocalHybridAudioProxy {
                 ),
                 preferMuxed: true,
               );
-        if (resolved == null || resolved.url.isEmpty) {
+        if (resolved == null ||
+            resolved.url.isEmpty ||
+            resolved.container == 'm3u8' ||
+            resolved.url.toLowerCase().contains('.m3u8') ||
+            YoutubeStreamService.isLikelyVideoOnlyStreamUrl(resolved.url)) {
           res.statusCode = HttpStatus.notFound;
           await res.close();
           return;
@@ -357,10 +424,24 @@ class LocalHybridAudioProxy {
         mimeType = resolved.container == 'webm' ? 'audio/webm' : 'audio/mp4';
       }
 
+      if (upstreamUrl.toLowerCase().contains('.m3u8') ||
+          YoutubeStreamService.isLikelyVideoOnlyStreamUrl(upstreamUrl)) {
+        res.statusCode = HttpStatus.notFound;
+        await res.close();
+        return;
+      }
+
       Map<String, String> reqHeaders =
           _buildUpstreamHeaders(upstreamUrl, meta?.headers);
 
-      if (totalLen <= 0 && head != null && head.contentLength > 0) {
+      final headMatchesStream = head != null &&
+          head.bytes.isNotEmpty &&
+          head.mimeType.isNotEmpty &&
+          head.mimeType == mimeType &&
+          head.upstreamUrl.isNotEmpty &&
+          head.upstreamUrl == upstreamUrl;
+
+      if (totalLen <= 0 && headMatchesStream && head.contentLength > 0) {
         totalLen = head.contentLength;
       }
 
@@ -415,14 +496,16 @@ class LocalHybridAudioProxy {
       int cursor = start;
       int refreshAttempts = 0;
       int transientErrors = 0;
+      bool flushedFirstBytes = false;
 
-      if (head != null && cursor < head.bytes.length) {
+      if (headMatchesStream && cursor < head.bytes.length) {
         final headEnd = targetEnd >= 0
             ? min(targetEnd, head.bytes.length - 1)
             : head.bytes.length - 1;
         if (headEnd >= cursor) {
           res.add(head.bytes.sublist(cursor, headEnd + 1));
           await res.flush();
+          flushedFirstBytes = true;
           cursor = headEnd + 1;
         }
       }
@@ -430,22 +513,30 @@ class LocalHybridAudioProxy {
       while (!clientClosed &&
           (_cancelledStreamEpoch[streamKey] ?? 0) == requestEpoch &&
           (targetEnd < 0 || cursor <= targetEnd)) {
+        final int chunkStart = cursor;
+        final int chunkSize =
+            chunkStart == 0 ? _initialChunkSizeBytes : _chunkSizeBytes;
         final int chunkEnd = targetEnd >= 0
-            ? min(cursor + _chunkSizeBytes - 1, targetEnd)
-            : cursor + _chunkSizeBytes - 1;
+            ? min(chunkStart + chunkSize - 1, targetEnd)
+            : chunkStart + chunkSize - 1;
 
         HttpClientRequest? upstreamReq;
         try {
           upstreamReq = await _httpClient.getUrl(Uri.parse(upstreamUrl));
           reqHeaders.forEach((k, v) => upstreamReq!.headers.set(k, v));
           upstreamReq.headers.set('Connection', 'keep-alive');
-          upstreamReq.headers.set('Range', 'bytes=$cursor-$chunkEnd');
+          upstreamReq.headers.set('Range', 'bytes=$chunkStart-$chunkEnd');
 
           _activeRequests
               .putIfAbsent(streamKey, () => <HttpClientRequest>{})
               .add(upstreamReq);
 
           final upstreamRes = await upstreamReq.close();
+          if (chunkStart > 0 && upstreamRes.statusCode == HttpStatus.ok) {
+            // Upstream ignored Range and restarted at byte 0; abort cleanly instead of splicing wrong offset.
+            upstreamReq.abort();
+            break;
+          }
           if (upstreamRes.statusCode >= 400) {
             final statusCode = upstreamRes.statusCode;
             await upstreamRes.drain<void>();
@@ -468,6 +559,9 @@ class LocalHybridAudioProxy {
               final canContinue = refreshed != null &&
                   refreshed.url.isNotEmpty &&
                   !isHls &&
+                  !YoutubeStreamService.isLikelyVideoOnlyStreamUrl(
+                    refreshed.url,
+                  ) &&
                   (refreshed.contentLength <= 0 ||
                       cursor < refreshed.contentLength);
               if (canContinue) {
@@ -512,6 +606,10 @@ class LocalHybridAudioProxy {
             }
             res.add(data);
             receivedInChunk += data.length;
+            if (!flushedFirstBytes && data.isNotEmpty) {
+              flushedFirstBytes = true;
+              await res.flush();
+            }
           }
 
           if (!clientClosed &&
@@ -523,7 +621,11 @@ class LocalHybridAudioProxy {
           transientErrors = 0;
           cursor += receivedInChunk;
 
-          if (targetEnd < 0 && receivedInChunk < (chunkEnd - (cursor - receivedInChunk) + 1)) {
+          if (chunkStart == 0 && upstreamRes.statusCode == HttpStatus.ok) {
+            break;
+          }
+          if (targetEnd < 0 &&
+              receivedInChunk < (chunkEnd - chunkStart + 1)) {
             break;
           }
         } catch (_) {

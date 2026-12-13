@@ -11,6 +11,7 @@ import '../services/artist_info_service.dart';
 import '../services/lyrics_service.dart';
 import '../theme/app_theme.dart';
 import '../widgets/glass_components.dart';
+import '../widgets/lyrics_card_sheet.dart';
 import '../widgets/scifi_cover_transition.dart';
 import '../widgets/sleep_timer_sheet.dart';
 import '../widgets/track_widgets.dart';
@@ -217,6 +218,8 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
     final darkMuted = mesh[2];
 
     final mediaQuery = MediaQuery.of(context);
+    final disableAnimations =
+        lowEndMode || (MediaQuery.maybeDisableAnimationsOf(context) ?? false);
     final maxArtSize =
         min(mediaQuery.size.width - 64, 344.0).clamp(190.0, 344.0);
     final modalTopCompensation = mediaQuery.padding.top == 0
@@ -399,52 +402,207 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                         ),
                                         child: RepaintBoundary(
                                           child: AnimatedScale(
-                                            scale: isPlaying ? 1.0 : 0.88,
-                                            duration: Duration(
-                                              milliseconds:
-                                                  lowEndMode ? 140 : 320,
-                                            ),
+                                            scale: isPlaying ? 1.0 : 0.89,
+                                            duration: disableAnimations
+                                                ? Duration.zero
+                                                : Duration(
+                                                    milliseconds:
+                                                        lowEndMode ? 140 : 300,
+                                                  ),
                                             curve: Curves.easeOutCubic,
-                                            child: Container(
-                                              decoration: BoxDecoration(
-                                                borderRadius:
-                                                    BorderRadius.circular(20.0),
-                                                border: Border.all(
-                                                  color: Colors.white
-                                                      .withValues(alpha: 0.14),
-                                                  width: 0.9,
-                                                ),
-                                                boxShadow: lowEndMode
-                                                    ? null
-                                                    : [
-                                                        BoxShadow(
-                                                          color: Colors.black
-                                                              .withValues(
-                                                                  alpha: 0.36),
-                                                          blurRadius: 18,
-                                                          offset: const Offset(
-                                                              0, 8),
+                                            child: Stack(
+                                              clipBehavior: Clip.none,
+                                              alignment: Alignment.center,
+                                              children: [
+                                                if (!lowEndMode)
+                                                  Positioned.fill(
+                                                    child: IgnorePointer(
+                                                      child: Transform.scale(
+                                                        scale: 1.24,
+                                                        child: AnimatedOpacity(
+                                                          opacity: isPlaying
+                                                              ? 1.0
+                                                              : 0.52,
+                                                          duration:
+                                                              disableAnimations
+                                                                  ? Duration.zero
+                                                                  : const Duration(
+                                                                      milliseconds:
+                                                                          380),
+                                                          curve: Curves
+                                                              .easeOutCubic,
+                                                          child: DecoratedBox(
+                                                            decoration:
+                                                                BoxDecoration(
+                                                              shape: BoxShape
+                                                                  .circle,
+                                                              gradient:
+                                                                  RadialGradient(
+                                                                colors: [
+                                                                  vibrant
+                                                                      .withValues(
+                                                                          alpha:
+                                                                              0.30),
+                                                                  dominant
+                                                                      .withValues(
+                                                                          alpha:
+                                                                              0.14),
+                                                                  Colors
+                                                                      .transparent,
+                                                                ],
+                                                                stops: const [
+                                                                  0.0,
+                                                                  0.48,
+                                                                  1.0,
+                                                                ],
+                                                              ),
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                if (!lowEndMode)
+                                                  Positioned.fill(
+                                                    left: -7,
+                                                    right: -7,
+                                                    top: -7,
+                                                    bottom: -7,
+                                                    child: IgnorePointer(
+                                                      child: AnimatedOpacity(
+                                                        opacity: isPlaying
+                                                            ? 0.90
+                                                            : 0.35,
+                                                        duration:
+                                                            disableAnimations
+                                                                ? Duration.zero
+                                                                : const Duration(
+                                                                    milliseconds:
+                                                                        320),
+                                                        curve:
+                                                            Curves.easeOutCubic,
+                                                        child: DecoratedBox(
+                                                          decoration:
+                                                              BoxDecoration(
+                                                            borderRadius:
+                                                                BorderRadius
+                                                                    .circular(
+                                                                        31),
+                                                            border: Border.all(
+                                                              color: vibrant
+                                                                  .withValues(
+                                                                      alpha:
+                                                                          0.28),
+                                                              width: 1.0,
+                                                            ),
+                                                          ),
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                AnimatedContainer(
+                                                  duration: disableAnimations
+                                                      ? Duration.zero
+                                                      : Duration(
+                                                          milliseconds:
+                                                              lowEndMode
+                                                                  ? 140
+                                                                  : 320,
+                                                        ),
+                                                  curve: Curves.easeOutCubic,
+                                                  padding:
+                                                      const EdgeInsets.all(5.5),
+                                                  decoration: BoxDecoration(
+                                                    borderRadius:
+                                                        BorderRadius.circular(
+                                                            24.5),
+                                                    gradient: LinearGradient(
+                                                      begin: Alignment.topLeft,
+                                                      end:
+                                                          Alignment.bottomRight,
+                                                      colors: [
+                                                        Colors.white.withValues(
+                                                          alpha: isPlaying
+                                                              ? 0.14
+                                                              : 0.07,
+                                                        ),
+                                                        dominant.withValues(
+                                                          alpha: isPlaying
+                                                              ? 0.16
+                                                              : 0.06,
                                                         ),
                                                       ],
-                                              ),
-                                              child: SciFiCoverTransition(
-                                                url: track.artworkUrl,
-                                                trackKey: track.id,
-                                                size: maxArtSize,
-                                                borderRadius: 19.0,
-                                                highQuality: true,
-                                                laserHeight: 2.5,
-                                                direction: transitionDir,
-                                                accentColor: p.accent,
-                                                transitionDuration: Duration(
-                                                  milliseconds: lowEndMode
-                                                      ? 320
-                                                      : (transitionDurationMs >
-                                                              1200
-                                                          ? 1200
-                                                          : 680),
+                                                    ),
+                                                    border: Border.all(
+                                                      color: (isPlaying
+                                                              ? Color.lerp(
+                                                                  Colors.white,
+                                                                  vibrant,
+                                                                  0.35)!
+                                                              : Colors.white)
+                                                          .withValues(
+                                                        alpha: isPlaying
+                                                            ? 0.24
+                                                            : 0.11,
+                                                      ),
+                                                      width: 1.0,
+                                                    ),
+                                                  ),
+                                                  child: DecoratedBox(
+                                                    decoration: BoxDecoration(
+                                                      borderRadius:
+                                                          BorderRadius.circular(
+                                                              20.0),
+                                                      border: Border.all(
+                                                        color: Colors.white
+                                                            .withValues(
+                                                          alpha: isPlaying
+                                                              ? 0.22
+                                                              : 0.14,
+                                                        ),
+                                                        width: 0.9,
+                                                      ),
+                                                      boxShadow: lowEndMode
+                                                          ? null
+                                                          : [
+                                                              BoxShadow(
+                                                                color: Colors
+                                                                    .black
+                                                                    .withValues(
+                                                                        alpha:
+                                                                            0.42),
+                                                                blurRadius: 20,
+                                                                offset:
+                                                                    const Offset(
+                                                                        0, 10),
+                                                              ),
+                                                            ],
+                                                    ),
+                                                    child: SciFiCoverTransition(
+                                                      url: track.artworkUrl,
+                                                      trackKey: track.id,
+                                                      size: maxArtSize,
+                                                      borderRadius: 19.0,
+                                                      highQuality: true,
+                                                      lowEndMode: lowEndMode,
+                                                      direction: transitionDir,
+                                                      accentColor: vibrant,
+                                                      transitionDuration:
+                                                          Duration(
+                                                        milliseconds: lowEndMode
+                                                            ? 550
+                                                            : (transitionDurationMs >
+                                                                    1300
+                                                                ? transitionDurationMs
+                                                                    .clamp(
+                                                                        1300,
+                                                                        1600)
+                                                                : 1300),
+                                                      ),
+                                                    ),
+                                                  ),
                                                 ),
-                                              ),
+                                              ],
                                             ),
                                           ),
                                         ),
@@ -452,7 +610,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                     ),
                                   ),
                                 ),
-                                const SizedBox(height: 18),
+                                const SizedBox(height: 20),
                                 Row(
                                   crossAxisAlignment: CrossAxisAlignment.center,
                                   children: [
@@ -490,7 +648,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                               ],
                                             ],
                                           ),
-                                          const SizedBox(height: 3),
+                                          const SizedBox(height: 4),
                                           GestureDetector(
                                             behavior: HitTestBehavior.opaque,
                                             onTap: () {
@@ -513,7 +671,12 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                                     overflow:
                                                         TextOverflow.ellipsis,
                                                     style: AppleTypography
-                                                        .nowPlayingArtist(),
+                                                        .nowPlayingArtist()
+                                                        .copyWith(
+                                                      color: Colors.white
+                                                          .withValues(
+                                                              alpha: 0.80),
+                                                    ),
                                                   ),
                                                 ),
                                                 const SizedBox(width: 3),
@@ -522,7 +685,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                                       .chevron_forward,
                                                   size: 13,
                                                   color: Colors.white
-                                                      .withValues(alpha: 0.55),
+                                                      .withValues(alpha: 0.62),
                                                 ),
                                               ],
                                             ),
@@ -552,7 +715,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                     ),
                                   ],
                                 ),
-                                const SizedBox(height: 16),
+                                const SizedBox(height: 18),
                                 const RepaintBoundary(
                                     child: TrackScrubberWidget()),
                                 const SizedBox(height: 16),
@@ -566,14 +729,14 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                       color: isShuffle
                                           ? p.accent
                                           : Colors.white
-                                              .withValues(alpha: 0.55),
+                                              .withValues(alpha: 0.58),
                                       onTap: () => ref
                                           .read(appStateProvider)
                                           .toggleShuffle(),
                                     ),
                                     _PressScaleIconButton(
                                       icon: CupertinoIcons.backward_fill,
-                                      size: 36,
+                                      size: 34,
                                       color: Colors.white,
                                       onTap: () => ref
                                           .read(appStateProvider)
@@ -581,8 +744,8 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                     ),
                                     showSpinner
                                         ? Container(
-                                            width: 64,
-                                            height: 64,
+                                            width: 68,
+                                            height: 68,
                                             decoration: const BoxDecoration(
                                               shape: BoxShape.circle,
                                               color: Colors.white,
@@ -605,18 +768,33 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                                 .read(appStateProvider)
                                                 .togglePlayPause(),
                                             child: Container(
-                                              width: 64,
-                                              height: 64,
+                                              width: 68,
+                                              height: 68,
                                               decoration: BoxDecoration(
                                                 shape: BoxShape.circle,
                                                 color: Colors.white,
+                                                border: Border.all(
+                                                  color: Colors.white
+                                                      .withValues(alpha: 0.85),
+                                                  width: 1.0,
+                                                ),
                                                 boxShadow: lowEndMode
                                                     ? null
                                                     : [
                                                         BoxShadow(
+                                                          color: vibrant
+                                                              .withValues(
+                                                                  alpha:
+                                                                      isPlaying
+                                                                          ? 0.28
+                                                                          : 0.14),
+                                                          blurRadius: 18,
+                                                          spreadRadius: 1,
+                                                        ),
+                                                        BoxShadow(
                                                           color: Colors.black
                                                               .withValues(
-                                                                  alpha: 0.25),
+                                                                  alpha: 0.28),
                                                           blurRadius: 12,
                                                           offset:
                                                               const Offset(0, 4),
@@ -627,14 +805,14 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                                 isPlaying
                                                     ? CupertinoIcons.pause_fill
                                                     : CupertinoIcons.play_fill,
-                                                size: 30,
+                                                size: 31,
                                                 color: const Color(0xFF07080C),
                                               ),
                                             ),
                                           ),
                                     _PressScaleIconButton(
                                       icon: CupertinoIcons.forward_fill,
-                                      size: 36,
+                                      size: 34,
                                       color: Colors.white,
                                       onTap: () => ref
                                           .read(appStateProvider)
@@ -648,7 +826,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                       color: repeatMode != RepeatMode.off
                                           ? p.accent
                                           : Colors.white
-                                              .withValues(alpha: 0.55),
+                                              .withValues(alpha: 0.58),
                                       onTap: () => ref
                                           .read(appStateProvider)
                                           .cycleRepeatMode(),
@@ -758,7 +936,6 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(20, 8, 12, 4),
                   child: Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
                     children: [
                       const Text(
                         'Lời bài hát',
@@ -768,6 +945,75 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                           fontWeight: FontWeight.w800,
                           color: Colors.white,
                         ),
+                      ),
+                      const Spacer(),
+                      Consumer(
+                        builder: (ctx, ref, _) {
+                          final lyrics = ref.watch(
+                            appStateProvider.select((s) => s.currentLyrics),
+                          );
+                          final track = ref.watch(currentTrackProvider);
+                          final lines = extractLyricCardLines(lyrics);
+                          if (track == null || lines.isEmpty) {
+                            return const SizedBox.shrink();
+                          }
+                          final pos = ref.watch(positionProvider).valueOrNull ??
+                              Duration.zero;
+                          final activeIdx = lyrics.synced.isNotEmpty
+                              ? LyricsService.findActiveLineIndex(
+                                  lyrics.synced,
+                                  pos,
+                                )
+                              : -1;
+                          return Padding(
+                            padding: const EdgeInsets.only(right: 4),
+                            child: GestureDetector(
+                              key: const Key('sheet_lyrics_card_button'),
+                              onTap: () => showLyricsCardSheet(
+                                ctx,
+                                lines: lines,
+                                initialActiveIndex: activeIdx,
+                                title: track.title,
+                                artist: track.artist,
+                                artworkUrl: track.artworkUrl,
+                                accentColor: ctx.palette.accent,
+                              ),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 11,
+                                  vertical: 6,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: Colors.white.withValues(alpha: 0.12),
+                                  borderRadius: BorderRadius.circular(999),
+                                  border: Border.all(
+                                    color: Colors.white.withValues(alpha: 0.16),
+                                    width: 0.6,
+                                  ),
+                                ),
+                                child: const Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      CupertinoIcons.photo_on_rectangle,
+                                      size: 13,
+                                      color: Colors.white,
+                                    ),
+                                    SizedBox(width: 5),
+                                    Text(
+                                      'Thẻ lyrics',
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        fontWeight: FontWeight.w700,
+                                        color: Colors.white,
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          );
+                        },
                       ),
                       IconButton(
                         icon: Icon(
@@ -1083,10 +1329,18 @@ class _TrackScrubberWidgetState extends ConsumerState<TrackScrubberWidget> {
     final trackDur = ref.watch(
       currentTrackProvider.select((t) => t?.duration ?? 0),
     );
+    final expectedDur = ref.watch(
+      appStateProvider.select((s) => s.expectedDurationSeconds),
+    );
 
-    final totalSec = dur.inSeconds > 0
-        ? dur.inSeconds.toDouble()
-        : (trackDur > 0 ? trackDur.toDouble() : 1.0);
+    final rawTotalSec = dur.inSeconds > 0
+        ? dur.inSeconds
+        : (expectedDur > 0 ? expectedDur : trackDur);
+    final safeTotalSec = (expectedDur >= 30 &&
+            rawTotalSec > (expectedDur * 1.35 + 20))
+        ? expectedDur
+        : rawTotalSec;
+    final totalSec = safeTotalSec > 0 ? safeTotalSec.toDouble() : 1.0;
     final currentSec =
         (_dragSec ?? pos.inMilliseconds / 1000.0).clamp(0.0, totalSec);
     final ratio = totalSec > 0 ? (currentSec / totalSec).clamp(0.0, 1.0) : 0.0;
@@ -2121,6 +2375,8 @@ class _InlineSyncedLyricsCardState
     final lyrics = ref.watch(
       appStateProvider.select((s) => s.currentLyrics),
     );
+    final track = ref.watch(currentTrackProvider);
+    final cardLines = extractLyricCardLines(lyrics);
     final pos = ref.watch(positionProvider).valueOrNull ?? Duration.zero;
     final activeIdx = lyrics.synced.isNotEmpty
         ? LyricsService.findActiveLineIndex(
@@ -2248,86 +2504,21 @@ class _InlineSyncedLyricsCardState
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Row(
-              children: [
-                Container(
-                  width: 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: widget.accentColor,
-                  ),
-                ),
-                const SizedBox(width: 8),
-                const Text(
-                  'LỜI BÀI HÁT',
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    letterSpacing: 1.1,
-                    fontWeight: FontWeight.w800,
-                    color: Colors.white,
-                  ),
-                ),
-                if (lyrics.synced.isNotEmpty) ...[
-                  const SizedBox(width: 8),
-                  Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 7,
-                      vertical: 2,
-                    ),
-                    decoration: BoxDecoration(
-                      color: widget.accentColor.withValues(alpha: 0.18),
-                      borderRadius: BorderRadius.circular(999),
-                    ),
-                    child: Text(
-                      'ĐỒNG BỘ',
-                      style: TextStyle(
-                        fontSize: 9.5,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: 0.6,
-                        color: widget.accentColor,
-                      ),
-                    ),
-                  ),
-                ],
-                const Spacer(),
-                GestureDetector(
-                  onTap: widget.onExpand,
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 11,
-                      vertical: 5,
-                    ),
-                    decoration: BoxDecoration(
-                      color: Colors.white.withValues(alpha: 0.11),
-                      borderRadius: BorderRadius.circular(999),
-                      border: Border.all(
-                        color: Colors.white.withValues(alpha: 0.14),
-                        width: 0.6,
-                      ),
-                    ),
-                    child: const Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(
-                          CupertinoIcons.arrow_up_left_arrow_down_right,
-                          size: 12,
-                          color: Colors.white,
-                        ),
-                        SizedBox(width: 4),
-                        Text(
-                          'Mở rộng',
-                          style: TextStyle(
-                            fontSize: 11,
-                            fontWeight: FontWeight.w700,
-                            color: Colors.white,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                ),
-              ],
+            InlineLyricsCardHeader(
+              accentColor: widget.accentColor,
+              isSynced: lyrics.synced.isNotEmpty,
+              onOpenLyricsCard: (!isLoading && track != null && cardLines.isNotEmpty)
+                  ? () => showLyricsCardSheet(
+                        context,
+                        lines: cardLines,
+                        initialActiveIndex: activeIdx,
+                        title: track.title,
+                        artist: track.artist,
+                        artworkUrl: track.artworkUrl,
+                        accentColor: widget.accentColor,
+                      )
+                  : null,
+              onExpand: widget.onExpand,
             ),
             if (lyrics.synced.isNotEmpty) ...[
               const SizedBox(height: 8),
@@ -2435,6 +2626,191 @@ class _InlineSyncedLyricsCardState
           ],
         ),
       ),
+    );
+  }
+}
+
+class InlineLyricsCardHeader extends StatelessWidget {
+  final Color accentColor;
+  final bool isSynced;
+  final VoidCallback? onOpenLyricsCard;
+  final VoidCallback onExpand;
+
+  const InlineLyricsCardHeader({
+    super.key,
+    required this.accentColor,
+    required this.isSynced,
+    this.onOpenLyricsCard,
+    required this.onExpand,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final leftGroup = Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 8,
+          height: 8,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: accentColor,
+          ),
+        ),
+        const SizedBox(width: 7),
+        const Text(
+          'LỜI BÀI HÁT',
+          style: TextStyle(
+            fontSize: 12.5,
+            letterSpacing: 1.0,
+            fontWeight: FontWeight.w800,
+            color: Colors.white,
+          ),
+        ),
+        if (isSynced) ...[
+          const SizedBox(width: 6),
+          Container(
+            padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+            decoration: BoxDecoration(
+              color: accentColor.withValues(alpha: 0.18),
+              borderRadius: BorderRadius.circular(999),
+            ),
+            child: Text(
+              'ĐỒNG BỘ',
+              style: TextStyle(
+                fontSize: 9.5,
+                fontWeight: FontWeight.w800,
+                letterSpacing: 0.5,
+                color: accentColor,
+              ),
+            ),
+          ),
+        ],
+      ],
+    );
+
+    final expandButton = GestureDetector(
+      onTap: onExpand,
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+        decoration: BoxDecoration(
+          color: Colors.white.withValues(alpha: 0.11),
+          borderRadius: BorderRadius.circular(999),
+          border: Border.all(
+            color: Colors.white.withValues(alpha: 0.14),
+            width: 0.6,
+          ),
+        ),
+        child: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              CupertinoIcons.arrow_up_left_arrow_down_right,
+              size: 12,
+              color: Colors.white,
+            ),
+            SizedBox(width: 4),
+            Text(
+              'Mở rộng',
+              style: TextStyle(
+                fontSize: 11,
+                fontWeight: FontWeight.w700,
+                color: Colors.white,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    if (onOpenLyricsCard == null) {
+      return Row(
+        children: [
+          Expanded(
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: FittedBox(
+                fit: BoxFit.scaleDown,
+                alignment: Alignment.centerLeft,
+                child: leftGroup,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          expandButton,
+        ],
+      );
+    }
+
+    return Row(
+      children: [
+        Expanded(
+          flex: 46,
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerLeft,
+              child: leftGroup,
+            ),
+          ),
+        ),
+        const SizedBox(width: 6),
+        Expanded(
+          flex: 54,
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: FittedBox(
+              fit: BoxFit.scaleDown,
+              alignment: Alignment.centerRight,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  GestureDetector(
+                    key: const Key('inline_lyrics_card_button'),
+                    onTap: onOpenLyricsCard,
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(
+                        horizontal: 8,
+                        vertical: 5,
+                      ),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withValues(alpha: 0.11),
+                        borderRadius: BorderRadius.circular(999),
+                        border: Border.all(
+                          color: Colors.white.withValues(alpha: 0.14),
+                          width: 0.6,
+                        ),
+                      ),
+                      child: const Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Icon(
+                            CupertinoIcons.photo_on_rectangle,
+                            size: 12,
+                            color: Colors.white,
+                          ),
+                          SizedBox(width: 4),
+                          Text(
+                            'Thẻ lyrics',
+                            style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w700,
+                              color: Colors.white,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 5),
+                  expandButton,
+                ],
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

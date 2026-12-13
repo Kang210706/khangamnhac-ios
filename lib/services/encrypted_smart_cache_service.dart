@@ -2,12 +2,12 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
-import 'dart:typed_data';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/music_models.dart';
 import 'network_speed_estimator.dart';
+import 'youtube_stream_service.dart';
 
 /// Encrypted Smart Cache (.kenc) for frequently/recently played tracks.
 /// File format:
@@ -39,25 +39,43 @@ class EncryptedSmartCacheService {
 
   Directory? _dir;
   bool _initialized = false;
+  Future<void>? _initFuture;
   final Map<String, ({int plays, int lastAccessMs})> _usageMeta = {};
   final Set<String> _inflightKeys = {};
 
-  Future<void> init() async {
-    if (_initialized) return;
-    try {
-      final tmp = await getTemporaryDirectory();
-      final legacy = Directory('${tmp.path}/smart_enc_cache_v3');
-      if (await legacy.exists()) {
-        await legacy.delete(recursive: true).catchError((_) => legacy);
+  bool get isInitialized => _initialized;
+
+  Future<void> init() {
+    if (_initialized) return Future.value();
+    final inflight = _initFuture;
+    if (inflight != null) return inflight;
+    final task = () async {
+      try {
+        final tmp = await getTemporaryDirectory();
+        for (final oldDirName in const [
+          'smart_enc_cache_v3',
+          'smart_enc_cache_v4',
+          'smart_enc_cache_v5',
+        ]) {
+          final legacy = Directory('${tmp.path}/$oldDirName');
+          if (await legacy.exists()) {
+            await legacy.delete(recursive: true).catchError((_) => legacy);
+          }
+        }
+        final d = Directory('${tmp.path}/smart_enc_cache_v6');
+        if (!await d.exists()) {
+          await d.create(recursive: true);
+        }
+        _dir = d;
+        _initialized = true;
+        await _loadMeta();
+      } catch (_) {
+      } finally {
+        _initFuture = null;
       }
-      final d = Directory('${tmp.path}/smart_enc_cache_v4');
-      if (!await d.exists()) {
-        await d.create(recursive: true);
-      }
-      _dir = d;
-      _initialized = true;
-      await _loadMeta();
-    } catch (_) {}
+    }();
+    _initFuture = task;
+    return task;
   }
 
   Future<Directory?> _ensureDir() async {
@@ -178,6 +196,14 @@ class EncryptedSmartCacheService {
     return out;
   }
 
+  static Uint8List? extractSaltFromHeader(Uint8List hdr) {
+    if (hdr.length < headerSize) return null;
+    for (int i = 0; i < 6; i++) {
+      if (hdr[i] != _magic[i]) return null;
+    }
+    return Uint8List.sublistView(hdr, 6, 22);
+  }
+
   static Future<Uint8List?> readDecryptedRange(
     File encFile,
     int start,
@@ -193,11 +219,8 @@ class EncryptedSmartCacheService {
     final raf = await encFile.open(mode: FileMode.read);
     try {
       final hdr = await raf.read(headerSize);
-      if (hdr.length < headerSize) return null;
-      for (int i = 0; i < 6; i++) {
-        if (hdr[i] != _magic[i]) return null;
-      }
-      final salt16 = Uint8List.sublistView(hdr, 6, 22);
+      final salt16 = extractSaltFromHeader(hdr);
+      if (salt16 == null) return null;
       await raf.setPosition(headerSize + start);
       final cipher = await raf.read(count);
       return xorTransformAtOffset(cipher, salt16, start);
@@ -268,7 +291,12 @@ class EncryptedSmartCacheService {
     required String url,
     Map<String, String>? headers,
   }) async {
-    if (key.isEmpty || url.isEmpty || url.contains('.m3u8')) return;
+    if (key.isEmpty ||
+        url.isEmpty ||
+        url.contains('.m3u8') ||
+        YoutubeStreamService.isLikelyVideoOnlyStreamUrl(url)) {
+      return;
+    }
     if (getCachedEncryptedFileSync(key) != null) return;
     if (_inflightKeys.contains(key)) return;
     _inflightKeys.add(key);
@@ -304,7 +332,9 @@ class EncryptedSmartCacheService {
           expectedLen =
               int.tryParse(res.headers.value('content-length') ?? '') ?? 0;
         }
-        if (expectedLen > 0 && res.data!.length < (expectedLen * 0.98).floor()) {
+        if (expectedLen > 0 &&
+            (res.data!.length < (expectedLen * 0.98).floor() ||
+                res.data!.length > (expectedLen * 1.02).ceil())) {
           return;
         }
         final bytes = Uint8List.fromList(res.data!);
@@ -325,85 +355,8 @@ class EncryptedSmartCacheService {
     required String m3u8Url,
     Map<String, String>? headers,
   }) async {
-    if (key.isEmpty || m3u8Url.isEmpty) return;
-    if (getCachedEncryptedFileSync(key) != null) return;
-    if (_inflightKeys.contains(key)) return;
-    _inflightKeys.add(key);
-    final sw = Stopwatch()..start();
-    try {
-      final m3u8Res = await _dio.get<String>(
-        m3u8Url,
-        options: Options(
-          responseType: ResponseType.plain,
-          headers: headers,
-          receiveTimeout: const Duration(seconds: 10),
-        ),
-      );
-      if (m3u8Res.statusCode != 200 || m3u8Res.data == null) return;
-      final baseUri = Uri.parse(m3u8Url);
-      final segUrls = <String>[];
-      for (final raw in m3u8Res.data!.split(RegExp(r'\r?\n'))) {
-        final line = raw.trim();
-        if (line.isEmpty) continue;
-        if (line.startsWith('#EXT-X-MAP:')) {
-          final m = RegExp(r'URI="([^"]+)"').firstMatch(line);
-          if (m != null && m.group(1) != null) {
-            segUrls.add(baseUri.resolve(m.group(1)!).toString());
-          }
-          continue;
-        }
-        if (line.startsWith('#')) continue;
-        segUrls.add(baseUri.resolve(line).toString());
-      }
-      if (segUrls.isEmpty) return;
-
-      final segments = List<List<int>?>.filled(segUrls.length, null);
-      var cursor = 0;
-      var failed = false;
-      final workers = List.generate(segUrls.length < 4 ? segUrls.length : 4, (_) async {
-        while (!failed) {
-          final idx = cursor++;
-          if (idx >= segUrls.length) break;
-          try {
-            final r = await _dio.get<List<int>>(
-              segUrls[idx],
-              options: Options(
-                responseType: ResponseType.bytes,
-                headers: headers,
-                receiveTimeout: const Duration(seconds: 10),
-              ),
-            );
-            if (r.statusCode != null &&
-                r.statusCode! >= 200 &&
-                r.statusCode! < 300 &&
-                r.data != null) {
-              segments[idx] = r.data!;
-            } else {
-              failed = true;
-            }
-          } catch (_) {
-            failed = true;
-          }
-        }
-      });
-      await Future.wait(workers);
-      sw.stop();
-      if (!failed && segments.every((s) => s != null)) {
-        final builder = BytesBuilder(copy: false);
-        for (final s in segments) {
-          builder.add(s!);
-        }
-        final all = builder.takeBytes();
-        NetworkSpeedEstimator.instance.recordSample(
-          bytes: all.length,
-          elapsedMs: sw.elapsedMilliseconds,
-        );
-        await saveEncryptedBytes(key, all);
-      }
-    } catch (_) {
-    } finally {
-      _inflightKeys.remove(key);
-    }
+    // Disabled: raw concatenation of HLS .ts/.m4s segments corrupts ExoPlayer duration & seek tables.
+    return;
   }
 
   String smartKeyForTrack(Track track, {String? resolvedVideoId}) {

@@ -102,13 +102,14 @@ class _DefaultInnerTubeTransport implements InnerTubeTransport {
     String videoId,
     YoutubeApiClient client,
   ) {
+    final requireWatchPage = client != YoutubeApiClient.androidSdkless;
     return _yt.videos.streamsClient
         .getManifest(
           videoId,
           ytClients: [client],
-          requireWatchPage: false,
+          requireWatchPage: requireWatchPage,
         )
-        .timeout(const Duration(seconds: 4));
+        .timeout(Duration(seconds: requireWatchPage ? 7 : 4));
   }
 }
 
@@ -219,6 +220,7 @@ class YoutubeStreamService {
   final bool? _isIosOverride;
   final Map<String, String> _videoIdCache = {};
   final Map<String, CachedStreamEntry> _memoryUrlCache = {};
+  final Map<String, int> _durationSecondsCache = {};
   final Map<String, Future<CachedStreamEntry?>> _inflightResolves = {};
   String? _webCookieHeader;
   String? _webVisitorData;
@@ -255,6 +257,7 @@ class YoutubeStreamService {
     _webVisitorData = null;
     _webSessionFetchedAt = null;
     _memoryUrlCache.clear();
+    _durationSecondsCache.clear();
   }
 
   bool get isYtCircuitOpen {
@@ -356,6 +359,27 @@ class YoutubeStreamService {
     'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
   };
 
+  static const Set<int> _videoOnlyItags = {
+    133, 134, 135, 136, 137, 160,
+    242, 243, 244, 247, 248, 271, 278, 313,
+    394, 395, 396, 397, 398, 399, 400, 401,
+  };
+
+  static bool isLikelyVideoOnlyStreamUrl(String url) {
+    if (url.isEmpty) return false;
+    final lower = url.toLowerCase();
+    final uri = Uri.tryParse(url);
+    final itag = int.tryParse(uri?.queryParameters['itag'] ?? '');
+    if (itag != null && _videoOnlyItags.contains(itag)) return true;
+    // itag 18 is muxed MP4 (video+audio), not video-only.
+    if (itag == 18 && !lower.contains('webm')) return false;
+    if (lower.contains('mime=video%2f') || lower.contains('mime=video/')) {
+      return true;
+    }
+    final mime = (uri?.queryParameters['mime'] ?? '').toLowerCase();
+    return mime.startsWith('video/');
+  }
+
   static bool isAdaptiveCutoffUrl(String url) {
     final uri = Uri.tryParse(url);
     if (uri == null) return false;
@@ -370,7 +394,9 @@ class YoutubeStreamService {
     if (videoId.isEmpty) return null;
     final memEntry = _memoryUrlCache[videoId];
     if (memEntry != null) {
-      if (memEntry.isValid && !isAdaptiveCutoffUrl(memEntry.url)) {
+      if (memEntry.isValid &&
+          !isAdaptiveCutoffUrl(memEntry.url) &&
+          !isLikelyVideoOnlyStreamUrl(memEntry.url)) {
         return memEntry;
       }
       _memoryUrlCache.remove(videoId);
@@ -378,12 +404,121 @@ class YoutubeStreamService {
 
     final diskEntry = HiveCacheService.getValidStreamUrl(videoId);
     if (diskEntry != null) {
-      if (!isAdaptiveCutoffUrl(diskEntry.url)) {
+      if (!isAdaptiveCutoffUrl(diskEntry.url) &&
+          !isLikelyVideoOnlyStreamUrl(diskEntry.url)) {
         _memoryUrlCache[videoId] = diskEntry;
         return diskEntry;
       }
+      unawaited(HiveCacheService.invalidateStreamUrl(videoId));
     }
     return null;
+  }
+
+  int getCachedDurationSecondsSync(String videoId) {
+    if (videoId.isEmpty) return 0;
+    return _durationSecondsCache[videoId] ?? 0;
+  }
+
+  int getDurationSecondsForTrackSync(Track track) {
+    final vid = getCachedVideoIdSync(track);
+    if (vid == null || vid.isEmpty) return 0;
+    return _durationSecondsCache[vid] ?? 0;
+  }
+
+  void _recordDurationSeconds(String videoId, int durationSeconds) {
+    if (videoId.isEmpty || durationSeconds <= 0) return;
+    _durationSecondsCache[videoId] = durationSeconds;
+    if (_durationSecondsCache.length > 300) {
+      _durationSecondsCache.remove(_durationSecondsCache.keys.first);
+    }
+  }
+
+  static int _parseDurationMsToSeconds(dynamic rawMs) {
+    final ms = rawMs is num
+        ? rawMs.toDouble()
+        : (double.tryParse(rawMs?.toString() ?? '') ?? 0);
+    return ms > 0 ? (ms / 1000).round() : 0;
+  }
+
+  @visibleForTesting
+  static int extractDurationSeconds({
+    Map<dynamic, dynamic>? playerData,
+    Map<dynamic, dynamic>? format,
+    String? chosenUrl,
+  }) {
+    final fromFormat = _parseDurationMsToSeconds(format?['approxDurationMs']);
+    if (fromFormat > 0) return fromFormat;
+
+    if (playerData != null) {
+      final rawLength = playerData['videoDetails']?['lengthSeconds'];
+      final fromDetails = rawLength is num
+          ? rawLength.toInt()
+          : (int.tryParse(rawLength?.toString() ?? '') ?? 0);
+      if (fromDetails > 0) return fromDetails;
+
+      final streaming = playerData['streamingData'];
+      if (streaming is Map) {
+        final lists = [
+          streaming['adaptiveFormats'],
+          streaming['formats'],
+        ];
+        if (chosenUrl != null && chosenUrl.isNotEmpty) {
+          for (final list in lists) {
+            if (list is! List) continue;
+            for (final item in list) {
+              if (item is Map && item['url']?.toString() == chosenUrl) {
+                final sec = _parseDurationMsToSeconds(item['approxDurationMs']);
+                if (sec > 0) return sec;
+              }
+            }
+          }
+        }
+        for (final list in lists) {
+          if (list is! List) continue;
+          for (final item in list) {
+            if (item is Map) {
+              final sec = _parseDurationMsToSeconds(item['approxDurationMs']);
+              if (sec > 0) return sec;
+            }
+          }
+        }
+      }
+    }
+    return 0;
+  }
+
+  @visibleForTesting
+  static T? pickBestSearchCandidate<T>(
+    List<T> candidates, {
+    required int Function(T) durationOf,
+    int targetDurationSeconds = 0,
+  }) {
+    final allowLong = targetDurationSeconds > 900;
+    final valid = <T>[];
+    for (final cand in candidates) {
+      final dur = durationOf(cand);
+      if (dur < 45) continue;
+      if (!allowLong && dur > 900) continue;
+      valid.add(cand);
+    }
+    if (valid.isEmpty) return null;
+    if (targetDurationSeconds > 0) {
+      T best = valid.first;
+      int bestDiff = (durationOf(best) - targetDurationSeconds).abs();
+      for (final cand in valid.skip(1)) {
+        final diff = (durationOf(cand) - targetDurationSeconds).abs();
+        if (diff < bestDiff) {
+          best = cand;
+          bestDiff = diff;
+        }
+      }
+      return best;
+    }
+    for (final cand in valid) {
+      final dur = durationOf(cand);
+      if (dur >= 60 && dur <= 720) return cand;
+    }
+    return valid.first;
   }
 
   String? getCachedAudioUrlSync(Track track) {
@@ -437,17 +572,18 @@ class YoutubeStreamService {
           .search(query)
           .timeout(const Duration(seconds: 6));
       if (results.isEmpty) return null;
-      Video? best;
-      for (final v in results.take(5)) {
-        final dur = v.duration?.inSeconds ?? 0;
-        if (dur >= 60 && dur <= 720) {
-          best = v;
-          break;
-        }
-      }
-      best ??= results.first;
+      final best = pickBestSearchCandidate<Video>(
+        results.take(8).toList(),
+        durationOf: (v) => v.duration?.inSeconds ?? 0,
+        targetDurationSeconds: track.duration,
+      );
+      if (best == null) return null;
       final vid = best.id.value;
       _videoIdCache[track.id] = vid;
+      final bestDur = best.duration?.inSeconds ?? 0;
+      if (bestDur > 0 && !_durationSecondsCache.containsKey(vid)) {
+        _recordDurationSeconds(vid, bestDur);
+      }
       unawaited(HiveCacheService.saveMappedVideoId(track.id, vid));
       return vid;
     } catch (_) {
@@ -546,11 +682,13 @@ class YoutubeStreamService {
       for (final raw in adaptiveFormats) {
         if (raw is! Map) continue;
         final url = (raw['url'] ?? '').toString();
-        if (url.isEmpty) continue;
-        final mime = (raw['mimeType'] ?? '').toString().toLowerCase();
+        if (url.isEmpty || isLikelyVideoOnlyStreamUrl(url)) continue;
+        final mime = (raw['mimeType'] ?? '').toString().toLowerCase().trim();
         final itag = (raw['itag'] as num?)?.toInt() ?? 0;
+        if (_videoOnlyItags.contains(itag)) continue;
+        if (mime.startsWith('video/')) continue;
+        if (mime.isNotEmpty && !mime.startsWith('audio/')) continue;
         final isWebm = mime.startsWith('audio/webm') ||
-            mime.contains('webm') ||
             mime.contains('opus') ||
             itag == 251 ||
             itag == 250 ||
@@ -559,7 +697,6 @@ class YoutubeStreamService {
             itag == 141 ||
             itag == 140 ||
             itag == 139;
-        if (!mime.startsWith('audio/') && !isWebm && !isMp4) continue;
         if (excludeWebm && isWebm) continue;
         if (!isMp4 && !isWebm) continue;
 
@@ -617,7 +754,7 @@ class YoutubeStreamService {
     }
 
     if (preferMuxed) {
-      return pickMuxed() ?? pickHls() ?? pickAdaptive();
+      return pickMuxed() ?? pickAdaptive() ?? pickHls();
     }
     if (preferHls) {
       return pickHls() ?? pickMuxed() ?? pickAdaptive();
@@ -758,7 +895,10 @@ class YoutubeStreamService {
     bool allowRetry = true,
     bool preferMuxed = false,
   }) async {
-    final ready = await _ensureWebSession();
+    final ready = await _ensureWebSession().timeout(
+      const Duration(milliseconds: 2000),
+      onTimeout: () => false,
+    );
     if (!ready || _webVisitorData == null || _webCookieHeader == null) {
       return null;
     }
@@ -809,7 +949,10 @@ class YoutubeStreamService {
       final status = data['playabilityStatus']?['status']?.toString() ?? '';
       if (status != 'OK') {
         if (allowRetry && (status == 'LOGIN_REQUIRED' || status == 'ERROR')) {
-          final refreshed = await _ensureWebSession(forceRefresh: true);
+          final refreshed = await _ensureWebSession(forceRefresh: true).timeout(
+            const Duration(milliseconds: 2000),
+            onTimeout: () => false,
+          );
           if (refreshed) {
             return await _queryVisionOs(
               videoId,
@@ -824,7 +967,7 @@ class YoutubeStreamService {
       final streamingData = data['streamingData'];
       if (streamingData is! Map) return null;
 
-      return selectBestAudioStream(
+      final picked = selectBestAudioStream(
         adaptiveFormats: (streamingData['adaptiveFormats'] as List?) ?? const [],
         formats: (streamingData['formats'] as List?) ?? const [],
         hlsManifestUrl: streamingData['hlsManifestUrl']?.toString(),
@@ -832,6 +975,14 @@ class YoutubeStreamService {
         isIos: _isIos,
         preferMuxed: preferMuxed,
       );
+      if (picked != null) {
+        final durSec = extractDurationSeconds(
+          playerData: data,
+          chosenUrl: picked.url,
+        );
+        _recordDurationSeconds(videoId, durSec);
+      }
+      return picked;
     } catch (e) {
       debugPrint('[YoutubeStream] Direct VISIONOS failed ($videoId): $e');
       return null;
@@ -871,7 +1022,7 @@ class YoutubeStreamService {
       final streamingData = data['streamingData'];
       if (streamingData is! Map) return null;
 
-      return selectBestAudioStream(
+      final picked = selectBestAudioStream(
         adaptiveFormats: (streamingData['adaptiveFormats'] as List?) ?? const [],
         formats: (streamingData['formats'] as List?) ?? const [],
         hlsManifestUrl: streamingData['hlsManifestUrl']?.toString(),
@@ -880,6 +1031,14 @@ class YoutubeStreamService {
         preferMuxed: preferMuxed,
         preferHls: preferHls,
       );
+      if (picked != null) {
+        final durSec = extractDurationSeconds(
+          playerData: data,
+          chosenUrl: picked.url,
+        );
+        _recordDurationSeconds(videoId, durSec);
+      }
+      return picked;
     } catch (e) {
       debugPrint('[YoutubeStream] Direct $clientName failed ($videoId): $e');
       return null;
@@ -968,7 +1127,7 @@ class YoutubeStreamService {
         'User-Agent': cfg.iosUserAgent,
       },
       preferMuxed: preferMuxed,
-      preferHls: !preferMuxed,
+      preferHls: false,
     );
   }
 
@@ -1009,7 +1168,9 @@ class YoutubeStreamService {
           manifest,
           preferMuxed: preferMuxed,
         );
-        if (picked != null && picked.url.toString().isNotEmpty) {
+        if (picked != null &&
+            picked.url.toString().isNotEmpty &&
+            !isLikelyVideoOnlyStreamUrl(picked.url.toString())) {
           return ResolvedFastStream(
             url: picked.url.toString(),
             bitrate: picked.bitrate.bitsPerSecond,

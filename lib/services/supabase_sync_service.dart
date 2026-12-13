@@ -317,6 +317,104 @@ class SupabaseSyncService {
     }
   }
 
+  static Future<List<PlayHistoryRecord>> fetchCloudPlayHistory(
+    String userId,
+  ) async {
+    final sb = client;
+    if (sb == null || userId.isEmpty) return const [];
+
+    try {
+      final year = DateTime.now().year;
+      final since = '$year-01-01T00:00:00.000Z';
+      final rows = await sb
+          .from('play_history')
+          .select(
+            'video_id, title, artist, thumbnail_url, duration_seconds, played_at',
+          )
+          .eq('user_id', userId)
+          .gte('played_at', since)
+          .order('played_at', ascending: false)
+          .limit(300);
+
+      final result = <PlayHistoryRecord>[];
+      for (final item in (rows as List).whereType<Map>()) {
+        final trackId = (item['video_id'] ?? '').toString().trim();
+        final title = (item['title'] ?? '').toString().trim();
+        final playedAtRaw = item['played_at']?.toString();
+        final playedAtMs = playedAtRaw != null
+            ? (DateTime.tryParse(playedAtRaw)?.millisecondsSinceEpoch ?? 0)
+            : 0;
+        if (trackId.isEmpty || title.isEmpty || playedAtMs <= 0) continue;
+
+        final rawDur = item['duration_seconds'] is num
+            ? (item['duration_seconds'] as num).round()
+            : 0;
+        final rawArt = (item['thumbnail_url'] ?? '').toString().trim();
+        final rawArtist = (item['artist'] ?? '').toString().trim();
+
+        result.add(
+          PlayHistoryRecord(
+            trackId: trackId,
+            title: title,
+            artist: rawArtist.isNotEmpty ? rawArtist : 'Unknown Artist',
+            album: 'Single',
+            artworkUrl: rawArt.isNotEmpty ? rawArt : kFallbackArtwork,
+            playedAt: playedAtMs,
+            durationListened: rawDur > 0 ? rawDur : 0,
+          ),
+        );
+      }
+      return result;
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static List<PlayHistoryRecord> mergePlayHistoryRecords(
+    List<PlayHistoryRecord> local,
+    List<PlayHistoryRecord> cloud, {
+    int cap = 500,
+  }) {
+    final deduped = <String, PlayHistoryRecord>{};
+
+    for (final r in [...local, ...cloud]) {
+      if (r.trackId.isEmpty || r.playedAt <= 0) continue;
+      final bucket = r.playedAt ~/ 15000;
+      final key = '${r.trackId}::$bucket';
+      final existing = deduped[key];
+      if (existing == null) {
+        deduped[key] = r;
+      } else {
+        final maxDur = existing.durationListened >= r.durationListened
+            ? existing.durationListened
+            : r.durationListened;
+        final bestArt = (existing.artworkUrl.isNotEmpty &&
+                existing.artworkUrl != kFallbackArtwork)
+            ? existing.artworkUrl
+            : (r.artworkUrl.isNotEmpty ? r.artworkUrl : existing.artworkUrl);
+        final bestAlbum = (existing.album.isNotEmpty && existing.album != 'Single')
+            ? existing.album
+            : (r.album.isNotEmpty ? r.album : existing.album);
+        deduped[key] = PlayHistoryRecord(
+          trackId: existing.trackId,
+          title: existing.title.isNotEmpty ? existing.title : r.title,
+          artist: existing.artist.isNotEmpty ? existing.artist : r.artist,
+          album: bestAlbum,
+          artworkUrl: bestArt,
+          playedAt: existing.playedAt >= r.playedAt ? existing.playedAt : r.playedAt,
+          durationListened: maxDur,
+        );
+      }
+    }
+
+    final merged = deduped.values.toList()
+      ..sort((a, b) => b.playedAt.compareTo(a.playedAt));
+    if (merged.length > cap) {
+      return merged.sublist(0, cap);
+    }
+    return merged;
+  }
+
   /// Deletes all cloud records belonging to [userId] from both `user_library`
   /// and `play_history` (Vietnam PDPL withdrawal & deletion flow).
   static Future<({bool ok, bool userLibraryDeleted, bool playHistoryDeleted, String? error})>

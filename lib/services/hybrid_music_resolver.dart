@@ -4,6 +4,7 @@ import 'package:dio/dio.dart';
 import '../models/music_models.dart';
 import 'backup_stream_service.dart';
 import 'encrypted_smart_cache_service.dart';
+import 'head_cache_service.dart';
 import 'local_hybrid_audio_proxy.dart';
 import 'offline_download_service.dart';
 import 'progressive_audio_cache_service.dart';
@@ -17,6 +18,7 @@ class HybridResolvedSource {
   final String source;
   final int resolvedMs;
   final Map<String, String>? headers;
+  final int durationSeconds;
 
   const HybridResolvedSource({
     this.url,
@@ -25,6 +27,7 @@ class HybridResolvedSource {
     required this.source,
     required this.resolvedMs,
     this.headers,
+    this.durationSeconds = 0,
   });
 
   bool get isValid =>
@@ -45,6 +48,17 @@ class HybridMusicResolver {
     CancelToken? cancelToken,
   }) async {
     final sw = Stopwatch()..start();
+
+    if (!EncryptedSmartCacheService.instance.isInitialized ||
+        !ProgressiveAudioCacheService.instance.isInitialized ||
+        !HeadCacheService.isInitialized) {
+      await Future.wait([
+        EncryptedSmartCacheService.instance.init(),
+        ProgressiveAudioCacheService.instance.init(),
+        HeadCacheService.init(),
+      ]);
+      if (cancelToken?.isCancelled ?? false) return null;
+    }
 
     if (!forceRefresh) {
       final offlinePath = OfflineDownloadService.getLocalPathIfExists(track.id);
@@ -68,11 +82,15 @@ class HybridMusicResolver {
         EncryptedSmartCacheService.instance.recordPlay(smartKey);
         final encUri =
             await LocalHybridAudioProxy.instance.buildEncryptedCacheUri(smartKey);
+        final knownDur = cachedVid != null
+            ? YoutubeStreamService.instance.getCachedDurationSecondsSync(cachedVid)
+            : 0;
         sw.stop();
         return HybridResolvedSource(
           proxyUri: encUri,
           source: 'SMART_ENC_CACHE',
           resolvedMs: sw.elapsedMilliseconds,
+          durationSeconds: knownDur,
         );
       }
 
@@ -84,11 +102,14 @@ class HybridMusicResolver {
             EncryptedSmartCacheService.instance
                 .saveEncryptedFromFile(smartKey, cachedFile),
           );
+          final knownDur = YoutubeStreamService.instance
+              .getCachedDurationSecondsSync(cachedVid);
           sw.stop();
           return HybridResolvedSource(
             localFilePath: cachedFile.path,
             source: 'FILE_CACHE',
             resolvedMs: sw.elapsedMilliseconds,
+            durationSeconds: knownDur,
           );
         }
       }
@@ -148,11 +169,15 @@ class HybridMusicResolver {
         EncryptedSmartCacheService.instance.recordPlay(smartKey);
         final encUri =
             await LocalHybridAudioProxy.instance.buildEncryptedCacheUri(smartKey);
+        final knownDur = vid != null
+            ? YoutubeStreamService.instance.getCachedDurationSecondsSync(vid)
+            : 0;
         sw.stop();
         return HybridResolvedSource(
           proxyUri: encUri,
           source: 'SMART_ENC_CACHE',
           resolvedMs: sw.elapsedMilliseconds,
+          durationSeconds: knownDur,
         );
       }
 
@@ -163,11 +188,15 @@ class HybridMusicResolver {
           EncryptedSmartCacheService.instance
               .saveEncryptedFromFile(smartKey, cachedFile),
         );
+        final knownDur = vid != null
+            ? YoutubeStreamService.instance.getCachedDurationSecondsSync(vid)
+            : 0;
         sw.stop();
         return HybridResolvedSource(
           localFilePath: cachedFile.path,
           source: 'FILE_CACHE',
           resolvedMs: sw.elapsedMilliseconds,
+          durationSeconds: knownDur,
         );
       }
     }
@@ -218,6 +247,9 @@ class HybridMusicResolver {
 
     if (Platform.isAndroid || Platform.isIOS) {
       sw.stop();
+      final knownDur = YoutubeStreamService.instance.getCachedDurationSecondsSync(
+        vid ?? streamKey,
+      );
       final directHeaders = YoutubeStreamService.playbackHeadersForUrl(entry.url);
       final clientTag =
           (Uri.tryParse(entry.url)?.queryParameters['c'] ?? '').toUpperCase();
@@ -231,6 +263,7 @@ class HybridMusicResolver {
               : (clientTag == 'VISIONOS' ? 'YT_VISIONOS_HLS' : 'YT_HLS'),
           resolvedMs: sw.elapsedMilliseconds,
           headers: directHeaders,
+          durationSeconds: knownDur,
         );
       }
 
@@ -242,6 +275,7 @@ class HybridMusicResolver {
             streamKey,
             entry.url,
             entry.contentLength,
+            container: entry.container,
           );
           if (file != null) {
             await EncryptedSmartCacheService.instance
@@ -268,6 +302,7 @@ class HybridMusicResolver {
           proxyUri: proxyUri,
           source: 'YT_IOS_PROXY',
           resolvedMs: sw.elapsedMilliseconds,
+          durationSeconds: knownDur,
         );
       }
 
@@ -285,6 +320,7 @@ class HybridMusicResolver {
           proxyUri: proxyUri,
           source: 'YT_ANDROID_PROXY',
           resolvedMs: sw.elapsedMilliseconds,
+          durationSeconds: knownDur,
         );
       }
 
@@ -295,6 +331,7 @@ class HybridMusicResolver {
             : (clientTag.isNotEmpty ? 'YT_${clientTag}_FULL' : 'YT_DIRECT'),
         resolvedMs: sw.elapsedMilliseconds,
         headers: directHeaders,
+        durationSeconds: knownDur,
       );
     }
 
@@ -303,16 +340,21 @@ class HybridMusicResolver {
       streamKey,
       entry.url,
       entry.contentLength,
+      container: entry.container,
       cancelToken: cancelToken,
     );
     if (cancelToken?.isCancelled ?? false) return null;
 
+    final knownDur = YoutubeStreamService.instance.getCachedDurationSecondsSync(
+      vid ?? streamKey,
+    );
     sw.stop();
     if (downloadedFile != null && downloadedFile.existsSync()) {
       return HybridResolvedSource(
         localFilePath: downloadedFile.path,
         source: 'PROGRESSIVE_FILE',
         resolvedMs: sw.elapsedMilliseconds,
+        durationSeconds: knownDur,
       );
     }
 
@@ -320,6 +362,7 @@ class HybridMusicResolver {
       url: entry.url,
       source: 'NETWORK_FALLBACK',
       resolvedMs: sw.elapsedMilliseconds,
+      durationSeconds: knownDur,
       headers: const {
         'User-Agent': ProgressiveAudioCacheService.androidYoutubeUserAgent,
         'Accept': '*/*',

@@ -71,9 +71,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     final avatarPath = ref.watch(
       appStateProvider.select((s) => s.userAvatarPath),
     );
-    final userName = ref.watch(
-      appStateProvider.select((s) => s.authUser?.displayName ?? 'K'),
-    );
     final hasLocalAvatar =
         avatarPath != null && avatarPath.isNotEmpty && File(avatarPath).existsSync();
 
@@ -222,17 +219,10 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                             height: 36,
                                           )
                                         : Center(
-                                            child: Text(
-                                              userName.isNotEmpty
-                                                  ? userName[0].toUpperCase()
-                                                  : 'K',
-                                              style: TextStyle(
-                                                fontFamily:
-                                                    AppleTypography.displayFont,
-                                                fontSize: 14,
-                                                fontWeight: FontWeight.w800,
-                                                color: p.textPrimary,
-                                              ),
+                                            child: Icon(
+                                              Icons.person_outline_rounded,
+                                              size: 19,
+                                              color: p.textPrimary,
                                             ),
                                           ),
                                   ),
@@ -852,6 +842,9 @@ class _ForYouSpotlightBanner extends ConsumerWidget {
       currentTrackProvider.select((t) => t?.id == featuredTrack.id),
     );
     final isPlaying = isCurrent && ref.watch(isPlayingProvider);
+    final lowEndMode = ref.watch(
+      appStateProvider.select((s) => s.lowEndMode),
+    );
 
     final bannerGradient = LinearGradient(
       begin: Alignment.topLeft,
@@ -903,7 +896,11 @@ class _ForYouSpotlightBanner extends ConsumerWidget {
                   size: artSize,
                   borderRadius: 13.2,
                   highQuality: true,
-                  laserHeight: 2.5,
+                  lowEndMode: lowEndMode,
+                  accentColor: p.accent,
+                  transitionDuration: Duration(
+                    milliseconds: lowEndMode ? 550 : 1300,
+                  ),
                 ),
               ),
             ),

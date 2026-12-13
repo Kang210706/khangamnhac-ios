@@ -150,6 +150,8 @@ void main() {
     final submitFinder = find.byKey(const Key('auth_submit_button'));
     expect(checkboxFinder, findsOneWidget);
     expect(tester.widget<Checkbox>(checkboxFinder).value, isFalse);
+    // Minimal login consent UI must NOT render verbose authPurposeSummary()
+    expect(find.textContaining('Khi đăng nhập hoặc tạo tài khoản Khang Cloud'), findsNothing);
 
     // Tapping Sign-In without ticking consent blocks submission
     await tester.ensureVisible(submitFinder);
@@ -180,6 +182,17 @@ void main() {
     await tester.tap(privacyLinkFinder);
     await tester.pumpAndSettle();
     expect(find.byType(PrivacyPolicySheet), findsOneWidget);
+    Navigator.of(tester.element(find.byType(PrivacyPolicySheet))).pop();
+    await tester.pumpAndSettle();
+
+    // Clicking Terms of Use link opens PrivacyPolicySheet on Terms tab
+    final termsLinkFinder = find.byKey(const Key('auth_terms_link'));
+    await tester.ensureVisible(termsLinkFinder);
+    await tester.pumpAndSettle();
+    await tester.tap(termsLinkFinder);
+    await tester.pumpAndSettle();
+    expect(find.byType(PrivacyPolicySheet), findsOneWidget);
+    expect(find.textContaining('Phạm vi dịch vụ Khang Music'), findsOneWidget);
     Navigator.of(tester.element(find.byType(PrivacyPolicySheet))).pop();
     await tester.pumpAndSettle();
 

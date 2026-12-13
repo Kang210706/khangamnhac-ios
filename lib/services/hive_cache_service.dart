@@ -239,6 +239,28 @@ class HiveCacheService {
     await _streamUrlBox?.delete('head:$videoId');
   }
 
+  static Future<void> clearHeadCacheMetaAll() async {
+    final box = _streamUrlBox;
+    if (box == null) return;
+    final keys = box.keys
+        .where((key) => key is String && key.startsWith('head:'))
+        .toList();
+    if (keys.isNotEmpty) {
+      await box.deleteAll(keys);
+    }
+  }
+
+  static Future<void> clearStreamAndHeadUrlCaches() async {
+    final box = _streamUrlBox;
+    if (box == null) return;
+    final keys = box.keys
+        .where((key) => key is! String || !key.startsWith('vid:'))
+        .toList();
+    if (keys.isNotEmpty) {
+      await box.deleteAll(keys);
+    }
+  }
+
   static Future<void> invalidateStreamUrl(String videoId) async {
     await _streamUrlBox?.delete(videoId);
   }

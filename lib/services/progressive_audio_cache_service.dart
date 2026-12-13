@@ -34,35 +34,51 @@ class ProgressiveAudioCacheService {
 
   Directory? _cacheDir;
   bool _initialized = false;
+  Future<void>? _initFuture;
   final Map<String, Future<File?>> _inflightDownloads = {};
   final Map<String, CancelToken> _activeTokens = {};
 
-  Future<void> init() async {
-    if (_initialized) return;
-    try {
-      final tmp = await getTemporaryDirectory();
-      final dir = Directory('${tmp.path}/audio_cache_v2');
-      if (!await dir.exists()) {
-        await dir.create(recursive: true);
+  bool get isInitialized => _initialized;
+
+  Future<void> init() {
+    if (_initialized) return Future.value();
+    final inflight = _initFuture;
+    if (inflight != null) return inflight;
+    final task = () async {
+      try {
+        final tmp = await getTemporaryDirectory();
+        final dir = Directory('${tmp.path}/audio_cache_v3');
+        if (!await dir.exists()) {
+          await dir.create(recursive: true);
+        }
+        await _cleanupLegacyCachesOnce(tmp);
+        _cacheDir = dir;
+        _initialized = true;
+        unawaited(_enforceLruBudget());
+      } catch (_) {
+      } finally {
+        _initFuture = null;
       }
-      _cacheDir = dir;
-      _initialized = true;
-      unawaited(_cleanupLegacyCachesOnce(tmp));
-      unawaited(_enforceLruBudget());
-    } catch (_) {}
+    }();
+    _initFuture = task;
+    return task;
   }
 
   Future<void> _cleanupLegacyCachesOnce(Directory tmp) async {
     try {
-      final marker = File('${tmp.path}/audio_cache_v2/.migrated_v2');
+      final marker = File('${tmp.path}/audio_cache_v3/.migrated_v3');
       if (await marker.exists()) return;
-      for (final legacy in const ['audio_cache', 'head_cache']) {
+      for (final legacy in const [
+        'audio_cache',
+        'audio_cache_v2',
+        'head_cache',
+      ]) {
         final legacyDir = Directory('${tmp.path}/$legacy');
         if (await legacyDir.exists()) {
           await legacyDir.delete(recursive: true).catchError((_) => legacyDir);
         }
       }
-      await HiveCacheService.pruneStreamUrlCache(maxEntries: 0);
+      await HiveCacheService.clearStreamAndHeadUrlCaches();
       await marker.writeAsString('1');
     } catch (_) {}
   }
@@ -76,26 +92,112 @@ class ProgressiveAudioCacheService {
   String _safeId(String videoId) =>
       videoId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
 
-  File? getCachedFileSync(String videoId, {int expectedContentLength = 0}) {
-    final dir = _cacheDir;
-    if (dir == null || videoId.isEmpty) return null;
-    final file = File('${dir.path}/${_safeId(videoId)}.m4a');
-    if (!file.existsSync()) return null;
-    final len = file.lengthSync();
-    if (expectedContentLength > 0) {
-      if (len < (expectedContentLength * 0.98).floor()) return null;
-    } else if (len < 65536) {
+  static const List<String> _supportedExts = ['m4a', 'webm', 'ogg', 'mp3'];
+
+  @visibleForTesting
+  static String? detectContainerFromMagicBytes(List<int> head) {
+    if (head.length >= 2 && head[0] == 0x1A && head[1] == 0x45) {
+      return 'webm';
+    }
+    if (head.length >= 8 &&
+        head[4] == 0x66 &&
+        head[5] == 0x74 &&
+        head[6] == 0x79 &&
+        head[7] == 0x70) {
+      return 'm4a';
+    }
+    if (head.length >= 4 &&
+        head[0] == 0x4F &&
+        head[1] == 0x67 &&
+        head[2] == 0x67 &&
+        head[3] == 0x53) {
+      return 'ogg';
+    }
+    if (head.length >= 3 &&
+        ((head[0] == 0x49 && head[1] == 0x44 && head[2] == 0x33) ||
+            (head[0] == 0xFF && (head[1] & 0xE0) == 0xE0))) {
+      return 'mp3';
+    }
+    return null;
+  }
+
+  static String _extForStream(String url, {String? container}) {
+    final c = (container ?? '').toLowerCase();
+    if (c == 'webm') return 'webm';
+    if (c == 'ogg') return 'ogg';
+    if (c == 'mp3') return 'mp3';
+    if (c == 'mp4' || c == 'm4a') return 'm4a';
+    final lower = url.toLowerCase();
+    if (lower.contains('mime=audio%2fwebm') || lower.contains('mime=audio/webm')) {
+      return 'webm';
+    }
+    final itag = Uri.tryParse(url)?.queryParameters['itag'];
+    if (itag == '251' || itag == '250' || itag == '249') return 'webm';
+    return 'm4a';
+  }
+
+  static String? _readMagicContainerSync(File file) {
+    try {
+      final raf = file.openSync(mode: FileMode.read);
+      try {
+        final head = raf.readSync(12);
+        return detectContainerFromMagicBytes(head);
+      } finally {
+        raf.closeSync();
+      }
+    } catch (_) {
       return null;
     }
-    return file;
+  }
+
+  File? getCachedFileSync(
+    String videoId, {
+    int expectedContentLength = 0,
+    String? expectedContainer,
+  }) {
+    final dir = _cacheDir;
+    if (dir == null || videoId.isEmpty) return null;
+    final safe = _safeId(videoId);
+    final preferredExt = expectedContainer != null
+        ? _extForStream('', container: expectedContainer)
+        : null;
+    final exts = preferredExt != null
+        ? [preferredExt, ..._supportedExts.where((e) => e != preferredExt)]
+        : _supportedExts;
+
+    for (final ext in exts) {
+      final file = File('${dir.path}/$safe.$ext');
+      if (!file.existsSync()) continue;
+      final len = file.lengthSync();
+      if (expectedContentLength > 0) {
+        if (len < (expectedContentLength * 0.98).floor() ||
+            len > (expectedContentLength * 1.02).ceil()) {
+          continue;
+        }
+      } else if (len < 65536) {
+        continue;
+      }
+      final magic = _readMagicContainerSync(file);
+      if (magic == null || magic != ext) {
+        try {
+          file.deleteSync();
+        } catch (_) {}
+        continue;
+      }
+      return file;
+    }
+    return null;
   }
 
   Future<void> invalidate(String videoId) async {
     final dir = _cacheDir;
     if (dir == null || videoId.isEmpty) return;
-    final file = File('${dir.path}/${_safeId(videoId)}.m4a');
-    if (await file.exists()) {
-      await file.delete().catchError((_) => file);
+    final safe = _safeId(videoId);
+    for (final ext in _supportedExts) {
+      final file = File('${dir.path}/$safe.$ext');
+      if (await file.exists()) {
+        await file.delete().catchError((_) => file);
+      }
     }
   }
 
@@ -151,15 +253,23 @@ class ProgressiveAudioCacheService {
     String videoId,
     String streamUrl,
     int expectedContentLength, {
+    String? container,
     CancelToken? cancelToken,
   }) async {
-    if (videoId.isEmpty || streamUrl.isEmpty) return null;
+    if (videoId.isEmpty ||
+        streamUrl.isEmpty ||
+        container == 'm3u8' ||
+        streamUrl.contains('.m3u8') ||
+        YoutubeStreamService.isLikelyVideoOnlyStreamUrl(streamUrl)) {
+      return null;
+    }
     final dir = await _ensureDir();
     if (dir == null) return null;
 
     final existing = getCachedFileSync(
       videoId,
       expectedContentLength: expectedContentLength,
+      expectedContainer: container,
     );
     if (existing != null) {
       unawaited(
@@ -179,6 +289,7 @@ class ProgressiveAudioCacheService {
       videoId: videoId,
       streamUrl: streamUrl,
       expectedContentLength: expectedContentLength,
+      container: container,
       cancelToken: effectiveToken,
     );
     _inflightDownloads[videoId] = future;
@@ -200,12 +311,13 @@ class ProgressiveAudioCacheService {
     required String videoId,
     required String streamUrl,
     required int expectedContentLength,
+    String? container,
     required CancelToken cancelToken,
   }) async {
     final sw = Stopwatch()..start();
     final safe = _safeId(videoId);
-    final finalPath = '${dir.path}/$safe.m4a';
-    final tmpPath = '$finalPath.tmp';
+    final initialExt = _extForStream(streamUrl, container: container);
+    final tmpPath = '${dir.path}/$safe.$initialExt.tmp';
     final tmpFile = File(tmpPath);
 
     try {
@@ -280,7 +392,8 @@ class ProgressiveAudioCacheService {
         }
 
         final verifiedSize = await tmpFile.length();
-        if (verifiedSize < minRequired) {
+        final maxAllowed = (totalSize * 1.02).ceil();
+        if (verifiedSize < minRequired || verifiedSize > maxAllowed) {
           await tmpFile.delete().catchError((_) => tmpFile);
           return null;
         }
@@ -292,6 +405,13 @@ class ProgressiveAudioCacheService {
         }
       }
 
+      final detectedExt = _readMagicContainerSync(tmpFile);
+      if (detectedExt == null) {
+        await tmpFile.delete().catchError((_) => tmpFile);
+        return null;
+      }
+
+      final finalPath = '${dir.path}/$safe.$detectedExt';
       final finalFile = File(finalPath);
       if (await finalFile.exists()) {
         await finalFile.delete().catchError((_) => finalFile);
@@ -368,7 +488,17 @@ class ProgressiveAudioCacheService {
         validateStatus: (code) => code != null && code >= 200 && code < 400,
       ),
     );
-    return res.data ?? const <int>[];
+    // Reject HTTP 200 full-body responses when a byte range was requested so
+    // parallel chunk concatenation never duplicates the entire file.
+    if (res.statusCode != HttpStatus.partialContent) {
+      return const <int>[];
+    }
+    final data = res.data ?? const <int>[];
+    final maxExpected = (end - start + 1) + 4096;
+    if (data.length > maxExpected) {
+      return const <int>[];
+    }
+    return data;
   }
 
   Future<bool> _appendMissingRange({
@@ -425,7 +555,8 @@ class ProgressiveAudioCacheService {
       int totalBytes = 0;
 
       for (final entity in entities) {
-        if (entity is File && entity.path.endsWith('.m4a')) {
+        if (entity is File &&
+            _supportedExts.any((ext) => entity.path.endsWith('.$ext'))) {
           final stat = await entity.stat();
           totalBytes += stat.size;
           files.add((file: entity, size: stat.size, modified: stat.modified));

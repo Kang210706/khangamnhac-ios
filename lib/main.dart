@@ -14,10 +14,13 @@ import 'screens/search_screen.dart';
 import 'screens/settings_screen.dart';
 import 'services/app_update_service.dart';
 import 'services/audio_handler.dart';
+import 'services/encrypted_smart_cache_service.dart';
+import 'services/head_cache_service.dart';
 import 'services/hive_cache_service.dart';
 import 'services/progressive_audio_cache_service.dart';
 import 'services/remote_config_service.dart';
 import 'services/supabase_sync_service.dart';
+import 'services/youtube_stream_service.dart';
 import 'theme/app_theme.dart';
 import 'utils/app_strings.dart';
 import 'widgets/glass_components.dart';
@@ -32,6 +35,12 @@ Future<void> main() async {
 
   await HiveCacheService.init();
   RemoteConfigService.loadCachedSync();
+  unawaited(YoutubeStreamService.instance.warmCdnConnections());
+  await Future.wait([
+    ProgressiveAudioCacheService.instance.init(),
+    HeadCacheService.init(),
+    EncryptedSmartCacheService.instance.init(),
+  ]);
 
   final KhangAudioHandler audioHandler = Platform.isWindows
       ? KhangAudioHandler()
@@ -61,6 +70,8 @@ Future<void> main() async {
 Future<void> _bootstrapBackgroundServices(AppState appState) async {
   await Future.wait([
     ProgressiveAudioCacheService.instance.init(),
+    HeadCacheService.init(),
+    EncryptedSmartCacheService.instance.init(),
     appState.initLocalLibrary(),
     dotenv.load(fileName: '.env').catchError((_) {}),
     HiveCacheService.pruneAllCaches(maxEntries: 150),
@@ -268,35 +279,66 @@ class _LaunchLogoMorphOverlay extends StatefulWidget {
 }
 
 class _LaunchLogoMorphOverlayState extends State<_LaunchLogoMorphOverlay>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   static const double _startLogoSize = 76.0;
   static const double _endLogoSize = 32.0;
+  static const int _holdMs = 80;
+  static const int _morphMs = 420;
+  static const int _backdropFadeMs = 260;
 
-  late final AnimationController _controller;
+  late final AnimationController _popController;
+  late final AnimationController _morphController;
   Timer? _holdTimer;
   bool _morphStarted = false;
+  bool _scheduledSkip = false;
   Offset? _measuredTargetCenter;
 
   @override
   void initState() {
     super.initState();
-    _controller = AnimationController(
+    _popController = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 550),
+      duration: const Duration(milliseconds: 180),
     );
-    _controller.addStatusListener((status) {
+    _morphController = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: _morphMs),
+    );
+    _morphController.addStatusListener((status) {
       if (status == AnimationStatus.completed) {
         widget.onFinished();
       }
     });
-    _holdTimer = Timer(const Duration(milliseconds: 220), _beginMorph);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_scheduledSkip || _morphStarted || _holdTimer != null) return;
+    final disableAnimations = MediaQuery.maybeDisableAnimationsOf(context) ?? false;
+    if (disableAnimations) {
+      _scheduledSkip = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) widget.onFinished();
+      });
+      return;
+    }
+    final isLowEnd = KhangPerformanceScope.of(context);
+    if (isLowEnd) {
+      _popController.value = 1.0;
+      _morphController.duration = const Duration(milliseconds: 260);
+      _holdTimer = Timer(const Duration(milliseconds: 40), _beginMorph);
+    } else {
+      _popController.forward();
+      _holdTimer = Timer(const Duration(milliseconds: _holdMs), _beginMorph);
+    }
   }
 
   void _beginMorph() {
     if (!mounted) return;
     _measureTargetCenter();
     setState(() => _morphStarted = true);
-    _controller.forward();
+    _morphController.forward();
   }
 
   void _measureTargetCenter() {
@@ -328,30 +370,58 @@ class _LaunchLogoMorphOverlayState extends State<_LaunchLogoMorphOverlay>
   @override
   void dispose() {
     _holdTimer?.cancel();
-    _controller.dispose();
+    _popController.dispose();
+    _morphController.dispose();
     super.dispose();
+  }
+
+  double _popScaleFor(double p) {
+    // 0.88 -> 1.04 (at 60%) -> 1.0 (at 100%)
+    if (p <= 0.6) {
+      final k = Curves.easeOutCubic.transform((p / 0.6).clamp(0.0, 1.0));
+      return lerpDouble(0.88, 1.04, k)!;
+    }
+    final k = Curves.easeOut.transform(((p - 0.6) / 0.4).clamp(0.0, 1.0));
+    return lerpDouble(1.04, 1.0, k)!;
   }
 
   @override
   Widget build(BuildContext context) {
+    if (_scheduledSkip) return const SizedBox.shrink();
     final p = context.palette;
+    final isLowEnd = KhangPerformanceScope.of(context);
     final screen = MediaQuery.sizeOf(context);
     final startCenter = Offset(screen.width / 2, screen.height / 2);
     final endCenter = _measuredTargetCenter ?? _fallbackTargetCenter(context);
     const endScale = _endLogoSize / _startLogoSize;
+    final morphListenable = Listenable.merge([_popController, _morphController]);
 
     return Positioned.fill(
       child: IgnorePointer(
         ignoring: _morphStarted,
         child: RepaintBoundary(
           child: AnimatedBuilder(
-            animation: _controller,
+            animation: morphListenable,
             builder: (context, logoChild) {
-              final t = Curves.easeInOutCubic
-                  .transform(_controller.value.clamp(0.0, 1.0));
-              final backdropOpacity = (1.0 - (t / 0.68)).clamp(0.0, 1.0);
-              final center = Offset.lerp(startCenter, endCenter, t)!;
-              final scale = lerpDouble(1.0, endScale, t)!;
+              final rawM = _morphController.value.clamp(0.0, 1.0);
+              final morphT = Curves.easeOutExpo.transform(rawM);
+              final backdropRatio = _backdropFadeMs / _morphMs;
+              final backdropT = (rawM / backdropRatio).clamp(0.0, 1.0);
+              final backdropOpacity =
+                  (1.0 - Curves.easeOut.transform(backdropT)).clamp(0.0, 1.0);
+
+              final arcLift = isLowEnd
+                  ? Offset.zero
+                  : Offset(0, -14.0 * 4.0 * morphT * (1.0 - morphT));
+              final center = Offset.lerp(startCenter, endCenter, morphT)! + arcLift;
+              final popScale = isLowEnd ? 1.0 : _popScaleFor(_popController.value);
+              final scale = lerpDouble(1.0, endScale, morphT)! * popScale;
+
+              final auraT = (rawM / 0.78).clamp(0.0, 1.0);
+              final auraScale = lerpDouble(0.84, 2.25, Curves.easeOutCubic.transform(auraT))!;
+              final auraOpacity = isLowEnd || rawM <= 0.0
+                  ? 0.0
+                  : ((1.0 - auraT) * 0.52).clamp(0.0, 1.0);
 
               return Stack(
                 children: [
@@ -361,6 +431,41 @@ class _LaunchLogoMorphOverlayState extends State<_LaunchLogoMorphOverlay>
                       child: ColoredBox(
                         color: p.canvas,
                         child: const SizedBox.expand(),
+                      ),
+                    ),
+                  if (auraOpacity > 0.01)
+                    Transform.translate(
+                      offset: startCenter -
+                          const Offset(
+                            _startLogoSize / 2,
+                            _startLogoSize / 2,
+                          ),
+                      child: Transform.scale(
+                        scale: auraScale,
+                        alignment: Alignment.center,
+                        child: Opacity(
+                          opacity: auraOpacity,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              border: Border.all(
+                                color: p.accent.withValues(alpha: 0.55),
+                                width: 1.4,
+                              ),
+                              gradient: RadialGradient(
+                                colors: [
+                                  p.accent.withValues(alpha: 0.22),
+                                  Colors.transparent,
+                                ],
+                                stops: const [0.35, 1.0],
+                              ),
+                            ),
+                            child: const SizedBox(
+                              width: _startLogoSize,
+                              height: _startLogoSize,
+                            ),
+                          ),
+                        ),
                       ),
                     ),
                   Transform.translate(

@@ -57,7 +57,7 @@ final sleepTimerProvider = Provider<SleepTimerState>((ref) {
 });
 
 final positionProvider = StreamProvider<Duration>((ref) {
-  final state = ref.watch(appStateProvider);
+  final state = ref.read(appStateProvider);
   final controller = StreamController<Duration>();
   DateTime lastEmit = DateTime.fromMillisecondsSinceEpoch(0);
   Duration lastPos = state.position;
@@ -87,14 +87,14 @@ final positionProvider = StreamProvider<Duration>((ref) {
 });
 
 final durationProvider = StreamProvider<Duration>((ref) {
-  final state = ref.watch(appStateProvider);
+  final state = ref.read(appStateProvider);
   final controller = StreamController<Duration>();
   Duration lastDur = state.duration;
 
   controller.add(lastDur);
 
   final sub = state.audioHandler.durationStream.listen((dur) {
-    if (dur > Duration.zero && dur != lastDur) {
+    if (dur != lastDur) {
       lastDur = dur;
       if (!controller.isClosed) {
         controller.add(dur);
@@ -121,6 +121,7 @@ final downloadProgressProvider = StreamProvider.family<int?, String>((
 class AppState extends ChangeNotifier {
   final KhangAudioHandler audioHandler;
 
+  static const int maxPlayRecords = 500;
   static const String _kThemeKey = 'khang_theme';
   static const String _kLanguageCodeKey = 'khang_language_code';
   static const String _kCrossfadeEnabledKey = 'khang_crossfade_enabled';
@@ -226,6 +227,7 @@ class AppState extends ChangeNotifier {
   int _trackTransitionDurationMs = 1150;
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
+  int _resolvedStreamDurationSec = 0;
   bool _isShuffle = false;
   RepeatMode _repeatMode = RepeatMode.off;
 
@@ -241,7 +243,8 @@ class AppState extends ChangeNotifier {
   String? _statusNotice;
   Timer? _noticeTimer;
   Timer? _prefetchTimer;
-  final Set<String> _retriedTrackIds = {};
+  final Map<String, int> _retryStageByTrackId = {};
+  int? _recoveringRequestId;
   List<SponsorSegment> _activeSponsorSegments = const [];
   final Set<int> _skippedSegmentHashes = {};
   bool _autoCrossfadeTriggered = false;
@@ -291,6 +294,12 @@ class AppState extends ChangeNotifier {
   List<Playlist> get customPlaylists => _customPlaylists;
   List<Track> get history => _history;
   List<PlayHistoryRecord> get playRecords => _playRecords;
+  WrappedSummary get wrappedSummary => computeWrappedSummary(
+        records: _playRecords,
+        history: _history,
+        likedSongs: _likedSongs,
+        isEn: _languageCode == 'en',
+      );
   List<FollowedArtist> get followedArtists => _followedArtists;
   List<Track> get searchedPlayedTracks => _searchedPlayedTracks;
 
@@ -329,6 +338,9 @@ class AppState extends ChangeNotifier {
   int get trackTransitionDurationMs => _trackTransitionDurationMs;
   Duration get position => _position;
   Duration get duration => _duration;
+  int get expectedDurationSeconds => _resolvedStreamDurationSec > 0
+      ? _resolvedStreamDurationSec
+      : (_currentTrack?.duration ?? 0);
   bool get isShuffle => _isShuffle;
   RepeatMode get repeatMode => _repeatMode;
 
@@ -477,8 +489,12 @@ class AppState extends ChangeNotifier {
 
     _playerSubs.add(
       audioHandler.durationStream.listen((dur) {
-        if (dur > Duration.zero && dur != _duration) {
-          _duration = dur;
+        final sanitized = KhangAudioHandler.sanitizeDuration(
+          dur,
+          expectedSec: expectedDurationSeconds,
+        );
+        if (sanitized != _duration) {
+          _duration = sanitized;
         }
       }),
     );
@@ -511,7 +527,11 @@ class AppState extends ChangeNotifier {
   Future<void> _loadLocalState() async {
     await DspService.instance.loadSavedConfig();
     unawaited(DspService.instance.applyToCurrentSession());
-    unawaited(EncryptedSmartCacheService.instance.init());
+    await Future.wait([
+      EncryptedSmartCacheService.instance.init(),
+      ProgressiveAudioCacheService.instance.init(),
+      HeadCacheService.init(),
+    ]);
     unawaited(YoutubeStreamService.instance.warmCdnConnections());
     unawaited(SoundCloudService.getClientId());
     final prefs = await SharedPreferences.getInstance();
@@ -634,7 +654,9 @@ class AppState extends ChangeNotifier {
       ),
       prefs.setString(
         _kPlayRecordsKey,
-        jsonEncode(_playRecords.take(300).map((r) => r.toJson()).toList()),
+        jsonEncode(
+          _playRecords.take(maxPlayRecords).map((r) => r.toJson()).toList(),
+        ),
       ),
     ]);
   }
@@ -756,7 +778,19 @@ class AppState extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final cloud = await SupabaseSyncService.fetchCloudLibrary(uid);
+      final results = await Future.wait<dynamic>([
+        SupabaseSyncService.fetchCloudLibrary(uid),
+        SupabaseSyncService.fetchCloudPlayHistory(uid),
+      ]);
+      final cloud = results[0] as CloudLibraryPayload?;
+      final cloudPlayHistory = results[1] as List<PlayHistoryRecord>;
+      if (cloudPlayHistory.isNotEmpty) {
+        _playRecords = SupabaseSyncService.mergePlayHistoryRecords(
+          _playRecords,
+          cloudPlayHistory,
+          cap: maxPlayRecords,
+        );
+      }
       final local = _buildLocalPayload();
       final merged = SupabaseSyncService.mergeLibraryPayloads(local, cloud);
       await _applyMergedPayload(merged);
@@ -841,6 +875,12 @@ class AppState extends ChangeNotifier {
   @visibleForTesting
   void setAuthUserForTest(AuthUserProfile? user) {
     _authUser = user;
+    notifyListeners();
+  }
+
+  @visibleForTesting
+  void setPlayRecordsForTest(List<PlayHistoryRecord> records) {
+    _playRecords = records.take(maxPlayRecords).toList();
     notifyListeners();
   }
 
@@ -1634,8 +1674,9 @@ class AppState extends ChangeNotifier {
     _activeResolveCancelToken = cancelToken;
     ProgressiveAudioCacheService.instance.cancelAllExcept(track.id);
 
+    _recoveringRequestId = null;
     if (!forceRefreshStream) {
-      _retriedTrackIds.remove(track.id);
+      _retryStageByTrackId.remove(track.id);
     }
 
     final int prevIdx = _currentTrack != null
@@ -1677,6 +1718,7 @@ class AppState extends ChangeNotifier {
         !standbyHit && localPath == null && instantCachedUrl == null;
     _isBuffering = !standbyHit && localPath == null;
     _position = initialPosition ?? Duration.zero;
+    _resolvedStreamDurationSec = 0;
     _duration =
         track.duration > 0 ? Duration(seconds: track.duration) : Duration.zero;
     _activeSponsorSegments = const [];
@@ -1839,6 +1881,10 @@ class AppState extends ChangeNotifier {
           showNotice('Không tìm thấy luồng phát cho "${track.title}".');
           return;
         }
+        if (resolved.durationSeconds > 0) {
+          _resolvedStreamDurationSec = resolved.durationSeconds;
+          _duration = Duration(seconds: resolved.durationSeconds);
+        }
         await audioHandler.loadAndPlay(
           track: track,
           audioUrl: resolved.url,
@@ -1852,6 +1898,9 @@ class AppState extends ChangeNotifier {
           normalizeVolume: _normalizeVolume,
           isManualSwitch: isManualSwitch,
           initialPosition: initialPosition,
+          expectedDurationSeconds: resolved.durationSeconds > 0
+              ? resolved.durationSeconds
+              : track.duration,
         );
         if (currentRequestId != _playRequestId ||
             currentSession != _playbackSessionId) {
@@ -1974,9 +2023,12 @@ class AppState extends ChangeNotifier {
     final file = await ProgressiveAudioCacheService.instance.prefetchTrack(next);
     if (file == null || !file.existsSync()) return;
     if (nextTrack?.id != next.id) return;
+    final knownDur =
+        YoutubeStreamService.instance.getDurationSecondsForTrackSync(next);
     await audioHandler.preloadStandby(
       track: next,
       localFilePath: file.path,
+      expectedDurationSeconds: knownDur > 0 ? knownDur : next.duration,
     );
   }
 
@@ -1997,6 +2049,8 @@ class AppState extends ChangeNotifier {
       return;
     }
 
+    final resolvedExpectedDur =
+        resolved.durationSeconds > 0 ? resolved.durationSeconds : next.duration;
     final succeeded = await audioHandler.beginTrueCrossfade(
       track: next,
       audioUrl: resolved.url,
@@ -2006,9 +2060,10 @@ class AppState extends ChangeNotifier {
       crossfadeSeconds: _crossfadeDuration,
       normalizeVolume: _normalizeVolume,
       isManualSwitch: isManual,
+      expectedDurationSeconds: resolvedExpectedDur,
       onAudibleSwap: () {
         if (currentRequestId != _playRequestId) return;
-        _retriedTrackIds.remove(next.id);
+        _retryStageByTrackId.remove(next.id);
         _trackTransitionDirection = 1;
         _trackTransitionDurationMs =
             (!isManual && _crossfadeEnabled && _crossfadeDuration > 0)
@@ -2016,8 +2071,9 @@ class AppState extends ChangeNotifier {
                 : 1150;
         _currentTrack = next;
         _position = Duration.zero;
-        _duration = next.duration > 0
-            ? Duration(seconds: next.duration)
+        _resolvedStreamDurationSec = resolved.durationSeconds;
+        _duration = resolvedExpectedDur > 0
+            ? Duration(seconds: resolvedExpectedDur)
             : Duration.zero;
         _activeSponsorSegments = const [];
         _skippedSegmentHashes.clear();
@@ -2057,34 +2113,86 @@ class AppState extends ChangeNotifier {
   }) async {
     final int currentRequestId = _playRequestId;
     if (_currentTrack?.id != track.id) return;
-    if (!_retriedTrackIds.contains(track.id)) {
-      _retriedTrackIds.add(track.id);
-      final vid = YoutubeStreamService.instance.getCachedVideoIdSync(track);
-      final smartKey = EncryptedSmartCacheService.instance.smartKeyForTrack(
-        track,
-        resolvedVideoId: vid,
-      );
-      await Future.wait([
-        YoutubeStreamService.instance.invalidateTrackCache(track),
-        ProgressiveAudioCacheService.instance.invalidate(vid ?? track.id),
-        EncryptedSmartCacheService.instance.invalidateKey(smartKey),
-      ]);
-      if (currentRequestId != _playRequestId || _currentTrack?.id != track.id) {
+    if (_recoveringRequestId == currentRequestId) return;
+    _recoveringRequestId = currentRequestId;
+
+    try {
+      final stage = _retryStageByTrackId[track.id] ?? 0;
+
+      if (stage == 0) {
+        _retryStageByTrackId[track.id] = 1;
+        final vid = YoutubeStreamService.instance.getCachedVideoIdSync(track);
+        final smartKey = EncryptedSmartCacheService.instance.smartKeyForTrack(
+          track,
+          resolvedVideoId: vid,
+        );
+        await Future.wait([
+          YoutubeStreamService.instance.invalidateTrackCache(track),
+          ProgressiveAudioCacheService.instance.invalidate(vid ?? track.id),
+          EncryptedSmartCacheService.instance.invalidateKey(smartKey),
+        ]);
+        if (currentRequestId != _playRequestId ||
+            _currentTrack?.id != track.id) {
+          return;
+        }
+        await playTrack(
+          track,
+          contextQueue: _queue,
+          forceRefreshStream: true,
+          preferMuxed: true,
+          initialPosition: resumePosition,
+          transitionDirection: _trackTransitionDirection,
+        );
         return;
       }
-      await playTrack(
-        track,
-        contextQueue: _queue,
-        forceRefreshStream: true,
-        preferMuxed: false,
-        initialPosition: resumePosition,
-        transitionDirection: _trackTransitionDirection,
-      );
-      return;
+
+      if (stage == 1) {
+        _retryStageByTrackId[track.id] = 2;
+        final vid = YoutubeStreamService.instance.getCachedVideoIdSync(track) ??
+            await YoutubeStreamService.instance.resolveVideoId(track);
+        if (currentRequestId != _playRequestId ||
+            _currentTrack?.id != track.id) {
+          return;
+        }
+        final backup = await BackupStreamService.resolveBackupStream(
+          track,
+          videoId: vid,
+        );
+        if (currentRequestId != _playRequestId ||
+            _currentTrack?.id != track.id) {
+          return;
+        }
+        if (backup != null &&
+            (backup.proxyUri != null || backup.url.isNotEmpty)) {
+          await audioHandler.loadAndPlay(
+            track: track,
+            audioUrl: backup.proxyUri != null ? null : backup.url,
+            proxyUri: backup.proxyUri,
+            headers: backup.headers,
+            sourceLabel: backup.proxyUri != null
+                ? backup.source
+                : 'BACKUP_${backup.source}',
+            crossfadeEnabled: _crossfadeEnabled,
+            crossfadeSeconds: _crossfadeDuration,
+            normalizeVolume: _normalizeVolume,
+            isManualSwitch: true,
+            initialPosition: resumePosition,
+            expectedDurationSeconds: expectedDurationSeconds,
+          );
+          return;
+        }
+      }
+
+      _retryStageByTrackId[track.id] = 2;
+      _isLoadingStream = false;
+      _isBuffering = false;
+      notifyListeners();
+      showNotice('Không thể phát "${track.title}". Vui lòng thử bài khác.');
+    } finally {
+      if (_recoveringRequestId == currentRequestId) {
+        _recoveringRequestId = null;
+      }
     }
-    _isLoadingStream = false;
-    notifyListeners();
-    showNotice('Không thể phát "${track.title}". Vui lòng thử bài khác.');
   }
 
   Future<void> _prebufferNextThreeIntoHardwareQueue() async {
@@ -2126,6 +2234,7 @@ class AppState extends ChangeNotifier {
     _currentTrack = track;
     _sessionPlayedIds.add(track.id);
     _position = Duration.zero;
+    _resolvedStreamDurationSec = 0;
     _duration = track.duration > 0
         ? Duration(seconds: track.duration)
         : audioHandler.currentDuration;
@@ -2195,6 +2304,10 @@ class AppState extends ChangeNotifier {
       ..._history.where((t) => t.id != track.id),
     ].take(60).toList();
 
+    final realDurationSec = track.duration > 0
+        ? track.duration
+        : (_resolvedStreamDurationSec > 0 ? _resolvedStreamDurationSec : 0);
+
     _playRecords = [
       PlayHistoryRecord(
         trackId: track.id,
@@ -2203,18 +2316,24 @@ class AppState extends ChangeNotifier {
         album: track.album,
         artworkUrl: track.artworkUrl,
         playedAt: DateTime.now().millisecondsSinceEpoch,
-        durationListened: track.duration > 0 ? track.duration : 180,
+        durationListened: realDurationSec,
       ),
       ..._playRecords,
-    ].take(300).toList();
+    ].take(maxPlayRecords).toList();
 
     unawaited(_persistLocalLibrary());
-    unawaited(
-      RecommendationService.recordPlayToSupabase(
-        userId: _authUser?.id,
-        track: track,
-      ),
-    );
+    final uid = _authUser?.id;
+    if (uid != null && uid.isNotEmpty && hasAcceptedLegalConsent) {
+      final recordTrack = realDurationSec > 0 && track.duration <= 0
+          ? track.copyWith(duration: realDurationSec)
+          : track;
+      unawaited(
+        RecommendationService.recordPlayToSupabase(
+          userId: uid,
+          track: recordTrack,
+        ),
+      );
+    }
     _triggerAutoCloudSync();
   }
 
@@ -2753,4 +2872,448 @@ class AppState extends ChangeNotifier {
     YoutubeStreamService.instance.dispose();
     super.dispose();
   }
+}
+
+class WrappedTrackStat {
+  final String trackId;
+  final String title;
+  final String artist;
+  final String album;
+  final String artworkUrl;
+  final int plays;
+  final int seconds;
+
+  const WrappedTrackStat({
+    required this.trackId,
+    required this.title,
+    required this.artist,
+    required this.album,
+    required this.artworkUrl,
+    required this.plays,
+    required this.seconds,
+  });
+
+  Track toTrack() => Track(
+        id: trackId,
+        title: title,
+        artist: artist,
+        album: album,
+        artworkUrl: artworkUrl,
+        duration: plays > 0 ? (seconds ~/ plays) : 0,
+      );
+}
+
+class WrappedArtistStat {
+  final String artist;
+  final String artworkUrl;
+  final int plays;
+  final int seconds;
+
+  const WrappedArtistStat({
+    required this.artist,
+    required this.artworkUrl,
+    required this.plays,
+    required this.seconds,
+  });
+}
+
+class WrappedSummary {
+  final int year;
+  final int totalMinutes;
+  final int totalPlays;
+  final int activeDays;
+  final int uniqueTracks;
+  final int uniqueArtists;
+  final WrappedTrackStat? topTrack;
+  final List<WrappedTrackStat> top5Tracks;
+  final WrappedArtistStat? topArtist;
+  final List<WrappedArtistStat> top5Artists;
+  final int topArtistSharePct;
+  final List<int> monthSeconds;
+  final int peakMonthIdx;
+  final String rhythmLabel;
+  final String personaTitle;
+  final String personaDesc;
+  final String topGenre;
+
+  const WrappedSummary({
+    required this.year,
+    required this.totalMinutes,
+    required this.totalPlays,
+    required this.activeDays,
+    required this.uniqueTracks,
+    required this.uniqueArtists,
+    required this.topTrack,
+    required this.top5Tracks,
+    required this.topArtist,
+    required this.top5Artists,
+    required this.topArtistSharePct,
+    required this.monthSeconds,
+    required this.peakMonthIdx,
+    required this.rhythmLabel,
+    required this.personaTitle,
+    required this.personaDesc,
+    required this.topGenre,
+  });
+}
+
+final RegExp _wrappedVnDiacriticRe = RegExp(
+  r'[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]',
+  caseSensitive: false,
+);
+
+final RegExp _wrappedEmojiNoBulletRe = RegExp(
+  r'[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0E}\u{FE0F}♪♫♬★☆▶►]+',
+  unicode: true,
+);
+
+final RegExp _wrappedEmojiAllRe = RegExp(
+  r'[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{FE0E}\u{FE0F}♪♫♬★☆▶►•]+',
+  unicode: true,
+);
+
+const String _wrappedNoiseTerm =
+    r'(?:official\s*(?:music\s*)?(?:video|mv|audio|lyric(?:s)?(?:\s*video)?)'
+    r'|official\s+m/v'
+    r'|m/v\s+official'
+    r'|mv\s+official'
+    r'|audio\s+official'
+    r'|lyric(?:s)?\s+video'
+    r'|video\s+lyric(?:s)?'
+    r'|full\s+audio'
+    r'|music\s+video'
+    r'|visualizer'
+    r'|karaoke'
+    r'|vietsub'
+    r'|lyrics?'
+    r'|m/v'
+    r'|mv'
+    r'|audio'
+    r'|acoustic'
+    r'|official'
+    r'|4k'
+    r'|hd)';
+
+final RegExp _wrappedBracketContentRe = RegExp(
+  r'\s*(?:\(([^)]*)\)|\[([^\]]*)\]|【([^】]*)】|「([^」]*)」|『([^』]*)』)',
+);
+
+final RegExp _wrappedNoiseOnlyInnerRe = RegExp(
+  '^[\\s|\\-–—•/,&+]*$_wrappedNoiseTerm(?:[\\s|\\-–—•/,&+]+$_wrappedNoiseTerm)*[\\s|\\-–—•/,&+]*\$',
+  caseSensitive: false,
+);
+
+final RegExp _wrappedTrailingNoiseRe = RegExp(
+  '\\s*(?:\\||-|–|—|•|/)\\s*$_wrappedNoiseTerm(?:[\\s|\\-–—•/,&+]+$_wrappedNoiseTerm)*\\s*\$',
+  caseSensitive: false,
+);
+
+String cleanWrappedTrackArtist(String artist) {
+  final original = artist.trim();
+  if (original.isEmpty) return '';
+  var cleaned = original.replaceAll(_wrappedEmojiAllRe, ' ');
+  cleaned = cleaned.replaceAll(
+    RegExp(r'\s*[-–—]\s*topic\s*$', caseSensitive: false),
+    '',
+  );
+  cleaned = cleaned.replaceAll(RegExp(r'\s+'), ' ').trim();
+  return cleaned.isNotEmpty ? cleaned : original;
+}
+
+String cleanWrappedTrackTitle(String title, {String artist = ''}) {
+  final original = title.trim();
+  if (original.isEmpty) return '';
+
+  String stripTags(String input) {
+    var s = input.replaceAllMapped(_wrappedBracketContentRe, (m) {
+      final inner = (m.group(1) ??
+              m.group(2) ??
+              m.group(3) ??
+              m.group(4) ??
+              m.group(5) ??
+              '')
+          .trim();
+      if (inner.isNotEmpty && _wrappedNoiseOnlyInnerRe.hasMatch(inner)) {
+        return ' ';
+      }
+      return m.group(0)!;
+    });
+    while (true) {
+      final next = s.replaceAll(_wrappedTrailingNoiseRe, '').trim();
+      if (next == s) break;
+      s = next;
+    }
+    return s;
+  }
+
+  var cleaned = original.replaceAll(_wrappedEmojiNoBulletRe, ' ');
+  cleaned = cleaned.replaceAll(RegExp(r'\s+'), ' ').trim();
+  cleaned = stripTags(cleaned);
+  cleaned = cleaned.replaceAll('•', ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+
+  final cleanedArtist = cleanWrappedTrackArtist(artist);
+  if (cleanedArtist.isNotEmpty) {
+    final escapedArtist = RegExp.escape(cleanedArtist);
+    final prefixRe = RegExp(
+      '^$escapedArtist\\s*(?:[-–—|])\\s*',
+      caseSensitive: false,
+    );
+    final suffixRe = RegExp(
+      '\\s*(?:[-–—|])\\s*$escapedArtist\$',
+      caseSensitive: false,
+    );
+    final withoutPrefix = cleaned.replaceFirst(prefixRe, '').trim();
+    if (withoutPrefix.isNotEmpty) {
+      cleaned = withoutPrefix;
+    }
+    final withoutSuffix = cleaned.replaceFirst(suffixRe, '').trim();
+    if (withoutSuffix.isNotEmpty) {
+      cleaned = withoutSuffix;
+    }
+    cleaned = stripTags(cleaned);
+  }
+
+  cleaned = cleaned
+      .replaceAll(RegExp(r'^[\s|\-–—/•]+|[\s|\-–—/•]+$'), '')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .trim();
+  return cleaned.isNotEmpty ? cleaned : original;
+}
+
+String detectWrappedGenre(String title, String artist, int durationSec) {
+  final hay = '$title $artist'.toLowerCase();
+  if (durationSec >= 780 || hay.contains('podcast') || hay.contains('vietcetera')) {
+    return 'Podcast';
+  }
+  if (const ['mck', 'hieuthuhai', 'low g', 'obito', 'tlinh', 'rhyder', 'rap']
+      .any(hay.contains)) {
+    return 'Rap / Hip-hop';
+  }
+  if (const ['vũ.', 'ngọt', 'chillies', 'ballad', 'indie', 'buitruonglinh']
+      .any(hay.contains)) {
+    return 'Ballad / Indie';
+  }
+  if (!_wrappedVnDiacriticRe.hasMatch(hay)) {
+    return 'US-UK';
+  }
+  return 'V-Pop';
+}
+
+WrappedSummary computeWrappedSummary({
+  required List<PlayHistoryRecord> records,
+  required List<Track> history,
+  required List<Track> likedSongs,
+  bool isEn = false,
+  DateTime? now,
+}) {
+  final refNow = now ?? DateTime.now();
+  final currentYear = refNow.year;
+  final yearRecords = records
+      .where(
+        (r) =>
+            r.playedAt > 0 &&
+            DateTime.fromMillisecondsSinceEpoch(r.playedAt).year == currentYear,
+      )
+      .toList();
+
+  var totalSeconds = 0;
+  final trackMap = <String, WrappedTrackStat>{};
+  final artistMap = <String, WrappedArtistStat>{};
+  final genreCounts = <String, int>{};
+  final hourBuckets = <int>[0, 0, 0, 0];
+  final monthSeconds = List<int>.filled(12, 0);
+  final activeDaySet = <String>{};
+
+  void countGenre(String title, String artist, int dur) {
+    final g = detectWrappedGenre(title, artist, dur);
+    genreCounts[g] = (genreCounts[g] ?? 0) + 1;
+  }
+
+  if (yearRecords.isNotEmpty) {
+    for (final r in yearRecords) {
+      final dur = r.durationListened > 0 ? r.durationListened : 0;
+      totalSeconds += dur;
+
+      final cleanArtist = cleanWrappedTrackArtist(r.artist);
+      final cleanTitle = cleanWrappedTrackTitle(r.title, artist: cleanArtist);
+
+      final prevT = trackMap[r.trackId];
+      trackMap[r.trackId] = WrappedTrackStat(
+        trackId: r.trackId,
+        title: cleanTitle,
+        artist: cleanArtist,
+        album: r.album.isNotEmpty ? r.album : cleanTitle,
+        artworkUrl: r.artworkUrl,
+        plays: (prevT?.plays ?? 0) + 1,
+        seconds: (prevT?.seconds ?? 0) + dur,
+      );
+
+      final splitArtist = cleanArtist.split(',').first.trim();
+      final primaryArtist = splitArtist.isNotEmpty ? splitArtist : cleanArtist;
+      final aKey = primaryArtist.toLowerCase();
+      if (aKey.isNotEmpty) {
+        final prevA = artistMap[aKey];
+        artistMap[aKey] = WrappedArtistStat(
+          artist: prevA?.artist ?? primaryArtist,
+          artworkUrl: prevA?.artworkUrl ?? r.artworkUrl,
+          plays: (prevA?.plays ?? 0) + 1,
+          seconds: (prevA?.seconds ?? 0) + dur,
+        );
+      }
+
+      final dt = DateTime.fromMillisecondsSinceEpoch(r.playedAt);
+      final hr = dt.hour;
+      if (hr >= 5 && hr < 12) {
+        hourBuckets[0]++;
+      } else if (hr >= 12 && hr < 17) {
+        hourBuckets[1]++;
+      } else if (hr >= 17 && hr < 22) {
+        hourBuckets[2]++;
+      } else {
+        hourBuckets[3]++;
+      }
+
+      monthSeconds[(dt.month - 1).clamp(0, 11)] += dur;
+      activeDaySet.add('${dt.year}-${dt.month}-${dt.day}');
+      countGenre(cleanTitle, cleanArtist, dur);
+    }
+  } else {
+    final fallback = [...history, ...likedSongs];
+    for (final tr in fallback) {
+      final dur = tr.duration > 0 ? tr.duration : 0;
+      totalSeconds += dur;
+
+      final cleanArtist = cleanWrappedTrackArtist(tr.artist);
+      final cleanTitle = cleanWrappedTrackTitle(tr.title, artist: cleanArtist);
+
+      final prevT = trackMap[tr.id];
+      trackMap[tr.id] = WrappedTrackStat(
+        trackId: tr.id,
+        title: cleanTitle,
+        artist: cleanArtist,
+        album: tr.album.isNotEmpty ? tr.album : cleanTitle,
+        artworkUrl: tr.artworkUrl,
+        plays: (prevT?.plays ?? 0) + 1,
+        seconds: (prevT?.seconds ?? 0) + dur,
+      );
+
+      final splitArtist = cleanArtist.split(',').first.trim();
+      final primaryArtist = splitArtist.isNotEmpty ? splitArtist : cleanArtist;
+      final aKey = primaryArtist.toLowerCase();
+      if (aKey.isNotEmpty) {
+        final prevA = artistMap[aKey];
+        artistMap[aKey] = WrappedArtistStat(
+          artist: prevA?.artist ?? primaryArtist,
+          artworkUrl: prevA?.artworkUrl ?? tr.artworkUrl,
+          plays: (prevA?.plays ?? 0) + 1,
+          seconds: (prevA?.seconds ?? 0) + dur,
+        );
+      }
+      countGenre(cleanTitle, cleanArtist, dur);
+    }
+  }
+
+  final topTracks = trackMap.values.toList()
+    ..sort((a, b) {
+      if (b.plays != a.plays) return b.plays.compareTo(a.plays);
+      if (b.seconds != a.seconds) return b.seconds.compareTo(a.seconds);
+      return a.trackId.compareTo(b.trackId);
+    });
+  final topArtists = artistMap.values.toList()
+    ..sort((a, b) {
+      if (b.plays != a.plays) return b.plays.compareTo(a.plays);
+      if (b.seconds != a.seconds) return b.seconds.compareTo(a.seconds);
+      return a.artist.compareTo(b.artist);
+    });
+  final topGenres = genreCounts.entries.toList()
+    ..sort((a, b) {
+      final byCount = b.value.compareTo(a.value);
+      return byCount != 0 ? byCount : a.key.compareTo(b.key);
+    });
+
+  var peakBucket = 2;
+  var maxBucketVal = -1;
+  for (var i = 0; i < 4; i++) {
+    if (hourBuckets[i] > maxBucketVal) {
+      maxBucketVal = hourBuckets[i];
+      peakBucket = i;
+    }
+  }
+
+  var peakMonthIdx = (refNow.month - 1).clamp(0, 11);
+  var maxMonthVal = -1;
+  for (var m = 0; m < 12; m++) {
+    if (monthSeconds[m] > maxMonthVal) {
+      maxMonthVal = monthSeconds[m];
+      peakMonthIdx = m;
+    }
+  }
+
+  final rhythmLabels = isEn
+      ? const [
+          'Morning (05:00 – 12:00)',
+          'Afternoon (12:00 – 17:00)',
+          'Evening (17:00 – 22:00)',
+          'Night Owl (22:00 – 05:00)',
+        ]
+      : const [
+          'Buổi sáng (05:00 – 12:00)',
+          'Buổi chiều (12:00 – 17:00)',
+          'Buổi tối (17:00 – 22:00)',
+          'Đêm khuya (22:00 – 05:00)',
+        ];
+
+  final totalPlays =
+      yearRecords.isNotEmpty ? yearRecords.length : history.length + likedSongs.length;
+
+  var personaTitle = isEn ? 'Sound Explorer' : 'Nhà thám hiểm âm thanh';
+  var personaDesc = isEn
+      ? 'You balance fresh discoveries with timeless favorites across moods.'
+      : 'Bạn cân bằng giữa những giai điệu mới mẻ và các bản hit quen thuộc theo từng khoảnh khắc.';
+
+  if (peakBucket == 3 && maxBucketVal > 0) {
+    personaTitle = isEn ? 'Midnight Listener' : 'Tâm hồn đồng điệu đêm khuya';
+    personaDesc = isEn
+        ? 'Your deepest listening sessions happen after dark when the world slows down.'
+        : 'Những giờ nghe nhạc sâu lắng nhất của bạn luôn diễn ra khi màn đêm buông xuống.';
+  } else if (artistMap.length >= 15) {
+    personaTitle = isEn ? 'Eclectic Curator' : 'Người sưu tầm đa sắc';
+    personaDesc = isEn
+        ? 'You explored ${artistMap.length} distinct artists — never staying in one lane for long.'
+        : 'Bạn đã đi qua ${artistMap.length} nghệ sĩ khác nhau với gu thưởng thức rộng mở.';
+  } else if (topArtists.isNotEmpty &&
+      totalPlays > 0 &&
+      topArtists.first.plays / totalPlays >= 0.35) {
+    personaTitle = isEn ? 'Devoted Listener' : 'Tín đồ trung thành';
+    personaDesc = isEn
+        ? '${topArtists.first.artist} defined your soundtrack in $currentYear.'
+        : '${topArtists.first.artist} là thanh âm định hình nên năm $currentYear của bạn.';
+  }
+
+  final topArtistSharePct = (topArtists.isNotEmpty && totalPlays > 0)
+      ? ((topArtists.first.plays / totalPlays) * 100).round().clamp(1, 100)
+      : 0;
+
+  final computedMinutes = (totalSeconds / 60).round();
+
+  return WrappedSummary(
+    year: currentYear,
+    totalMinutes: computedMinutes < 0 ? 0 : computedMinutes,
+    totalPlays: totalPlays,
+    activeDays:
+        activeDaySet.isNotEmpty ? activeDaySet.length : (totalPlays > 0 ? 1 : 0),
+    uniqueTracks: trackMap.length,
+    uniqueArtists: artistMap.length,
+    topTrack: topTracks.isNotEmpty ? topTracks.first : null,
+    top5Tracks: topTracks.take(5).toList(),
+    topArtist: topArtists.isNotEmpty ? topArtists.first : null,
+    top5Artists: topArtists.take(5).toList(),
+    topArtistSharePct: topArtistSharePct,
+    monthSeconds: monthSeconds,
+    peakMonthIdx: peakMonthIdx,
+    rhythmLabel: rhythmLabels[peakBucket],
+    personaTitle: personaTitle,
+    personaDesc: personaDesc,
+    topGenre: topGenres.isNotEmpty ? topGenres.first.key : 'V-Pop',
+  );
 }

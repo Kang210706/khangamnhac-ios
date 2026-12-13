@@ -1,7 +1,6 @@
 import 'dart:io';
 
 import 'package:flutter/cupertino.dart';
-import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -1683,6 +1682,9 @@ class _AccountRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final p = context.palette;
     final user = state.authUser;
+    final avatarPath = state.userAvatarPath;
+    final hasLocalAvatar =
+        avatarPath != null && avatarPath.isNotEmpty && File(avatarPath).existsSync();
     return Row(
       children: [
         Container(
@@ -1697,22 +1699,20 @@ class _AccountRow extends StatelessWidget {
                   : p.border,
             ),
           ),
-          child: Center(
-            child: user != null
-                ? Text(
-                    user.displayName.isNotEmpty
-                        ? user.displayName[0].toUpperCase()
-                        : 'K',
-                    style: TextStyle(
-                      fontSize: 18,
-                      fontWeight: FontWeight.w800,
-                      color: p.accent,
-                    ),
+          child: ClipOval(
+            child: hasLocalAvatar
+                ? Image.file(
+                    File(avatarPath),
+                    fit: BoxFit.cover,
+                    width: 46,
+                    height: 46,
                   )
-                : Icon(
-                    CupertinoIcons.person_fill,
-                    size: 20,
-                    color: p.textSecondary,
+                : Center(
+                    child: Icon(
+                      Icons.person_outline_rounded,
+                      size: 22,
+                      color: user != null ? p.accent : p.textSecondary,
+                    ),
                   ),
           ),
         ),
@@ -1788,28 +1788,8 @@ class _AuthModalSheetState extends ConsumerState<AuthModalSheet> {
   final _emailCtrl = TextEditingController();
   final _passCtrl = TextEditingController();
 
-  late final TapGestureRecognizer _privacyTap;
-  late final TapGestureRecognizer _termsTap;
-
-  @override
-  void initState() {
-    super.initState();
-    _privacyTap = TapGestureRecognizer()
-      ..onTap = () => showPrivacyPolicySheet(
-            context,
-            initialDoc: LegalDocType.privacy,
-          );
-    _termsTap = TapGestureRecognizer()
-      ..onTap = () => showPrivacyPolicySheet(
-            context,
-            initialDoc: LegalDocType.terms,
-          );
-  }
-
   @override
   void dispose() {
-    _privacyTap.dispose();
-    _termsTap.dispose();
     _nameCtrl.dispose();
     _emailCtrl.dispose();
     _passCtrl.dispose();
@@ -1978,188 +1958,181 @@ class _AuthModalSheetState extends ConsumerState<AuthModalSheet> {
                     ),
                   ),
                   const SizedBox(height: 14),
-                  GlassContainer(
-                    borderRadius: 14,
-                    color: p.card,
-                    borderColor: p.border,
-                    borderWidth: 0.8,
-                    padding: const EdgeInsets.all(12),
-                    child: Column(
+                  if (needsConsent)
+                    Row(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          tr(
-                            'Thông báo xử lý dữ liệu (Luật 91/2025/QH15 & NĐ 356/2025/NĐ-CP)',
-                            'Data Processing Notice (Law 91/2025/QH15 & Decree 356/2025/NĐ-CP)',
-                          ),
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: FontWeight.w700,
-                            color: p.textPrimary,
-                          ),
-                        ),
-                        const SizedBox(height: 5),
-                        Text(
-                          authPurposeSummary(),
-                          style: TextStyle(
-                            fontSize: 11.5,
-                            height: 1.4,
-                            color: p.textSecondary,
-                          ),
-                        ),
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 12,
-                          runSpacing: 6,
-                          children: [
-                            InkWell(
-                              key: const Key('auth_privacy_link'),
-                              onTap: () => showPrivacyPolicySheet(
-                                context,
-                                initialDoc: LegalDocType.privacy,
-                              ),
-                              child: Text(
-                                tr('Chính sách bảo mật', 'Privacy Policy'),
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: p.accent,
-                                  decoration: TextDecoration.underline,
-                                  decorationColor: p.accent,
-                                ),
-                              ),
+                        SizedBox(
+                          width: 24,
+                          height: 24,
+                          child: Checkbox(
+                            key: const Key('legal_consent_checkbox'),
+                            value: _acceptedLegalConsent,
+                            activeColor: p.accent,
+                            checkColor: p.accentContrast,
+                            materialTapTargetSize:
+                                MaterialTapTargetSize.shrinkWrap,
+                            side: BorderSide(
+                              color: p.textSecondary,
+                              width: 1.4,
                             ),
-                            InkWell(
-                              key: const Key('auth_terms_link'),
-                              onTap: () => showPrivacyPolicySheet(
-                                context,
-                                initialDoc: LegalDocType.terms,
-                              ),
-                              child: Text(
-                                tr('Điều khoản sử dụng', 'Terms of Use'),
-                                style: TextStyle(
-                                  fontSize: 12,
-                                  fontWeight: FontWeight.w700,
-                                  color: p.accent,
-                                  decoration: TextDecoration.underline,
-                                  decorationColor: p.accent,
-                                ),
-                              ),
-                            ),
-                          ],
-                        ),
-                        if (needsConsent) ...[
-                          const SizedBox(height: 8),
-                          InkWell(
-                            borderRadius: BorderRadius.circular(10),
-                            onTap: () {
+                            onChanged: (v) {
                               HapticFeedback.selectionClick();
                               setState(() {
-                                _acceptedLegalConsent = !_acceptedLegalConsent;
+                                _acceptedLegalConsent = v ?? false;
                                 if (_acceptedLegalConsent) _errorMsg = null;
                               });
                             },
-                            child: Row(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                SizedBox(
-                                  width: 24,
-                                  height: 24,
-                                  child: Checkbox(
-                                    key: const Key('legal_consent_checkbox'),
-                                    value: _acceptedLegalConsent,
-                                    activeColor: p.accent,
-                                    checkColor: p.accentContrast,
-                                    side: BorderSide(
-                                      color: p.textSecondary,
-                                      width: 1.4,
-                                    ),
-                                    onChanged: (v) {
-                                      HapticFeedback.selectionClick();
-                                      setState(() {
-                                        _acceptedLegalConsent = v ?? false;
-                                        if (_acceptedLegalConsent) {
-                                          _errorMsg = null;
-                                        }
-                                      });
-                                    },
-                                  ),
-                                ),
-                                const SizedBox(width: 8),
-                                Expanded(
-                                  child: Text.rich(
-                                    TextSpan(
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        height: 1.4,
-                                        color: p.textPrimary,
-                                      ),
-                                      children: [
-                                        TextSpan(
-                                          text: tr(
-                                            'Tôi đồng ý với ',
-                                            'I agree to the ',
-                                          ),
-                                        ),
-                                        TextSpan(
-                                          text: tr(
-                                            'Chính sách bảo mật',
-                                            'Privacy Policy',
-                                          ),
-                                          recognizer: _privacyTap,
-                                          style: TextStyle(
-                                            color: p.accent,
-                                            fontWeight: FontWeight.w700,
-                                            decoration:
-                                                TextDecoration.underline,
-                                          ),
-                                        ),
-                                        TextSpan(
-                                          text: tr(' và ', ' and '),
-                                        ),
-                                        TextSpan(
-                                          text: tr(
-                                            'Điều khoản sử dụng',
-                                            'Terms of Use',
-                                          ),
-                                          recognizer: _termsTap,
-                                          style: TextStyle(
-                                            color: p.accent,
-                                            fontWeight: FontWeight.w700,
-                                            decoration:
-                                                TextDecoration.underline,
-                                          ),
-                                        ),
-                                        TextSpan(
-                                          text: tr(
-                                            ' cho đồng bộ user_library & play_history.',
-                                            ' for user_library & play_history sync.',
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ],
-                            ),
                           ),
-                        ] else ...[
-                          const SizedBox(height: 8),
-                          Text(
-                            tr(
-                              'Bạn đã đồng ý chính sách (${state.legalConsentVersion ?? kLegalConsentVersion}). Bạn có thể rút lại bất kỳ lúc nào trong Cài đặt.',
-                              'You have accepted (${state.legalConsentVersion ?? kLegalConsentVersion}). You may withdraw anytime in Settings.',
-                            ),
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Wrap(
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 4,
+                            runSpacing: 2,
+                            children: [
+                              GestureDetector(
+                                onTap: () {
+                                  HapticFeedback.selectionClick();
+                                  setState(() {
+                                    _acceptedLegalConsent =
+                                        !_acceptedLegalConsent;
+                                    if (_acceptedLegalConsent) {
+                                      _errorMsg = null;
+                                    }
+                                  });
+                                },
+                                child: Text(
+                                  tr('Tôi đồng ý với', 'I agree to the'),
+                                  style: TextStyle(
+                                    fontSize: 12.5,
+                                    height: 1.4,
+                                    color: p.textSecondary,
+                                  ),
+                                ),
+                              ),
+                              InkWell(
+                                key: const Key('auth_privacy_link'),
+                                borderRadius: BorderRadius.circular(4),
+                                onTap: () => showPrivacyPolicySheet(
+                                  context,
+                                  initialDoc: LegalDocType.privacy,
+                                ),
+                                child: Padding(
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 1),
+                                  child: Text(
+                                    tr('Chính sách bảo mật', 'Privacy Policy'),
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: p.accent,
+                                      decoration: TextDecoration.underline,
+                                      decorationColor: p.accent,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                              Text(
+                                tr('và', 'and'),
+                                style: TextStyle(
+                                  fontSize: 12.5,
+                                  height: 1.4,
+                                  color: p.textSecondary,
+                                ),
+                              ),
+                              InkWell(
+                                key: const Key('auth_terms_link'),
+                                borderRadius: BorderRadius.circular(4),
+                                onTap: () => showPrivacyPolicySheet(
+                                  context,
+                                  initialDoc: LegalDocType.terms,
+                                ),
+                                child: Padding(
+                                  padding:
+                                      const EdgeInsets.symmetric(vertical: 1),
+                                  child: Text(
+                                    tr('Điều khoản sử dụng', 'Terms of Use'),
+                                    style: TextStyle(
+                                      fontSize: 12.5,
+                                      fontWeight: FontWeight.w700,
+                                      color: p.accent,
+                                      decoration: TextDecoration.underline,
+                                      decorationColor: p.accent,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
+                    )
+                  else
+                    Wrap(
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      spacing: 5,
+                      runSpacing: 2,
+                      children: [
+                        Icon(
+                          CupertinoIcons.checkmark_shield_fill,
+                          size: 14,
+                          color: p.accent,
+                        ),
+                        Text(
+                          tr('Đã đồng ý', 'Accepted'),
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: p.textSecondary,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                        InkWell(
+                          key: const Key('auth_privacy_link'),
+                          borderRadius: BorderRadius.circular(4),
+                          onTap: () => showPrivacyPolicySheet(
+                            context,
+                            initialDoc: LegalDocType.privacy,
+                          ),
+                          child: Text(
+                            tr('Chính sách bảo mật', 'Privacy Policy'),
                             style: TextStyle(
-                              fontSize: 11.5,
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
                               color: p.accent,
-                              fontWeight: FontWeight.w600,
+                              decoration: TextDecoration.underline,
+                              decorationColor: p.accent,
                             ),
                           ),
-                        ],
+                        ),
+                        Text(
+                          '•',
+                          style: TextStyle(
+                            fontSize: 12,
+                            color: p.textSecondary,
+                          ),
+                        ),
+                        InkWell(
+                          key: const Key('auth_terms_link'),
+                          borderRadius: BorderRadius.circular(4),
+                          onTap: () => showPrivacyPolicySheet(
+                            context,
+                            initialDoc: LegalDocType.terms,
+                          ),
+                          child: Text(
+                            tr('Điều khoản sử dụng', 'Terms of Use'),
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w700,
+                              color: p.accent,
+                              decoration: TextDecoration.underline,
+                              decorationColor: p.accent,
+                            ),
+                          ),
+                        ),
                       ],
                     ),
-                  ),
                   if (_errorMsg != null) ...[
                     const SizedBox(height: 10),
                     Text(

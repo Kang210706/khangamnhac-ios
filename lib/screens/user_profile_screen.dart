@@ -252,17 +252,12 @@ class _UserProfileScreenState extends ConsumerState<UserProfileScreen> {
                                           cacheHeight: 256,
                                         )
                                       : Center(
-                                          child: Text(
-                                            displayName.isNotEmpty
-                                                ? displayName[0].toUpperCase()
-                                                : 'K',
-                                            style: TextStyle(
-                                              fontFamily:
-                                                  AppleTypography.displayFont,
-                                              fontSize: 34,
-                                              fontWeight: FontWeight.w800,
-                                              color: p.accent,
-                                            ),
+                                          child: Icon(
+                                            Icons.person_outline_rounded,
+                                            size: 38,
+                                            color: user != null
+                                                ? p.accent
+                                                : p.textSecondary,
                                           ),
                                         ),
                                 ),

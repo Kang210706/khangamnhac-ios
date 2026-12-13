@@ -1,9 +1,12 @@
 package com.khangmusic.khangamnhac_mobile
 
+import android.content.ClipData
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.MediaScannerConnection
 import android.media.audiofx.BassBoost
 import android.media.audiofx.DynamicsProcessing
 import android.media.audiofx.EnvironmentalReverb
@@ -12,13 +15,19 @@ import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.PresetReverb
 import android.media.audiofx.Virtualizer
 import android.os.Build
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
+import androidx.core.content.FileProvider
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
+import java.io.FileOutputStream
+import java.io.IOException
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -31,6 +40,8 @@ class MainActivity : AudioServiceActivity() {
         private const val TAG = "KhangDSP"
         private const val DSP_CHANNEL = "khang_music/dsp"
         private const val ROUTE_CHANNEL = "khang_music/audio_route"
+        private const val PHOTO_SAVER_CHANNEL = "khang_music/photo_saver"
+        private const val SHARE_CHANNEL = "khang_music/share"
         private val DP_CUTOFFS_HZ = floatArrayOf(
             45f, 90f, 180f, 355f, 710f, 1400f, 2800f, 5600f, 11200f, 20000f
         )
@@ -116,6 +127,120 @@ class MainActivity : AudioServiceActivity() {
                     else -> result.notImplemented()
                 }
             }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, PHOTO_SAVER_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                if (call.method != "saveImageBytes") {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                val bytes = call.arguments as? ByteArray
+                if (bytes == null || bytes.isEmpty()) {
+                    result.error("INVALID_IMAGE", "Invalid image data", null)
+                    return@setMethodCallHandler
+                }
+                Thread {
+                    try {
+                        savePngToGallery(bytes)
+                        mainHandler.post { result.success(true) }
+                    } catch (t: Throwable) {
+                        mainHandler.post {
+                            result.error("SAVE_FAILED", t.message ?: "Failed to save image", null)
+                        }
+                    }
+                }.start()
+            }
+
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, SHARE_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                if (call.method != "shareImage") {
+                    result.notImplemented()
+                    return@setMethodCallHandler
+                }
+                val path = call.argument<String>("path")
+                val text = call.argument<String>("text")
+                if (path.isNullOrBlank()) {
+                    result.error("INVALID_PATH", "Image path is missing", null)
+                    return@setMethodCallHandler
+                }
+                val file = File(path)
+                if (!file.exists() || file.length() <= 0L) {
+                    result.error("FILE_NOT_FOUND", "Image file does not exist", null)
+                    return@setMethodCallHandler
+                }
+                try {
+                    val uri = FileProvider.getUriForFile(
+                        this,
+                        "${applicationContext.packageName}.fileprovider",
+                        file
+                    )
+                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                        type = "image/png"
+                        putExtra(Intent.EXTRA_STREAM, uri)
+                        if (!text.isNullOrBlank()) {
+                            putExtra(Intent.EXTRA_TEXT, text)
+                        }
+                        clipData = ClipData.newRawUri("Khang Music Lyrics", uri)
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    val chooser = Intent.createChooser(sendIntent, "Chia sẻ thẻ lyrics").apply {
+                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    }
+                    startActivity(chooser)
+                    result.success(true)
+                } catch (t: Throwable) {
+                    result.error("SHARE_FAILED", t.message ?: "Failed to share image", null)
+                }
+            }
+    }
+
+    private fun savePngToGallery(bytes: ByteArray) {
+        val filename = "KhangMusic_${System.currentTimeMillis()}.png"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+                put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                put(
+                    MediaStore.Images.Media.RELATIVE_PATH,
+                    "${Environment.DIRECTORY_PICTURES}/KhangMusic"
+                )
+                put(MediaStore.Images.Media.IS_PENDING, 1)
+            }
+            val uri = contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IOException("MediaStore insert returned null")
+            try {
+                contentResolver.openOutputStream(uri)?.use { out ->
+                    out.write(bytes)
+                    out.flush()
+                } ?: throw IOException("Unable to open MediaStore output stream")
+                values.clear()
+                values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                contentResolver.update(uri, values, null, null)
+            } catch (t: Throwable) {
+                try {
+                    contentResolver.delete(uri, null, null)
+                } catch (_: Throwable) {}
+                throw t
+            }
+        } else {
+            @Suppress("DEPRECATION")
+            val picturesDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_PICTURES)
+            val khangDir = File(picturesDir, "KhangMusic")
+            if (!khangDir.exists() && !khangDir.mkdirs()) {
+                throw IOException("Cannot create Pictures/KhangMusic directory")
+            }
+            val outFile = File(khangDir, filename)
+            FileOutputStream(outFile).use { out ->
+                out.write(bytes)
+                out.flush()
+            }
+            MediaScannerConnection.scanFile(
+                applicationContext,
+                arrayOf(outFile.absolutePath),
+                arrayOf("image/png"),
+                null
+            )
+        }
     }
 
     private fun applyDspToSession(

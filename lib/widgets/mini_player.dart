@@ -158,16 +158,23 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
                           child: Row(
                             children: [
                             RepaintBoundary(
-                              child: SciFiCoverTransition(
-                                url: track.artworkUrl,
-                                trackKey: track.id,
-                                size: isCompact ? 38 : 42,
-                                borderRadius: isCompact ? 19 : 12,
-                                highQuality: false,
-                                laserHeight: 1.5,
-                                direction: transitionDirection,
-                                transitionDuration: Duration(
-                                  milliseconds: lowEndMode ? 280 : 520,
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.circular(
+                                  isCompact ? 19 : 12,
+                                ),
+                                child: SciFiCoverTransition(
+                                  url: track.artworkUrl,
+                                  trackKey: track.id,
+                                  size: isCompact ? 38 : 42,
+                                  borderRadius: isCompact ? 19 : 12,
+                                  highQuality: false,
+                                  compact: true,
+                                  lowEndMode: lowEndMode,
+                                  direction: transitionDirection,
+                                  accentColor: p.accent,
+                                  transitionDuration: Duration(
+                                    milliseconds: lowEndMode ? 450 : 850,
+                                  ),
                                 ),
                               ),
                             ),

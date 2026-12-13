@@ -20,6 +20,8 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   String? _standbyTrackId;
   bool _standbyReady = false;
   AudioPlayer? _fadingOutPlayer;
+  AudioPlayer? _fadingInPlayer;
+  Future<AudioSession?>? _sessionFuture;
   ConcatenatingAudioSource? _playlistA;
   ConcatenatingAudioSource? _playlistB;
   final List<Track> _playlistTracksA = [];
@@ -67,7 +69,19 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   Duration _position = Duration.zero;
   Duration _buffered = Duration.zero;
   Duration _duration = Duration.zero;
+  int _expectedDurationSec = 0;
+  int _standbyExpectedDurationSec = 0;
   DateTime _lastPositionBroadcastAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  static Duration sanitizeDuration(Duration? raw, {int expectedSec = 0}) {
+    if (raw == null || raw <= Duration.zero) {
+      return expectedSec > 0 ? Duration(seconds: expectedSec) : Duration.zero;
+    }
+    if (expectedSec >= 30 && raw.inSeconds > (expectedSec * 1.35 + 20)) {
+      return Duration(seconds: expectedSec);
+    }
+    return raw;
+  }
   LoopMode _loopMode = LoopMode.off;
   bool _disposed = false;
 
@@ -171,44 +185,62 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   Stream<Duration> get durationStream => _durationCtrl.stream;
   Stream<bool> get bufferingStream => _bufferingCtrl.stream;
 
+  Future<AudioSession?> _ensureAudioSession() async {
+    if (Platform.isWindows || _disposed) return null;
+    final existing = _sessionFuture;
+    if (existing != null) return existing;
+    final task = () async {
+      final session = await AudioSession.instance;
+      if (_disposed) return null;
+      if (!_sessionConfigured) {
+        await session.configure(const AudioSessionConfiguration.music());
+        _sessionConfigured = true;
+        _sessionSubs.add(
+          session.interruptionEventStream.listen((event) {
+            if (event.begin) {
+              final sinceOpen =
+                  DateTime.now().difference(_lastOpenAt).inMilliseconds;
+              if (sinceOpen < 600) return;
+              _wasPlayingBeforeInterruption = _isPlaying;
+              if (_isPlaying) {
+                unawaited(pause());
+              }
+            } else {
+              if (_wasPlayingBeforeInterruption &&
+                  (event.type == AudioInterruptionType.pause ||
+                      event.type == AudioInterruptionType.duck)) {
+                unawaited(play());
+              }
+              _wasPlayingBeforeInterruption = false;
+            }
+          }),
+        );
+
+        _sessionSubs.add(
+          session.becomingNoisyEventStream.listen((_) {
+            if (_isPlaying) {
+              unawaited(pause());
+            }
+          }),
+        );
+      }
+      return session;
+    }();
+    _sessionFuture = task;
+    try {
+      return await task;
+    } catch (e) {
+      if (_sessionFuture == task) _sessionFuture = null;
+      rethrow;
+    }
+  }
+
   Future<void> _init() async {
     _bindDeckStreams(true, _playerA);
     _bindDeckStreams(false, _playerB);
 
     if (Platform.isWindows) return;
-
-    final session = await AudioSession.instance;
-    await session.configure(const AudioSessionConfiguration.music());
-    _sessionConfigured = true;
-
-    _sessionSubs.add(
-      session.interruptionEventStream.listen((event) {
-        if (event.begin) {
-          final sinceOpen =
-              DateTime.now().difference(_lastOpenAt).inMilliseconds;
-          if (sinceOpen < 600) return;
-          _wasPlayingBeforeInterruption = _isPlaying;
-          if (_isPlaying) {
-            unawaited(pause());
-          }
-        } else {
-          if (_wasPlayingBeforeInterruption &&
-              (event.type == AudioInterruptionType.pause ||
-                  event.type == AudioInterruptionType.duck)) {
-            unawaited(play());
-          }
-          _wasPlayingBeforeInterruption = false;
-        }
-      }),
-    );
-
-    _sessionSubs.add(
-      session.becomingNoisyEventStream.listen((_) {
-        if (_isPlaying) {
-          unawaited(pause());
-        }
-      }),
-    );
+    await _ensureAudioSession();
   }
 
   Future<void> recoverPlayerInstance({bool recoverActive = true}) async {
@@ -372,10 +404,11 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
         _preloadedSignaledTrackId = nextTrack.id;
         _position = Duration.zero;
         _buffered = Duration.zero;
-        _duration = deck.duration ??
-            (nextTrack.duration > 0
-                ? Duration(seconds: nextTrack.duration)
-                : Duration.zero);
+        _expectedDurationSec = nextTrack.duration > 0 ? nextTrack.duration : 0;
+        _duration = sanitizeDuration(
+          deck.duration,
+          expectedSec: _expectedDurationSec,
+        );
         _expectingPlay = false;
         _emitBuffering(false);
         _emitPlaying(true);
@@ -386,14 +419,12 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
             title: nextTrack.title,
             artist: nextTrack.artist,
             album: nextTrack.album,
-            duration: nextTrack.duration > 0
-                ? Duration(seconds: nextTrack.duration)
-                : null,
+            duration: _duration > Duration.zero ? _duration : null,
             artUri: Uri.tryParse(nextTrack.artworkUrl),
           ),
         );
         if (!_positionCtrl.isClosed) _positionCtrl.add(Duration.zero);
-        if (!_durationCtrl.isClosed && _duration > Duration.zero) {
+        if (!_durationCtrl.isClosed) {
           _durationCtrl.add(_duration);
         }
         _broadcastState();
@@ -456,11 +487,16 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
           }
           return;
         }
-        _duration = dur;
-        if (!_durationCtrl.isClosed) _durationCtrl.add(dur);
+        final effectiveDur = sanitizeDuration(
+          dur,
+          expectedSec: _expectedDurationSec,
+        );
+        if (effectiveDur <= Duration.zero) return;
+        _duration = effectiveDur;
+        if (!_durationCtrl.isClosed) _durationCtrl.add(effectiveDur);
         final current = mediaItem.value;
-        if (current != null && dur > Duration.zero && current.duration != dur) {
-          mediaItem.add(current.copyWith(duration: dur));
+        if (current != null && current.duration != effectiveDur) {
+          mediaItem.add(current.copyWith(duration: effectiveDur));
         }
       }),
     );
@@ -511,13 +547,29 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<void> _cancelActiveCrossfade({double restoreActiveVolume = 1.0}) async {
     _crossfadeTimer?.cancel();
     _crossfadeTimer = null;
-    final fading = _fadingOutPlayer;
+    final fadingOut = _fadingOutPlayer;
+    final fadingIn = _fadingInPlayer;
     _fadingOutPlayer = null;
-    if (fading != null) {
-      try {
-        await fading.stop();
-        await fading.setVolume(1.0);
-      } catch (_) {}
+    _fadingInPlayer = null;
+    final stops = <Future<void>>[];
+    if (fadingOut != null) {
+      stops.add(() async {
+        try {
+          await fadingOut.stop();
+          await fadingOut.setVolume(restoreActiveVolume);
+        } catch (_) {}
+      }());
+    }
+    if (fadingIn != null && !identical(fadingIn, fadingOut)) {
+      stops.add(() async {
+        try {
+          await fadingIn.stop();
+          await fadingIn.setVolume(restoreActiveVolume);
+        } catch (_) {}
+      }());
+    }
+    if (stops.isNotEmpty) {
+      await Future.wait(stops);
     }
     try {
       await _activePlayer.setVolume(restoreActiveVolume);
@@ -548,6 +600,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     Uri? proxyUri,
     String? localFilePath,
     Map<String, String>? headers,
+    int expectedDurationSeconds = 0,
   }) async {
     if (_disposed || _crossfadeTimer != null) return false;
     if (isStandbyReadyFor(track.id)) return true;
@@ -560,6 +613,9 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     _standbyTrackId = track.id;
     _standbyReady = false;
     _standbySourceLabel = 'STANDBY_PRELOAD';
+    _standbyExpectedDurationSec = expectedDurationSeconds > 0
+        ? expectedDurationSeconds
+        : (track.duration > 0 ? track.duration : 0);
 
     try {
       await standby.setVolume(0.0);
@@ -637,16 +693,18 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     if (!keepStandby) {
       _standbyTrackId = null;
       _standbyReady = false;
-      try {
-        await _standbyPlayer.stop();
-      } catch (_) {}
     }
-    try {
-      await _activePlayer.stop();
-      await _activePlayer.setVolume(restoreVolume);
-    } catch (_) {
-      await recoverPlayerInstance(recoverActive: true);
-    }
+    await Future.wait([
+      if (!keepStandby) _standbyPlayer.stop().catchError((_) {}),
+      () async {
+        try {
+          await _activePlayer.stop();
+          await _activePlayer.setVolume(restoreVolume);
+        } catch (_) {
+          await recoverPlayerInstance(recoverActive: true);
+        }
+      }(),
+    ]);
   }
 
   Future<bool> beginTrueCrossfade({
@@ -658,6 +716,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     required int crossfadeSeconds,
     required bool normalizeVolume,
     required bool isManualSwitch,
+    int expectedDurationSeconds = 0,
     required void Function() onAudibleSwap,
   }) async {
     final int openGen = ++_openGeneration;
@@ -679,19 +738,19 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     }
 
     if (!Platform.isWindows) {
-      final session = await AudioSession.instance;
+      final session = await _ensureAudioSession();
       if (openGen != _openGeneration || _disposed) return false;
-      if (!_sessionConfigured) {
-        await session.configure(const AudioSessionConfiguration.music());
-        _sessionConfigured = true;
+      if (session != null) {
+        unawaited(session.setActive(true));
       }
-      unawaited(session.setActive(true));
     }
 
     final outgoing = _activePlayer;
     final incoming = _standbyPlayer;
 
     try {
+      _fadingOutPlayer = outgoing;
+      _fadingInPlayer = incoming;
       await incoming.setVolume(0.0);
       if (openGen != _openGeneration || _disposed) return false;
 
@@ -704,11 +763,12 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
         } catch (_) {}
       }
       if (openGen != _openGeneration || _disposed) {
+        _fadingOutPlayer = null;
+        _fadingInPlayer = null;
         unawaited(incoming.stop());
         return false;
       }
 
-      _fadingOutPlayer = outgoing;
       final fadeDurationMs = isManualSwitch
           ? 250
           : (crossfadeSeconds * 1000).clamp(1000, 12000);
@@ -734,10 +794,15 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
           _lastOpenAt = DateTime.now();
           _loggedFirstFrame = true;
           _position = incoming.position;
-          _duration = incoming.duration ??
-              (track.duration > 0
-                  ? Duration(seconds: track.duration)
-                  : Duration.zero);
+          _expectedDurationSec = _standbyExpectedDurationSec > 0
+              ? _standbyExpectedDurationSec
+              : (expectedDurationSeconds > 0
+                  ? expectedDurationSeconds
+                  : (track.duration > 0 ? track.duration : 0));
+          _duration = sanitizeDuration(
+            incoming.duration,
+            expectedSec: _expectedDurationSec,
+          );
           _buffered = incoming.bufferedPosition;
           _cancelStallWatchdog();
           _emitBuffering(false);
@@ -754,7 +819,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
             ),
           );
           if (!_positionCtrl.isClosed) _positionCtrl.add(_position);
-          if (_duration > Duration.zero && !_durationCtrl.isClosed) {
+          if (!_durationCtrl.isClosed) {
             _durationCtrl.add(_duration);
           }
           _broadcastState();
@@ -763,6 +828,8 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
       );
       return true;
     } catch (_) {
+      _fadingOutPlayer = null;
+      _fadingInPlayer = null;
       return false;
     }
   }
@@ -780,12 +847,14 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     bool normalizeVolume = false,
     bool isManualSwitch = false,
     Duration? initialPosition,
+    int expectedDurationSeconds = 0,
   }) async {
     final int openGen = ++_openGeneration;
     final targetVolume = normalizeVolume ? 0.85 : 1.0;
     await _cancelActiveCrossfade(restoreActiveVolume: targetVolume);
     if (openGen != _openGeneration || _disposed) return;
 
+    final standbyHit = isStandbyReadyFor(track.id);
     _activeTrack = track;
     _preloadedSignaledTrackId = null;
     if (initialPosition == null || initialPosition == Duration.zero) {
@@ -793,6 +862,17 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     }
     _position = initialPosition ?? Duration.zero;
     _buffered = Duration.zero;
+    final fallbackSec = track.duration > 0 ? track.duration : 0;
+    _expectedDurationSec = standbyHit
+        ? (_standbyExpectedDurationSec > 0
+            ? _standbyExpectedDurationSec
+            : (expectedDurationSeconds > 0 ? expectedDurationSeconds : fallbackSec))
+        : (expectedDurationSeconds > 0 ? expectedDurationSeconds : fallbackSec);
+    _duration = _expectedDurationSec > 0
+        ? Duration(seconds: _expectedDurationSec)
+        : Duration.zero;
+    if (!_positionCtrl.isClosed) _positionCtrl.add(_position);
+    if (!_durationCtrl.isClosed) _durationCtrl.add(_duration);
     _expectingPlay = true;
     _lastOpenAt = DateTime.now();
     _lastResolvedMs = resolvedMs;
@@ -800,21 +880,17 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     _cancelStallWatchdog();
     _cancelMidTrackStallTimer();
 
-    final standbyHit = isStandbyReadyFor(track.id);
     _activeSourceLabel = standbyHit ? _standbySourceLabel : sourceLabel;
     final isLocal = localFilePath != null && File(localFilePath).existsSync();
     _emitBuffering(!isLocal && !standbyHit);
     _emitPlaying(true);
 
     if (!Platform.isWindows) {
-      final session = await AudioSession.instance;
+      final session = await _ensureAudioSession();
       if (openGen != _openGeneration || _disposed) return;
-      if (!_sessionConfigured) {
-        await session.configure(const AudioSessionConfiguration.music());
-        _sessionConfigured = true;
+      if (session != null) {
+        unawaited(session.setActive(true));
       }
-      if (openGen != _openGeneration || _disposed) return;
-      unawaited(session.setActive(true));
     }
 
     mediaItem.add(
@@ -823,8 +899,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
         title: track.title,
         artist: track.artist,
         album: track.album,
-        duration:
-            track.duration > 0 ? Duration(seconds: track.duration) : null,
+        duration: _duration > Duration.zero ? _duration : null,
         artUri: Uri.tryParse(track.artworkUrl),
       ),
     );
@@ -835,6 +910,14 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
       _isPlayerAActive = !_isPlayerAActive;
       _standbyTrackId = null;
       _standbyReady = false;
+      final standbyDur = sanitizeDuration(
+        _activePlayer.duration,
+        expectedSec: _expectedDurationSec,
+      );
+      if (standbyDur > Duration.zero && standbyDur != _duration) {
+        _duration = standbyDur;
+        if (!_durationCtrl.isClosed) _durationCtrl.add(standbyDur);
+      }
       await _activePlayer.setVolume(targetVolume);
       if (openGen != _openGeneration || _disposed) return;
       _attachDspNow();
@@ -948,6 +1031,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
           sw.stop();
           _crossfadeTimer = null;
           _fadingOutPlayer = null;
+          _fadingInPlayer = null;
           unawaited(
             outgoing.stop().then((_) => outgoing.setVolume(1.0)),
           );
@@ -1099,8 +1183,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     _emitBuffering(false);
     _emitPlaying(false);
     _broadcastState();
-    await _playerA.stop();
-    await _playerB.stop();
+    await Future.wait([_playerA.stop(), _playerB.stop()]);
   }
 
   static const MethodChannel _bgTaskChannel =
@@ -1136,6 +1219,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     _sleepFadeTimer?.cancel();
     _sleepFadeTimer = null;
     _fadingOutPlayer = null;
+    _fadingInPlayer = null;
     for (final sub in [..._sessionSubs, ..._subsA, ..._subsB]) {
       await sub.cancel();
     }

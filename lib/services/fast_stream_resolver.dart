@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'remote_config_service.dart';
+import 'youtube_stream_service.dart';
 
 class ResolvedFastStream {
   final String url;
@@ -130,6 +131,10 @@ class FastStreamResolver {
       if (!url.startsWith('http')) continue;
       final mime =
           (raw['type'] ?? raw['mimeType'] ?? '').toString().toLowerCase();
+      if (mime.startsWith('video/') ||
+          YoutubeStreamService.isLikelyVideoOnlyStreamUrl(url)) {
+        continue;
+      }
       if (isInvidious && !mime.startsWith('audio/')) continue;
       final isWebm = mime.contains('webm') || mime.contains('opus');
       if (excludeWebm && isWebm) continue;
