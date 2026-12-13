@@ -17,6 +17,7 @@ class ProgressiveAudioCacheService {
 
   static const int maxCachedFiles = 40;
   static const int maxCacheBytes = 150 * 1024 * 1024;
+  static const int maxConcurrentDownloads = 1;
   static const int _parallelChunks = 2;
   static const String androidYoutubeUserAgent =
       'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip';
@@ -37,6 +38,9 @@ class ProgressiveAudioCacheService {
   Future<void>? _initFuture;
   final Map<String, Future<File?>> _inflightDownloads = {};
   final Map<String, CancelToken> _activeTokens = {};
+  final Map<String, String> _tokenTrackIds = {};
+  int _activeDownloads = 0;
+  final List<Completer<void>> _downloadQueue = [];
 
   bool get isInitialized => _initialized;
 
@@ -201,16 +205,61 @@ class ProgressiveAudioCacheService {
     }
   }
 
-  void cancelAllExcept(String? keepVideoId) {
+  void cancelAllExcept(String? keepKey) {
     final keys = _activeTokens.keys
-        .where((k) => keepVideoId == null || k != keepVideoId)
+        .where(
+          (k) =>
+              keepKey == null ||
+              (k != keepKey && _tokenTrackIds[k] != keepKey),
+        )
         .toList();
     for (final k in keys) {
+      _tokenTrackIds.remove(k);
       final token = _activeTokens.remove(k);
       if (token != null && !token.isCancelled) {
         token.cancel('track_switched');
       }
     }
+    _wakeAllWaiters();
+  }
+
+  void _wakeNextWaiter() {
+    while (_downloadQueue.isNotEmpty) {
+      final next = _downloadQueue.removeAt(0);
+      if (!next.isCompleted) {
+        next.complete();
+        break;
+      }
+    }
+  }
+
+  void _wakeAllWaiters() {
+    while (_downloadQueue.isNotEmpty) {
+      final next = _downloadQueue.removeAt(0);
+      if (!next.isCompleted) {
+        next.complete();
+      }
+    }
+  }
+
+  Future<bool> _acquireDownloadSlot(CancelToken token) async {
+    while (_activeDownloads >= maxConcurrentDownloads) {
+      if (token.isCancelled) return false;
+      final waiter = Completer<void>();
+      _downloadQueue.add(waiter);
+      await waiter.future;
+      if (token.isCancelled) {
+        _wakeNextWaiter();
+        return false;
+      }
+    }
+    _activeDownloads++;
+    return true;
+  }
+
+  void _releaseDownloadSlot() {
+    if (_activeDownloads > 0) _activeDownloads--;
+    _wakeNextWaiter();
   }
 
   Future<int> _resolveContentLength(
@@ -255,6 +304,7 @@ class ProgressiveAudioCacheService {
     int expectedContentLength, {
     String? container,
     CancelToken? cancelToken,
+    String? trackId,
   }) async {
     if (videoId.isEmpty ||
         streamUrl.isEmpty ||
@@ -263,8 +313,11 @@ class ProgressiveAudioCacheService {
         YoutubeStreamService.isLikelyVideoOnlyStreamUrl(streamUrl)) {
       return null;
     }
+    final effectiveToken = cancelToken ?? CancelToken();
+    if (effectiveToken.isCancelled) return null;
+
     final dir = await _ensureDir();
-    if (dir == null) return null;
+    if (dir == null || effectiveToken.isCancelled) return null;
 
     final existing = getCachedFileSync(
       videoId,
@@ -281,17 +334,27 @@ class ProgressiveAudioCacheService {
     final inflight = _inflightDownloads[videoId];
     if (inflight != null) return inflight;
 
-    final effectiveToken = cancelToken ?? CancelToken();
     _activeTokens[videoId] = effectiveToken;
+    if (trackId != null && trackId.isNotEmpty) {
+      _tokenTrackIds[videoId] = trackId;
+    }
 
-    final future = _downloadWithIntegrity(
-      dir: dir,
-      videoId: videoId,
-      streamUrl: streamUrl,
-      expectedContentLength: expectedContentLength,
-      container: container,
-      cancelToken: effectiveToken,
-    );
+    final future = () async {
+      final acquired = await _acquireDownloadSlot(effectiveToken);
+      if (!acquired) return null;
+      try {
+        return await _downloadWithIntegrity(
+          dir: dir,
+          videoId: videoId,
+          streamUrl: streamUrl,
+          expectedContentLength: expectedContentLength,
+          container: container,
+          cancelToken: effectiveToken,
+        );
+      } finally {
+        _releaseDownloadSlot();
+      }
+    }();
     _inflightDownloads[videoId] = future;
 
     try {
@@ -302,6 +365,7 @@ class ProgressiveAudioCacheService {
       }
       if (_activeTokens[videoId] == effectiveToken) {
         _activeTokens.remove(videoId);
+        _tokenTrackIds.remove(videoId);
       }
     }
   }
@@ -540,10 +604,19 @@ class ProgressiveAudioCacheService {
     final existing = getCachedFileSync(vid);
     if (existing != null) return existing;
 
-    final entry = await YoutubeStreamService.instance.resolveStreamEntry(track);
+    final entry = await YoutubeStreamService.instance.resolveStreamEntry(
+      track,
+      countForCircuit: false,
+    );
     if (entry == null || entry.url.isEmpty) return null;
 
-    return getOrDownloadTrack(vid, entry.url, entry.contentLength);
+    return getOrDownloadTrack(
+      vid,
+      entry.url,
+      entry.contentLength,
+      container: entry.container,
+      trackId: track.id,
+    );
   }
 
   Future<void> _enforceLruBudget() async {

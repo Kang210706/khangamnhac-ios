@@ -16,6 +16,7 @@ class SciFiCoverTransition extends StatefulWidget {
   final Duration transitionDuration;
   final bool compact;
   final bool? lowEndMode;
+  final bool honorFullDuration;
 
   const SciFiCoverTransition({
     super.key,
@@ -30,6 +31,7 @@ class SciFiCoverTransition extends StatefulWidget {
     this.transitionDuration = const Duration(milliseconds: 1300),
     this.compact = false,
     this.lowEndMode,
+    this.honorFullDuration = false,
   });
 
   @override
@@ -70,6 +72,11 @@ class _SciFiCoverTransitionState extends State<SciFiCoverTransition>
   Duration _effectiveDuration(BuildContext context) {
     if (MediaQuery.maybeDisableAnimationsOf(context) ?? false) {
       return Duration.zero;
+    }
+    if (widget.honorFullDuration) {
+      return Duration(
+        milliseconds: widget.transitionDuration.inMilliseconds.clamp(300, 15000),
+      );
     }
     final isLowEnd = _isLowEnd(context);
     if (isLowEnd) {
@@ -139,6 +146,26 @@ class _SciFiCoverTransitionState extends State<SciFiCoverTransition>
   Widget build(BuildContext context) {
     final isLowEnd = _isLowEnd(context);
     final size = widget.size;
+    final clipBehavior = isLowEnd ? Clip.hardEdge : Clip.antiAlias;
+
+    // Hoist static ArtworkImage subtrees outside AnimatedBuilder ticks.
+    final currentArtwork = ArtworkImage(
+      url: _currentUrl,
+      size: size,
+      borderRadius: 0,
+      highQuality: widget.highQuality,
+      lowEndMode: isLowEnd,
+    );
+    final prevFramedArtwork = _prevUrl != null
+        ? _FramedArtwork(
+            url: _prevUrl!,
+            size: size,
+            borderRadius: widget.borderRadius,
+            highQuality: widget.highQuality,
+            lowEndMode: isLowEnd,
+            ringAlpha: 0.15,
+          )
+        : null;
 
     return RepaintBoundary(
       child: SizedBox(
@@ -146,37 +173,40 @@ class _SciFiCoverTransitionState extends State<SciFiCoverTransition>
         height: size,
         child: AnimatedBuilder(
           animation: _controller,
-          builder: (context, _) {
-            final isAnimating = _prevUrl != null && _controller.isAnimating;
+          child: currentArtwork,
+          builder: (context, hoistedCurrentArtwork) {
+            final isAnimating =
+                prevFramedArtwork != null && _controller.isAnimating;
             if (!isAnimating) {
               return ClipRRect(
                 borderRadius: BorderRadius.circular(widget.borderRadius),
-                child: ArtworkImage(
-                  url: _currentUrl,
-                  size: size,
-                  borderRadius: 0,
-                  highQuality: widget.highQuality,
-                  lowEndMode: isLowEnd,
-                ),
+                clipBehavior: clipBehavior,
+                child: hoistedCurrentArtwork!,
               );
             }
 
             final rawT = _controller.value.clamp(0.0, 1.0);
-            final t = _stageCurve.transform(rawT);
+            final t = widget.honorFullDuration
+                ? Curves.easeInOutCubic.transform(rawT)
+                : _stageCurve.transform(rawT);
             final dir = _activeDirection.toDouble();
             final compact = widget.compact;
 
             // 1. Soft radial aura ring (scale 0.45 -> 1.02 -> 1.45, opacity 0 -> 0.85 -> 0)
-            final auraScale = _piecewiseLerp(
-              t,
-              const [0.0, 0.35, 1.0],
-              const [0.45, 1.02, 1.45],
-            );
-            final auraOpacity = _piecewiseLerp(
-              t,
-              const [0.0, 0.35, 1.0],
-              const [0.0, 0.85, 0.0],
-            );
+            final auraScale = isLowEnd
+                ? 1.0
+                : _piecewiseLerp(
+                    t,
+                    const [0.0, 0.35, 1.0],
+                    const [0.45, 1.02, 1.45],
+                  );
+            final auraOpacity = isLowEnd
+                ? 0.0
+                : _piecewiseLerp(
+                    t,
+                    const [0.0, 0.35, 1.0],
+                    const [0.0, 0.85, 0.0],
+                  );
 
             // 2. Outgoing cover (ElectronTransferStage automix-prev-stage / compact)
             final outStops = compact
@@ -224,23 +254,27 @@ class _SciFiCoverTransitionState extends State<SciFiCoverTransition>
             );
 
             // 4. Diagonal sheen sweep across incoming cover (-135% -> +145%)
-            final sheenDxFactor = _piecewiseLerp(
-              t,
-              const [0.0, 0.75, 1.0],
-              const [-1.35, 1.45, 1.50],
-            );
-            final sheenOpacity = _piecewiseLerp(
-              t,
-              const [0.0, 0.30, 0.75, 1.0],
-              const [0.0, 0.75, 0.40, 0.0],
-            );
+            final sheenDxFactor = isLowEnd
+                ? 0.0
+                : _piecewiseLerp(
+                    t,
+                    const [0.0, 0.75, 1.0],
+                    const [-1.35, 1.45, 1.50],
+                  );
+            final sheenOpacity = isLowEnd
+                ? 0.0
+                : _piecewiseLerp(
+                    t,
+                    const [0.0, 0.30, 0.75, 1.0],
+                    const [0.0, 0.75, 0.40, 0.0],
+                  );
 
             final stack = Stack(
               clipBehavior: Clip.hardEdge,
               fit: StackFit.expand,
               children: [
-                // Layer 1: Soft radial aura ring
-                if (auraOpacity > 0.01)
+                // Layer 1: Soft radial aura ring (skipped in lowEndMode)
+                if (!isLowEnd && auraOpacity > 0.01)
                   Center(
                     child: Transform.scale(
                       scale: auraScale,
@@ -264,32 +298,21 @@ class _SciFiCoverTransitionState extends State<SciFiCoverTransition>
 
                 // Layer 2: Outgoing cover
                 if (outOpacity > 0.01)
-                  FadeTransition(
-                    opacity: AlwaysStoppedAnimation<double>(
-                      outOpacity.clamp(0.0, 1.0),
-                    ),
+                  Opacity(
+                    opacity: outOpacity.clamp(0.0, 1.0),
                     child: Transform.translate(
                       offset: Offset(outDxFactor * size * dir, 0),
                       child: Transform.scale(
                         scale: outScale,
-                        child: _FramedArtwork(
-                          url: _prevUrl!,
-                          size: size,
-                          borderRadius: widget.borderRadius,
-                          highQuality: widget.highQuality,
-                          lowEndMode: isLowEnd,
-                          ringAlpha: 0.15,
-                        ),
+                        child: prevFramedArtwork,
                       ),
                     ),
                   ),
 
                 // Layer 3: Incoming cover + Layer 4: Diagonal sheen sweep
                 if (inOpacity > 0.01)
-                  FadeTransition(
-                    opacity: AlwaysStoppedAnimation<double>(
-                      inOpacity.clamp(0.0, 1.0),
-                    ),
+                  Opacity(
+                    opacity: inOpacity.clamp(0.0, 1.0),
                     child: Transform.translate(
                       offset: Offset(inDxFactor * size * dir, 0),
                       child: Transform.scale(
@@ -297,16 +320,11 @@ class _SciFiCoverTransitionState extends State<SciFiCoverTransition>
                         child: ClipRRect(
                           borderRadius:
                               BorderRadius.circular(widget.borderRadius),
+                          clipBehavior: clipBehavior,
                           child: Stack(
                             fit: StackFit.expand,
                             children: [
-                              ArtworkImage(
-                                url: _currentUrl,
-                                size: size,
-                                borderRadius: 0,
-                                highQuality: widget.highQuality,
-                                lowEndMode: isLowEnd,
-                              ),
+                              hoistedCurrentArtwork!,
                               if (!isLowEnd && sheenOpacity > 0.01)
                                 Positioned.fill(
                                   child: IgnorePointer(
@@ -351,25 +369,26 @@ class _SciFiCoverTransitionState extends State<SciFiCoverTransition>
                     ),
                   ),
 
-                // Layer 5: Orbital arcs & luminous electron pearls
-                Positioned.fill(
-                  child: IgnorePointer(
-                    child: CustomPaint(
-                      painter: _ElectronOrbitalPainter(
-                        progress: rawT,
-                        direction: _activeDirection,
-                        compact: compact,
-                        lowEndMode: isLowEnd,
+                // Layer 5: Orbital arcs & luminous electron pearls (skipped in lowEndMode)
+                if (!isLowEnd)
+                  Positioned.fill(
+                    child: IgnorePointer(
+                      child: CustomPaint(
+                        painter: _ElectronOrbitalPainter(
+                          progress: rawT,
+                          direction: _activeDirection,
+                          compact: compact,
+                          lowEndMode: false,
+                        ),
                       ),
                     ),
                   ),
-                ),
               ],
             );
 
             return ClipRRect(
               borderRadius: BorderRadius.circular(widget.borderRadius),
-              clipBehavior: Clip.antiAlias,
+              clipBehavior: clipBehavior,
               child: stack,
             );
           },

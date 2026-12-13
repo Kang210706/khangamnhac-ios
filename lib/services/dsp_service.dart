@@ -173,4 +173,13 @@ class DspService {
       }
     } catch (_) {}
   }
+
+  Future<void> releaseAll() async {
+    _activeSessionId = null;
+    _lastStatus = null;
+    if (!Platform.isAndroid && !Platform.isIOS) return;
+    try {
+      await _channel.invokeMethod<dynamic>('releaseAll');
+    } catch (_) {}
+  }
 }

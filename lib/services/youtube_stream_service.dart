@@ -226,6 +226,12 @@ class YoutubeStreamService {
   String? _webVisitorData;
   DateTime? _webSessionFetchedAt;
   Future<bool>? _webSessionFuture;
+  int _webSessionFailCount = 0;
+  DateTime? _webSessionBackoffUntil;
+  int _visionOsHttp403Count = 0;
+  DateTime? _visionOsRefreshBackoffUntil;
+  int _prefetchActiveCount = 0;
+  final List<Completer<void>> _prefetchWaiters = [];
   bool _disposed = false;
   static bool lowEndMode = false;
 
@@ -256,8 +262,24 @@ class YoutubeStreamService {
     _webCookieHeader = null;
     _webVisitorData = null;
     _webSessionFetchedAt = null;
+    _webSessionFailCount = 0;
+    _webSessionBackoffUntil = null;
+    _visionOsHttp403Count = 0;
+    _visionOsRefreshBackoffUntil = null;
     _memoryUrlCache.clear();
     _durationSecondsCache.clear();
+    _inflightResolves.clear();
+  }
+
+  void resetCircuitForManualPlay() {
+    _ytConsecutiveFailures = 0;
+    _ytCircuitOpenUntil = null;
+    _clientCooldownUntil.clear();
+    _clientConsecutiveFailures.clear();
+    _webSessionFailCount = 0;
+    _webSessionBackoffUntil = null;
+    _visionOsHttp403Count = 0;
+    _visionOsRefreshBackoffUntil = null;
   }
 
   bool get isYtCircuitOpen {
@@ -390,14 +412,28 @@ class YoutubeStreamService {
     return !_safeFullSessionClients.contains(client);
   }
 
-  CachedStreamEntry? getCachedEntryByVideoIdSync(String videoId) {
+  static bool _matchesContainer(String actual, String? requiredContainer) {
+    if (requiredContainer == null || requiredContainer.isEmpty) return true;
+    final req = requiredContainer.toLowerCase() == 'm4a'
+        ? 'mp4'
+        : requiredContainer.toLowerCase();
+    final act = actual.toLowerCase() == 'm4a' ? 'mp4' : actual.toLowerCase();
+    return act == req;
+  }
+
+  CachedStreamEntry? getCachedEntryByVideoIdSync(
+    String videoId, {
+    String? requiredContainer,
+  }) {
     if (videoId.isEmpty) return null;
     final memEntry = _memoryUrlCache[videoId];
     if (memEntry != null) {
       if (memEntry.isValid &&
           !isAdaptiveCutoffUrl(memEntry.url) &&
           !isLikelyVideoOnlyStreamUrl(memEntry.url)) {
-        return memEntry;
+        return _matchesContainer(memEntry.container, requiredContainer)
+            ? memEntry
+            : null;
       }
       _memoryUrlCache.remove(videoId);
     }
@@ -407,7 +443,9 @@ class YoutubeStreamService {
       if (!isAdaptiveCutoffUrl(diskEntry.url) &&
           !isLikelyVideoOnlyStreamUrl(diskEntry.url)) {
         _memoryUrlCache[videoId] = diskEntry;
-        return diskEntry;
+        return _matchesContainer(diskEntry.container, requiredContainer)
+            ? diskEntry
+            : null;
       }
       unawaited(HiveCacheService.invalidateStreamUrl(videoId));
     }
@@ -619,8 +657,12 @@ class YoutubeStreamService {
     bool preferMuxed = false,
     bool preferHls = false,
     bool allowAdaptive = true,
+    String? requiredContainer,
   }) {
     final excludeWebm = isIos ?? Platform.isIOS;
+    final reqContainer = requiredContainer?.toLowerCase() == 'm4a'
+        ? 'mp4'
+        : requiredContainer?.toLowerCase();
     final effectiveLowEnd = lowEnd ?? lowEndMode;
     final effectiveSlow =
         slowNetwork ?? NetworkSpeedEstimator.instance.isSlowNetwork;
@@ -628,6 +670,7 @@ class YoutubeStreamService {
         ((effectiveLowEnd || effectiveSlow) ? 140000 : 280000);
 
     ResolvedFastStream? pickMuxed() {
+      if (reqContainer == 'webm') return null;
       Map<dynamic, dynamic>? bestMuxed;
       for (final raw in formats) {
         if (raw is! Map) continue;
@@ -658,6 +701,7 @@ class YoutubeStreamService {
     }
 
     ResolvedFastStream? pickHls() {
+      if (reqContainer != null && reqContainer.isNotEmpty) return null;
       final hlsUrl = (hlsManifestUrl ?? '').trim();
       if (hlsUrl.isEmpty) return null;
       return ResolvedFastStream(
@@ -699,6 +743,8 @@ class YoutubeStreamService {
             itag == 139;
         if (excludeWebm && isWebm) continue;
         if (!isMp4 && !isWebm) continue;
+        if (reqContainer == 'mp4' && isWebm) continue;
+        if (reqContainer == 'webm' && !isWebm) continue;
 
         final bitrate = (raw['bitrate'] as num?)?.toInt() ?? 0;
         final clen = int.tryParse(raw['contentLength']?.toString() ?? '') ??
@@ -765,8 +811,12 @@ class YoutubeStreamService {
   StreamInfo? _pickMp4AudioStream(
     StreamManifest manifest, {
     bool preferMuxed = false,
+    String? requiredContainer,
   }) {
-    if (preferMuxed && manifest.muxed.isNotEmpty) {
+    final reqContainer = requiredContainer?.toLowerCase() == 'm4a'
+        ? 'mp4'
+        : requiredContainer?.toLowerCase();
+    if (preferMuxed && reqContainer != 'webm' && manifest.muxed.isNotEmpty) {
       return manifest.muxed.withHighestBitrate();
     }
 
@@ -778,6 +828,9 @@ class YoutubeStreamService {
       final allowed = audioOnly.where((s) {
         final container = s.container.name.toLowerCase();
         if (_isIos && container == 'webm') return false;
+        if (reqContainer != null && reqContainer.isNotEmpty) {
+          return container == reqContainer;
+        }
         return container == 'mp4' || (!_isIos && container == 'webm');
       }).toList();
 
@@ -807,7 +860,7 @@ class YoutubeStreamService {
       }
     }
 
-    if (manifest.muxed.isNotEmpty) {
+    if (reqContainer != 'webm' && manifest.muxed.isNotEmpty) {
       return manifest.muxed.withHighestBitrate();
     }
 
@@ -815,12 +868,24 @@ class YoutubeStreamService {
   }
 
   Future<bool> _ensureWebSession({bool forceRefresh = false}) async {
+    final now = _clock();
+    final backoffUntil = _webSessionBackoffUntil;
+    if (backoffUntil != null && now.isBefore(backoffUntil)) {
+      return false;
+    }
+
+    if (forceRefresh) {
+      _webVisitorData = null;
+      _webCookieHeader = null;
+      _webSessionFetchedAt = null;
+    }
+
     final fetchedAt = _webSessionFetchedAt;
     if (!forceRefresh &&
         _webVisitorData != null &&
         _webCookieHeader != null &&
         fetchedAt != null &&
-        _clock().difference(fetchedAt) < const Duration(hours: 3)) {
+        now.difference(fetchedAt) < const Duration(hours: 3)) {
       return true;
     }
 
@@ -872,7 +937,16 @@ class YoutubeStreamService {
         } catch (_) {}
       }
 
-      if (visitorData == null || visitorData.isEmpty) return false;
+      if (visitorData == null || visitorData.isEmpty) {
+        _webSessionFailCount++;
+        final backoffSec = (_webSessionFailCount <= 1)
+            ? 10
+            : (_webSessionFailCount == 2 ? 30 : 120);
+        _webSessionBackoffUntil = _clock().add(Duration(seconds: backoffSec));
+        return false;
+      }
+      _webSessionFailCount = 0;
+      _webSessionBackoffUntil = null;
       _webVisitorData = visitorData;
       _webCookieHeader =
           cookieMap.entries.map((e) => '${e.key}=${e.value}').join('; ');
@@ -894,6 +968,7 @@ class YoutubeStreamService {
     String videoId, {
     bool allowRetry = true,
     bool preferMuxed = false,
+    String? requiredContainer,
   }) async {
     final ready = await _ensureWebSession().timeout(
       const Duration(milliseconds: 2000),
@@ -943,7 +1018,29 @@ class YoutubeStreamService {
         },
       );
 
-      if (res == null || res.statusCode >= 400) return null;
+      if (res == null) return null;
+      if (res.statusCode == 403 || res.statusCode == 429) {
+        _webVisitorData = null;
+        _webCookieHeader = null;
+        _webSessionFetchedAt = null;
+        _visionOsHttp403Count++;
+        final now = _clock();
+        final backoffUntil = _visionOsRefreshBackoffUntil;
+        if (allowRetry &&
+            (backoffUntil == null || !now.isBefore(backoffUntil))) {
+          if (_visionOsHttp403Count >= 2) {
+            final backoffSec = _visionOsHttp403Count == 2 ? 30 : 90;
+            _visionOsRefreshBackoffUntil =
+                now.add(Duration(seconds: backoffSec));
+          }
+          await _ensureWebSession(forceRefresh: true).timeout(
+            const Duration(milliseconds: 2000),
+            onTimeout: () => false,
+          );
+        }
+        return null;
+      }
+      if (res.statusCode >= 400) return null;
       final data = res.body;
       if (data == null) return null;
       final status = data['playabilityStatus']?['status']?.toString() ?? '';
@@ -958,12 +1055,15 @@ class YoutubeStreamService {
               videoId,
               allowRetry: false,
               preferMuxed: preferMuxed,
+              requiredContainer: requiredContainer,
             );
           }
         }
         return null;
       }
 
+      _visionOsHttp403Count = 0;
+      _visionOsRefreshBackoffUntil = null;
       final streamingData = data['streamingData'];
       if (streamingData is! Map) return null;
 
@@ -974,6 +1074,7 @@ class YoutubeStreamService {
         sourcePrefix: 'VISIONOS',
         isIos: _isIos,
         preferMuxed: preferMuxed,
+        requiredContainer: requiredContainer,
       );
       if (picked != null) {
         final durSec = extractDurationSeconds(
@@ -997,6 +1098,7 @@ class YoutubeStreamService {
     Map<String, dynamic>? extraBody,
     bool preferMuxed = false,
     bool preferHls = false,
+    String? requiredContainer,
   }) async {
     try {
       final res = await _transport.postPlayer(
@@ -1030,6 +1132,7 @@ class YoutubeStreamService {
         isIos: _isIos,
         preferMuxed: preferMuxed,
         preferHls: preferHls,
+        requiredContainer: requiredContainer,
       );
       if (picked != null) {
         final durSec = extractDurationSeconds(
@@ -1048,6 +1151,7 @@ class YoutubeStreamService {
   Future<ResolvedFastStream?> _queryAndroidVr(
     String videoId, {
     bool preferMuxed = false,
+    String? requiredContainer,
   }) {
     final vrVersion = RemoteConfigService.current.androidVrClientVersion;
     return _queryInnerTubeClient(
@@ -1069,12 +1173,14 @@ class YoutubeStreamService {
         'User-Agent': androidVrUserAgent,
       },
       preferMuxed: preferMuxed,
+      requiredContainer: requiredContainer,
     );
   }
 
   Future<ResolvedFastStream?> _queryTvSimplyEmbedded(
     String videoId, {
     bool preferMuxed = false,
+    String? requiredContainer,
   }) {
     return _queryInnerTubeClient(
       videoId: videoId,
@@ -1098,12 +1204,14 @@ class YoutubeStreamService {
         'thirdParty': {'embedUrl': 'https://www.youtube.com/'},
       },
       preferMuxed: preferMuxed,
+      requiredContainer: requiredContainer,
     );
   }
 
   Future<ResolvedFastStream?> _queryIos(
     String videoId, {
     bool preferMuxed = false,
+    String? requiredContainer,
   }) {
     final cfg = RemoteConfigService.current;
     return _queryInnerTubeClient(
@@ -1128,10 +1236,14 @@ class YoutubeStreamService {
       },
       preferMuxed: preferMuxed,
       preferHls: false,
+      requiredContainer: requiredContainer,
     );
   }
 
-  Future<ResolvedFastStream?> _queryAndroid(String videoId) {
+  Future<ResolvedFastStream?> _queryAndroid(
+    String videoId, {
+    String? requiredContainer,
+  }) {
     return _queryInnerTubeClient(
       videoId: videoId,
       clientName: 'ANDROID',
@@ -1147,12 +1259,14 @@ class YoutubeStreamService {
         'User-Agent': android20UserAgent,
       },
       preferMuxed: true,
+      requiredContainer: requiredContainer,
     );
   }
 
   Future<ResolvedFastStream?> _queryExplodeFallback(
     String videoId, {
     bool preferMuxed = false,
+    String? requiredContainer,
   }) async {
     const clients = [
       (name: 'ANDROID_SDKLESS', client: YoutubeApiClient.androidSdkless),
@@ -1167,6 +1281,7 @@ class YoutubeStreamService {
         final picked = _pickMp4AudioStream(
           manifest,
           preferMuxed: preferMuxed,
+          requiredContainer: requiredContainer,
         );
         if (picked != null &&
             picked.url.toString().isNotEmpty &&
@@ -1190,6 +1305,8 @@ class YoutubeStreamService {
     String videoId, {
     bool preferMuxed = false,
     bool allowExplodeFallback = true,
+    bool countForCircuit = true,
+    String? requiredContainer,
   }) async {
     if (isYtCircuitOpen) {
       return null;
@@ -1201,29 +1318,51 @@ class YoutubeStreamService {
     })>[
       (
         clientKey: 'VISIONOS',
-        run: () => _queryVisionOs(videoId, preferMuxed: preferMuxed),
+        run: () => _queryVisionOs(
+          videoId,
+          preferMuxed: preferMuxed,
+          requiredContainer: requiredContainer,
+        ),
       ),
       (
         clientKey: 'ANDROID_VR',
-        run: () => _queryAndroidVr(videoId, preferMuxed: preferMuxed),
+        run: () => _queryAndroidVr(
+          videoId,
+          preferMuxed: preferMuxed,
+          requiredContainer: requiredContainer,
+        ),
       ),
       (
         clientKey: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
-        run: () => _queryTvSimplyEmbedded(videoId, preferMuxed: preferMuxed),
+        run: () => _queryTvSimplyEmbedded(
+          videoId,
+          preferMuxed: preferMuxed,
+          requiredContainer: requiredContainer,
+        ),
       ),
       (
         clientKey: 'IOS',
-        run: () => _queryIos(videoId, preferMuxed: preferMuxed),
+        run: () => _queryIos(
+          videoId,
+          preferMuxed: preferMuxed,
+          requiredContainer: requiredContainer,
+        ),
       ),
       (
         clientKey: 'ANDROID',
-        run: () => _queryAndroid(videoId),
+        run: () => _queryAndroid(
+          videoId,
+          requiredContainer: requiredContainer,
+        ),
       ),
       if (allowExplodeFallback)
         (
           clientKey: 'EXPLODE',
-          run: () =>
-              _queryExplodeFallback(videoId, preferMuxed: preferMuxed),
+          run: () => _queryExplodeFallback(
+            videoId,
+            preferMuxed: preferMuxed,
+            requiredContainer: requiredContainer,
+          ),
         ),
     ];
 
@@ -1237,11 +1376,38 @@ class YoutubeStreamService {
         reportYoutubeStreamSuccess();
         return res;
       }
-      _recordClientFailure(tier.clientKey);
+      if (countForCircuit) {
+        _recordClientFailure(tier.clientKey);
+      }
     }
 
-    reportYoutubeStreamFailure();
+    if (countForCircuit) {
+      reportYoutubeStreamFailure();
+    }
     return null;
+  }
+
+  Future<T?> _runWithPrefetchGate<T>(Future<T?> Function() fn) async {
+    while (_prefetchActiveCount >= 1) {
+      if (_disposed) return null;
+      final waiter = Completer<void>();
+      _prefetchWaiters.add(waiter);
+      await waiter.future;
+      if (_disposed) return null;
+    }
+    _prefetchActiveCount++;
+    try {
+      return await fn();
+    } finally {
+      if (_prefetchActiveCount > 0) _prefetchActiveCount--;
+      while (_prefetchWaiters.isNotEmpty) {
+        final next = _prefetchWaiters.removeAt(0);
+        if (!next.isCompleted) {
+          next.complete();
+          break;
+        }
+      }
+    }
   }
 
   Future<CachedStreamEntry?> resolveStreamEntry(
@@ -1249,33 +1415,51 @@ class YoutubeStreamService {
     bool forceRefresh = false,
     bool preferMuxed = false,
     bool allowExplodeFallback = true,
+    bool countForCircuit = true,
+    String? requiredContainer,
   }) async {
+    if (_disposed) return null;
+    final inflightKey =
+        '${track.id}:${requiredContainer ?? ''}:${countForCircuit ? 1 : 0}';
     if (!forceRefresh && !preferMuxed) {
       final vid = getCachedVideoIdSync(track);
       if (vid != null) {
-        final instant = getCachedEntryByVideoIdSync(vid);
+        final instant = getCachedEntryByVideoIdSync(
+          vid,
+          requiredContainer: requiredContainer,
+        );
         if (instant != null) return instant;
       }
 
-      final inflight = _inflightResolves[track.id];
+      final inflight = _inflightResolves[inflightKey];
       if (inflight != null) return inflight;
     }
 
-    final future = _resolveStreamEntryInternal(
-      track,
-      forceRefresh: forceRefresh,
-      preferMuxed: preferMuxed,
-      allowExplodeFallback: allowExplodeFallback,
-    );
+    Future<CachedStreamEntry?> runResolve() => _resolveStreamEntryInternal(
+          track,
+          forceRefresh: forceRefresh,
+          preferMuxed: preferMuxed,
+          allowExplodeFallback: allowExplodeFallback,
+          countForCircuit: countForCircuit,
+          requiredContainer: requiredContainer,
+        ).timeout(const Duration(seconds: 22), onTimeout: () => null);
+
+    final future = countForCircuit
+        ? runResolve()
+        : _runWithPrefetchGate(runResolve);
+
     if (!forceRefresh && !preferMuxed) {
-      _inflightResolves[track.id] = future;
+      if (_inflightResolves.length > 32) {
+        _inflightResolves.remove(_inflightResolves.keys.first);
+      }
+      _inflightResolves[inflightKey] = future;
     }
 
     try {
       return await future;
     } finally {
-      if (_inflightResolves[track.id] == future) {
-        _inflightResolves.remove(track.id);
+      if (_inflightResolves[inflightKey] == future) {
+        _inflightResolves.remove(inflightKey);
       }
     }
   }
@@ -1285,12 +1469,17 @@ class YoutubeStreamService {
     required bool forceRefresh,
     required bool preferMuxed,
     required bool allowExplodeFallback,
+    required bool countForCircuit,
+    String? requiredContainer,
   }) async {
     final videoId = await resolveVideoId(track);
     if (videoId == null) return null;
 
     if (!forceRefresh && !preferMuxed) {
-      final cached = getCachedEntryByVideoIdSync(videoId);
+      final cached = getCachedEntryByVideoIdSync(
+        videoId,
+        requiredContainer: requiredContainer,
+      );
       if (cached != null) return cached;
     } else {
       _memoryUrlCache.remove(videoId);
@@ -1301,6 +1490,8 @@ class YoutubeStreamService {
       videoId,
       preferMuxed: preferMuxed,
       allowExplodeFallback: allowExplodeFallback,
+      countForCircuit: countForCircuit,
+      requiredContainer: requiredContainer,
     );
     if (resolved == null || resolved.url.isEmpty) return null;
 
@@ -1320,12 +1511,16 @@ class YoutubeStreamService {
     bool forceRefresh = false,
     bool preferMuxed = false,
     bool allowExplodeFallback = true,
+    bool countForCircuit = true,
+    String? requiredContainer,
   }) async {
     final entry = await resolveStreamEntry(
       track,
       forceRefresh: forceRefresh,
       preferMuxed: preferMuxed,
       allowExplodeFallback: allowExplodeFallback,
+      countForCircuit: countForCircuit,
+      requiredContainer: requiredContainer,
     );
     return entry?.url;
   }
@@ -1360,7 +1555,7 @@ class YoutubeStreamService {
     if (_disposed) return;
     if (getCachedAudioUrlSync(track) != null) return;
     try {
-      await resolveAudioUrl(track);
+      await resolveAudioUrl(track, countForCircuit: false);
     } catch (_) {}
   }
 
@@ -1421,6 +1616,11 @@ class YoutubeStreamService {
   void dispose() {
     if (_disposed) return;
     _disposed = true;
+    while (_prefetchWaiters.isNotEmpty) {
+      final w = _prefetchWaiters.removeAt(0);
+      if (!w.isCompleted) w.complete();
+    }
+    _inflightResolves.clear();
     _memoryUrlCache.clear();
     _yt.close();
     _httpClient.close();

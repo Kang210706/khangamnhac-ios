@@ -21,6 +21,7 @@ import '../services/encrypted_smart_cache_service.dart';
 import '../services/head_cache_service.dart';
 import '../services/hive_cache_service.dart';
 import '../services/hybrid_music_resolver.dart';
+import '../services/local_hybrid_audio_proxy.dart';
 import '../services/lyrics_service.dart';
 import '../services/music_api_service.dart';
 import '../services/offline_download_service.dart';
@@ -222,9 +223,13 @@ class AppState extends ChangeNotifier {
   int _playbackSessionId = 0;
   CancelToken? _activeResolveCancelToken;
   Timer? _rapidSwitchDebounce;
+  Completer<void>? _rapidSwitchCompleter;
   DateTime _lastManualSwitchAt = DateTime.fromMillisecondsSinceEpoch(0);
   int _trackTransitionDirection = 1;
   int _trackTransitionDurationMs = 1150;
+  Track? _bannerTargetTrack;
+  int _bannerTransitionDurationMs = 1150;
+  bool _bannerTransitionTriggered = false;
   Duration _position = Duration.zero;
   Duration _duration = Duration.zero;
   int _resolvedStreamDurationSec = 0;
@@ -251,6 +256,7 @@ class AppState extends ChangeNotifier {
   bool _prebufferTriggeredForCurrentTrack = false;
   bool _applyingRemote = false;
   bool _isLoadingRadioQueue = false;
+  bool _disposed = false;
   final Set<String> _sessionPlayedIds = {};
   final SleepTimerService _sleepTimer = SleepTimerService();
 
@@ -258,6 +264,12 @@ class AppState extends ChangeNotifier {
     _hydrateHomeFromHiveSync();
     _bindAudioStreams();
     _bindSleepTimer();
+  }
+
+  @override
+  void notifyListeners() {
+    if (_disposed) return;
+    super.notifyListeners();
   }
 
   bool get isLightTheme => _isLightTheme;
@@ -336,6 +348,11 @@ class AppState extends ChangeNotifier {
   bool get isLoadingStream => _isLoadingStream;
   int get trackTransitionDirection => _trackTransitionDirection;
   int get trackTransitionDurationMs => _trackTransitionDurationMs;
+  Track? get bannerTrack => _bannerTargetTrack ?? _currentTrack;
+  int get bannerTransitionDurationMs => _bannerTargetTrack != null
+      ? _bannerTransitionDurationMs
+      : _trackTransitionDurationMs;
+  bool get isBannerCrossfadeSynced => _bannerTargetTrack != null;
   Duration get position => _position;
   Duration get duration => _duration;
   int get expectedDurationSeconds => _resolvedStreamDurationSec > 0
@@ -543,6 +560,7 @@ class AppState extends ChangeNotifier {
     final savedDur = prefs.getInt(_kCrossfadeDurationKey) ?? 4;
     _crossfadeDuration = savedDur.clamp(0, 12);
     if (_crossfadeDuration == 0) _crossfadeEnabled = false;
+    audioHandler.setCrossfadeEnabled(_crossfadeEnabled && _crossfadeDuration > 0);
     _normalizeVolume = prefs.getBool(_kNormalizeVolumeKey) ?? false;
     _skipSponsorIntroEnabled = prefs.getBool(_kSkipSponsorIntroKey) ?? true;
     _autoplayRadioEnabled = prefs.getBool(_kAutoplayRadioKey) ?? true;
@@ -729,6 +747,7 @@ class AppState extends ChangeNotifier {
     if (merged.settings.crossfadeDuration != null) {
       _crossfadeDuration = merged.settings.crossfadeDuration!;
     }
+    audioHandler.setCrossfadeEnabled(_crossfadeEnabled && _crossfadeDuration > 0);
     if (merged.settings.normalizeVolume != null) {
       _normalizeVolume = merged.settings.normalizeVolume!;
       unawaited(audioHandler.setNormalizedVolume(_normalizeVolume));
@@ -1074,6 +1093,11 @@ class AppState extends ChangeNotifier {
   void setCrossfadeEnabled(bool enabled) {
     HapticFeedback.selectionClick();
     _crossfadeEnabled = enabled;
+    audioHandler.setCrossfadeEnabled(_crossfadeEnabled && _crossfadeDuration > 0);
+    if (!enabled) {
+      _bannerTransitionTriggered = false;
+      _bannerTargetTrack = null;
+    }
     _settingsUpdatedAt = DateTime.now().millisecondsSinceEpoch;
     notifyListeners();
     unawaited(_persistLocalLibrary());
@@ -1085,6 +1109,11 @@ class AppState extends ChangeNotifier {
     HapticFeedback.selectionClick();
     _crossfadeDuration = clamped;
     _crossfadeEnabled = clamped > 0;
+    audioHandler.setCrossfadeEnabled(_crossfadeEnabled && _crossfadeDuration > 0);
+    if (!_crossfadeEnabled) {
+      _bannerTransitionTriggered = false;
+      _bannerTargetTrack = null;
+    }
     _settingsUpdatedAt = DateTime.now().millisecondsSinceEpoch;
     notifyListeners();
     unawaited(_persistLocalLibrary());
@@ -1117,13 +1146,16 @@ class AppState extends ChangeNotifier {
 
   Future<void> _prefetchTopHomeTracks() async {
     final candidates = <Track>[
-      ..._recommendedTracks.take(3),
+      ..._recommendedTracks.take(1),
       if (_recommendedTracks.isEmpty && _homeShelves.isNotEmpty)
-        ..._homeShelves.first.tracks.take(3),
+        ..._homeShelves.first.tracks.take(1),
     ];
-    for (final track in candidates.take(3)) {
+    for (final track in candidates.take(1)) {
       try {
-        await HybridMusicResolver.resolve(track: track);
+        await HybridMusicResolver.resolve(
+          track: track,
+          countForCircuit: false,
+        );
       } catch (_) {}
     }
   }
@@ -1524,12 +1556,23 @@ class AppState extends ChangeNotifier {
 
         await Future.wait([pMain, pSc]);
         publish(done: true);
-        for (final t in _searchTracks.take(5)) {
-          unawaited(HybridMusicResolver.resolve(track: t));
-        }
-        for (final t in _searchTracks.take(3)) {
-          unawaited(HeadCacheService.cacheHeadForTrack(t));
-        }
+        unawaited(() async {
+          for (final t in _searchTracks.take(2)) {
+            if (mySeq != _searchRequestSeq) return;
+            try {
+              await HybridMusicResolver.resolve(
+                track: t,
+                countForCircuit: false,
+              );
+            } catch (_) {}
+          }
+          for (final t in _searchTracks.take(2)) {
+            if (mySeq != _searchRequestSeq) return;
+            try {
+              await HeadCacheService.cacheHeadForTrack(t);
+            } catch (_) {}
+          }
+        }());
       }
     } finally {
       if (mySeq == _searchRequestSeq) {
@@ -1653,6 +1696,14 @@ class AppState extends ChangeNotifier {
     return result;
   }
 
+  void _completePendingRapidSwitch() {
+    final pending = _rapidSwitchCompleter;
+    _rapidSwitchCompleter = null;
+    if (pending != null && !pending.isCompleted) {
+      pending.complete();
+    }
+  }
+
   Future<void> playTrack(
     Track track, {
     List<Track>? contextQueue,
@@ -1666,6 +1717,7 @@ class AppState extends ChangeNotifier {
     final int currentSession = ++_playbackSessionId;
     _rapidSwitchDebounce?.cancel();
     _rapidSwitchDebounce = null;
+    _completePendingRapidSwitch();
     if (_activeResolveCancelToken != null &&
         !_activeResolveCancelToken!.isCancelled) {
       _activeResolveCancelToken!.cancel('track_switched');
@@ -1677,6 +1729,9 @@ class AppState extends ChangeNotifier {
     _recoveringRequestId = null;
     if (!forceRefreshStream) {
       _retryStageByTrackId.remove(track.id);
+      if (isManualSwitch) {
+        YoutubeStreamService.instance.resetCircuitForManualPlay();
+      }
     }
 
     final int prevIdx = _currentTrack != null
@@ -1690,6 +1745,9 @@ class AppState extends ChangeNotifier {
     }
 
     _trackTransitionDurationMs = 1150;
+    _bannerTransitionTriggered = false;
+    _bannerTargetTrack = null;
+    _bannerTransitionDurationMs = 1150;
     if (transitionDirection != null) {
       _trackTransitionDirection = transitionDirection;
     } else if (prevIdx >= 0) {
@@ -1701,6 +1759,7 @@ class AppState extends ChangeNotifier {
 
     final standbyHit = !forceRefreshStream &&
         !preferMuxed &&
+        !audioHandler.isCrossfading &&
         audioHandler.isStandbyReadyFor(track.id);
     final localPath = !forceRefreshStream
         ? OfflineDownloadService.getLocalPathIfExists(track.id)
@@ -1736,34 +1795,33 @@ class AppState extends ChangeNotifier {
     }
 
     if (isRapidTap) {
-      unawaited(
-        audioHandler.stopForSwitch(
-          preserveForCrossfade: false,
-          preserveStandbyForTrackId: false,
-          quickFadeOut: false,
-          restoreVolume: _normalizeVolume ? 0.85 : 1.0,
-        ),
-      );
       final completer = Completer<void>();
+      _rapidSwitchCompleter = completer;
       _rapidSwitchDebounce = Timer(const Duration(milliseconds: 250), () async {
-        if (currentSession != _playbackSessionId ||
-            currentRequestId != _playRequestId) {
-          if (!completer.isCompleted) completer.complete();
-          return;
+        _rapidSwitchDebounce = null;
+        if (identical(_rapidSwitchCompleter, completer)) {
+          _rapidSwitchCompleter = null;
         }
-        await _executePlaySession(
-          track: track,
-          currentRequestId: currentRequestId,
-          currentSession: currentSession,
-          standbyHit: standbyHit,
-          localPath: localPath,
-          forceRefreshStream: forceRefreshStream,
-          preferMuxed: preferMuxed,
-          isManualSwitch: isManualSwitch,
-          quickFadeOut: false,
-          initialPosition: initialPosition,
-        );
-        if (!completer.isCompleted) completer.complete();
+        try {
+          if (currentSession != _playbackSessionId ||
+              currentRequestId != _playRequestId) {
+            return;
+          }
+          await _executePlaySession(
+            track: track,
+            currentRequestId: currentRequestId,
+            currentSession: currentSession,
+            standbyHit: standbyHit,
+            localPath: localPath,
+            forceRefreshStream: forceRefreshStream,
+            preferMuxed: preferMuxed,
+            isManualSwitch: isManualSwitch,
+            quickFadeOut: false,
+            initialPosition: initialPosition,
+          );
+        } finally {
+          if (!completer.isCompleted) completer.complete();
+        }
       });
       return completer.future;
     }
@@ -1795,38 +1853,47 @@ class AppState extends ChangeNotifier {
     Duration? initialPosition,
   }) async {
     audioHandler.beginBackgroundTransition();
-    Future<HybridResolvedSource?>? concurrentResolveFuture;
-    if (!standbyHit && localPath == null) {
-      concurrentResolveFuture = HybridMusicResolver.resolve(
-        track: track,
-        forceRefresh: forceRefreshStream,
-        preferMuxed: preferMuxed,
-        cancelToken: _activeResolveCancelToken,
-      );
-    }
-    if (!standbyHit) {
-      await audioHandler.stopForSwitch(
-        preserveForCrossfade: false,
-        preserveStandbyForTrackId: false,
-        quickFadeOut: quickFadeOut,
-        nextTrackId: track.id,
-        restoreVolume: _normalizeVolume ? 0.85 : 1.0,
-      );
-      if (currentRequestId != _playRequestId ||
-          currentSession != _playbackSessionId) {
-        audioHandler.endBackgroundTransition();
-        return;
-      }
-    }
-
-    if (!forceRefreshStream) {
-      _recordHistory(track);
-      unawaited(_loadLyricsForTrack(track));
-      unawaited(_extractMeshColors(track));
-    }
-
     try {
-      if (standbyHit) {
+      final effectiveStandbyHit = standbyHit &&
+          !forceRefreshStream &&
+          !preferMuxed &&
+          !audioHandler.isCrossfading &&
+          audioHandler.isStandbyReadyFor(track.id);
+      if (standbyHit && !effectiveStandbyHit && localPath == null) {
+        _isLoadingStream = true;
+        _isBuffering = true;
+        notifyListeners();
+      }
+      Future<HybridResolvedSource?>? concurrentResolveFuture;
+      if (!effectiveStandbyHit && localPath == null) {
+        concurrentResolveFuture = HybridMusicResolver.resolve(
+          track: track,
+          forceRefresh: forceRefreshStream,
+          preferMuxed: preferMuxed,
+          cancelToken: _activeResolveCancelToken,
+        );
+      }
+      if (!effectiveStandbyHit) {
+        await audioHandler.stopForSwitch(
+          preserveForCrossfade: false,
+          preserveStandbyForTrackId: false,
+          quickFadeOut: quickFadeOut,
+          nextTrackId: track.id,
+          restoreVolume: _normalizeVolume ? 0.85 : 1.0,
+        );
+        if (currentRequestId != _playRequestId ||
+            currentSession != _playbackSessionId) {
+          return;
+        }
+      }
+
+      if (!forceRefreshStream) {
+        _recordHistory(track);
+        unawaited(_loadLyricsForTrack(track));
+        unawaited(_extractMeshColors(track));
+      }
+
+      if (effectiveStandbyHit) {
         await audioHandler.loadAndPlay(
           track: track,
           sourceLabel: 'STANDBY_PRELOAD',
@@ -1919,9 +1986,9 @@ class AppState extends ChangeNotifier {
         await _handlePlaybackFailure(track, 'open_exception');
       }
     } finally {
-      audioHandler.endBackgroundTransition();
       if (currentRequestId == _playRequestId &&
           currentSession == _playbackSessionId) {
+        audioHandler.endBackgroundTransition();
         _isLoadingStream = false;
         notifyListeners();
       }
@@ -2000,14 +2067,34 @@ class AppState extends ChangeNotifier {
       }
     }
 
+    if (_bannerTransitionTriggered &&
+        !_autoCrossfadeTriggered &&
+        _duration.inSeconds > _crossfadeDuration + 4) {
+      final remainingSec = (_duration - pos).inMilliseconds / 1000.0;
+      if (remainingSec > _crossfadeDuration + 2.75) {
+        _bannerTransitionTriggered = false;
+        _bannerTargetTrack = null;
+        notifyListeners();
+      }
+    }
+
     if (!_isAppInBackground &&
-        _repeatMode != RepeatMode.one &&
-        _sleepTimer.state.mode != SleepTimerMode.endOfTrack &&
         _crossfadeEnabled &&
         _crossfadeDuration > 0 &&
-        _duration.inSeconds > 15 &&
-        nextTrack != null) {
+        _repeatMode != RepeatMode.one &&
+        _sleepTimer.state.mode != SleepTimerMode.endOfTrack &&
+        nextTrack != null &&
+        _duration.inSeconds > _crossfadeDuration + 4 &&
+        pos.inSeconds >= 2) {
       final remainingSec = (_duration - pos).inMilliseconds / 1000.0;
+      if (!_bannerTransitionTriggered &&
+          remainingSec <= _crossfadeDuration + 2 &&
+          remainingSec > 0.4) {
+        _bannerTransitionTriggered = true;
+        _bannerTargetTrack = nextTrack;
+        _bannerTransitionDurationMs = (_crossfadeDuration + 2) * 1000;
+        notifyListeners();
+      }
       if (!_autoCrossfadeTriggered &&
           remainingSec <= _crossfadeDuration &&
           remainingSec > 0.4) {
@@ -2037,8 +2124,22 @@ class AppState extends ChangeNotifier {
     required bool isManual,
   }) async {
     final int currentRequestId = ++_playRequestId;
-    final resolved = await HybridMusicResolver.resolve(track: next);
-    if (currentRequestId != _playRequestId) return;
+    final int currentSession = ++_playbackSessionId;
+    if (_activeResolveCancelToken != null &&
+        !_activeResolveCancelToken!.isCancelled) {
+      _activeResolveCancelToken!.cancel('crossfade_started');
+    }
+    final cancelToken = CancelToken();
+    _activeResolveCancelToken = cancelToken;
+
+    final resolved = await HybridMusicResolver.resolve(
+      track: next,
+      cancelToken: cancelToken,
+    );
+    if (currentRequestId != _playRequestId ||
+        currentSession != _playbackSessionId) {
+      return;
+    }
     if (resolved == null || !resolved.isValid) {
       await playTrack(
         next,
@@ -2062,13 +2163,18 @@ class AppState extends ChangeNotifier {
       isManualSwitch: isManual,
       expectedDurationSeconds: resolvedExpectedDur,
       onAudibleSwap: () {
-        if (currentRequestId != _playRequestId) return;
+        if (currentRequestId != _playRequestId ||
+            currentSession != _playbackSessionId) {
+          return;
+        }
         _retryStageByTrackId.remove(next.id);
         _trackTransitionDirection = 1;
         _trackTransitionDurationMs =
             (!isManual && _crossfadeEnabled && _crossfadeDuration > 0)
                 ? (_crossfadeDuration * 1000).clamp(1500, 12000)
                 : 1150;
+        _bannerTransitionTriggered = false;
+        _bannerTargetTrack = null;
         _currentTrack = next;
         _position = Duration.zero;
         _resolvedStreamDurationSec = resolved.durationSeconds;
@@ -2094,9 +2200,24 @@ class AppState extends ChangeNotifier {
         unawaited(_ensureInfiniteQueue(next));
         _schedulePredictivePrefetch();
       },
+      onCrossfadeFailed: () {
+        if (currentRequestId == _playRequestId &&
+            currentSession == _playbackSessionId) {
+          unawaited(
+            playTrack(
+              next,
+              contextQueue: _queue,
+              isManualSwitch: isManual,
+              transitionDirection: 1,
+            ),
+          );
+        }
+      },
     );
 
-    if (!succeeded && currentRequestId == _playRequestId) {
+    if (!succeeded &&
+        currentRequestId == _playRequestId &&
+        currentSession == _playbackSessionId) {
       await playTrack(
         next,
         contextQueue: _queue,
@@ -2122,13 +2243,19 @@ class AppState extends ChangeNotifier {
       if (stage == 0) {
         _retryStageByTrackId[track.id] = 1;
         final vid = YoutubeStreamService.instance.getCachedVideoIdSync(track);
+        final streamKey = vid ?? track.id;
         final smartKey = EncryptedSmartCacheService.instance.smartKeyForTrack(
           track,
           resolvedVideoId: vid,
         );
+        LocalHybridAudioProxy.instance.invalidateStream(streamKey);
+        if (streamKey != track.id) {
+          LocalHybridAudioProxy.instance.invalidateStream(track.id);
+        }
         await Future.wait([
           YoutubeStreamService.instance.invalidateTrackCache(track),
-          ProgressiveAudioCacheService.instance.invalidate(vid ?? track.id),
+          ProgressiveAudioCacheService.instance.invalidate(streamKey),
+          HeadCacheService.invalidate(streamKey),
           EncryptedSmartCacheService.instance.invalidateKey(smartKey),
         ]);
         if (currentRequestId != _playRequestId ||
@@ -2164,6 +2291,15 @@ class AppState extends ChangeNotifier {
         }
         if (backup != null &&
             (backup.proxyUri != null || backup.url.isNotEmpty)) {
+          await audioHandler.stopForSwitch(
+            preserveForCrossfade: false,
+            preserveStandbyForTrackId: false,
+            restoreVolume: _normalizeVolume ? 0.85 : 1.0,
+          );
+          if (currentRequestId != _playRequestId ||
+              _currentTrack?.id != track.id) {
+            return;
+          }
           await audioHandler.loadAndPlay(
             track: track,
             audioUrl: backup.proxyUri != null ? null : backup.url,
@@ -2184,8 +2320,10 @@ class AppState extends ChangeNotifier {
       }
 
       _retryStageByTrackId[track.id] = 2;
+      _isPlaying = false;
       _isLoadingStream = false;
       _isBuffering = false;
+      await audioHandler.stop();
       notifyListeners();
       showNotice('Không thể phát "${track.title}". Vui lòng thử bài khác.');
     } finally {
@@ -2196,6 +2334,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> _prebufferNextThreeIntoHardwareQueue() async {
+    if (_crossfadeEnabled && _crossfadeDuration > 0) return;
     final int gen = ++_hardwareQueuePrefetchGen;
     final upcoming = _collectUpcomingTracks(count: 3);
     if (upcoming.isEmpty) return;
@@ -2231,6 +2370,8 @@ class AppState extends ChangeNotifier {
       unawaited(audioHandler.pause());
       return;
     }
+    _bannerTransitionTriggered = false;
+    _bannerTargetTrack = null;
     _currentTrack = track;
     _sessionPlayedIds.add(track.id);
     _position = Duration.zero;
@@ -2284,13 +2425,22 @@ class AppState extends ChangeNotifier {
 
   void _schedulePredictivePrefetch() {
     _prefetchTimer?.cancel();
-    unawaited(_prebufferNextThreeIntoHardwareQueue());
+    if (!(_crossfadeEnabled && _crossfadeDuration > 0)) {
+      unawaited(_prebufferNextThreeIntoHardwareQueue());
+    }
     _prefetchTimer = Timer(const Duration(milliseconds: 500), () async {
       if (!_isPlaying || _currentTrack == null || _queue.isEmpty) return;
-      unawaited(_prebufferNextThreeIntoHardwareQueue());
-      final upcoming = _collectUpcomingTracks(count: 2);
+      if (!(_crossfadeEnabled && _crossfadeDuration > 0)) {
+        unawaited(_prebufferNextThreeIntoHardwareQueue());
+      }
+      final upcoming = _collectUpcomingTracks(count: 1);
       for (final track in upcoming) {
-        unawaited(HybridMusicResolver.resolve(track: track));
+        try {
+          await HybridMusicResolver.resolve(
+            track: track,
+            countForCircuit: false,
+          );
+        } catch (_) {}
       }
       if (!_isAppInBackground && _crossfadeEnabled && _crossfadeDuration > 0) {
         await _preloadNextIntoStandby();
@@ -2855,6 +3005,7 @@ class AppState extends ChangeNotifier {
 
   @override
   void dispose() {
+    _disposed = true;
     _authSub?.cancel();
     for (final sub in _playerSubs) {
       sub.cancel();
@@ -2862,6 +3013,12 @@ class AppState extends ChangeNotifier {
     _playerSubs.clear();
     _searchDebounce?.cancel();
     _rapidSwitchDebounce?.cancel();
+    _rapidSwitchDebounce = null;
+    _completePendingRapidSwitch();
+    if (_activeResolveCancelToken != null &&
+        !_activeResolveCancelToken!.isCancelled) {
+      _activeResolveCancelToken!.cancel('disposed');
+    }
     _noticeTimer?.cancel();
     _prefetchTimer?.cancel();
     _sleepTimer.dispose();
@@ -2869,7 +3026,6 @@ class AppState extends ChangeNotifier {
     SupabaseSyncService.unsubscribeFromUserLibrary();
     SupabaseSyncService.cancelScheduledCloudSync();
     unawaited(audioHandler.dispose());
-    YoutubeStreamService.instance.dispose();
     super.dispose();
   }
 }

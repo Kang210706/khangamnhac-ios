@@ -8,6 +8,7 @@ import 'package:khangamnhac_mobile/screens/now_playing_screen.dart';
 import 'package:khangamnhac_mobile/theme/app_theme.dart';
 import 'package:khangamnhac_mobile/utils/app_strings.dart';
 import 'package:khangamnhac_mobile/widgets/lyrics_card_sheet.dart';
+import 'package:share_plus/share_plus.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -30,8 +31,6 @@ void main() {
         .setMockMethodCallHandler(pathProviderChannel, null);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(LyricsCardSheet.photoChannel, null);
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(LyricsCardSheet.shareChannel, null);
     try {
       if (await tempDir.exists()) {
         await tempDir.delete(recursive: true);
@@ -69,7 +68,7 @@ void main() {
   });
 
   testWidgets(
-      'LyricsCardSheet preselects lines, enforces 1..6 limit, switches themes, and invokes save/share channels without overflow on 1080x2400',
+      'LyricsCardSheet preselects lines, enforces 1..6 limit, switches themes, and invokes save/share overrides without overflow on 1080x2400',
       (tester) async {
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 3.0;
@@ -77,21 +76,12 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
 
     Uint8List? savedPng;
-    Map<dynamic, dynamic>? sharedArgs;
+    ShareParams? capturedShareParams;
 
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(LyricsCardSheet.photoChannel, (call) async {
       if (call.method == 'saveImageBytes') {
         savedPng = call.arguments as Uint8List?;
-        return true;
-      }
-      return null;
-    });
-
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(LyricsCardSheet.shareChannel, (call) async {
-      if (call.method == 'shareImage') {
-        sharedArgs = call.arguments as Map<dynamic, dynamic>?;
         return true;
       }
       return null;
@@ -113,6 +103,10 @@ void main() {
             artist: 'Sơn Tùng M-TP',
             artworkUrl: '',
             accentColor: const Color(0xFF0A84FF),
+            shareOverride: (params) async {
+              capturedShareParams = params;
+              return ShareResultStatus.success;
+            },
           ),
         ),
       ),
@@ -153,44 +147,52 @@ void main() {
     expect(savedPng!.length, greaterThan(100));
     expect(savedPng!.sublist(0, 4), [0x89, 0x50, 0x4E, 0x47]);
 
-    ScaffoldMessenger.of(tester.element(find.byType(LyricsCardSheet)))
-        .hideCurrentSnackBar();
+    ScaffoldMessenger.of(
+      tester.element(find.byKey(const Key('lyrics_card_save_button'))),
+    ).hideCurrentSnackBar();
     await tester.pumpAndSettle();
 
-    // Share PNG writes temp file and invokes khang_music/share
+    // Share PNG writes temp file with PNG magic bytes, non-zero sharePositionOrigin, and invokes shareOverride
     await tester.tap(find.byKey(const Key('lyrics_card_share_button')));
     await tester.pump();
-    for (var i = 0; i < 30 && sharedArgs == null; i++) {
+    for (var i = 0; i < 30 && capturedShareParams == null; i++) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
       await tester.pump();
     }
     await tester.pumpAndSettle();
-    expect(sharedArgs, isNotNull);
-    final sharedPath = sharedArgs!['path'] as String;
-    expect(File(sharedPath).existsSync(), isTrue);
-    expect(File(sharedPath).lengthSync(), greaterThan(100));
-    expect(sharedArgs!['text'], contains('Chạy Ngay Đi'));
+    expect(capturedShareParams, isNotNull);
+    final files = capturedShareParams!.files;
+    expect(files, isNotNull);
+    expect(files!.length, 1);
+    expect(files.first.mimeType, 'image/png');
+    final sharedFile = File(files.first.path);
+    expect(sharedFile.existsSync(), isTrue);
+    final sharedBytes = sharedFile.readAsBytesSync();
+    expect(sharedBytes.length, greaterThan(100));
+    expect(sharedBytes.sublist(0, 4), [0x89, 0x50, 0x4E, 0x47]);
+    expect(capturedShareParams!.text, contains('Chạy Ngay Đi'));
+    final origin = capturedShareParams!.sharePositionOrigin;
+    expect(origin, isNotNull);
+    expect(origin!.width, greaterThan(0));
+    expect(origin.height, greaterThan(0));
 
     // Flush flutter_cache_manager's 10s cleanup timer cleanly
     await tester.pump(const Duration(seconds: 11));
   });
 
-  testWidgets('LyricsCardSheet handles MissingPluginException on share gracefully',
+  testWidgets(
+      'LyricsCardSheet shows visible sheet-local error snackbar when ShareResultStatus.unavailable is returned',
       (tester) async {
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(LyricsCardSheet.shareChannel, (call) {
-      throw MissingPluginException('No share plugin');
-    });
-
     await tester.pumpWidget(
       MaterialApp(
         theme: AppTheme.buildTheme(false),
-        home: const Scaffold(
+        home: Scaffold(
           body: LyricsCardSheet(
-            lines: ['Dòng 1', 'Dòng 2'],
+            lines: const ['Dòng 1', 'Dòng 2'],
             title: 'Test Track',
             artist: 'Artist',
             artworkUrl: '',
+            shareOverride: (_) async => ShareResultStatus.unavailable,
           ),
         ),
       ),
@@ -208,7 +210,68 @@ void main() {
     }
     await tester.pumpAndSettle();
 
-    expect(find.text(expectedToast), findsOneWidget);
+    final snackFinder = find.descendant(
+      of: find.byType(LyricsCardSheet),
+      matching: find.byType(SnackBar),
+    );
+    expect(snackFinder, findsOneWidget);
+    expect(
+      find.descendant(of: snackFinder, matching: find.text(expectedToast)),
+      findsOneWidget,
+    );
+    expect(
+      tester.widget<SnackBar>(snackFinder).backgroundColor,
+      const Color(0xFFFF453A),
+    );
+
+    await tester.pump(const Duration(seconds: 11));
+  });
+
+  testWidgets(
+      'LyricsCardSheet shows visible sheet-local error snackbar when shareOverride throws an exception',
+      (tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.buildTheme(false),
+        home: Scaffold(
+          body: LyricsCardSheet(
+            lines: const ['Dòng 1', 'Dòng 2'],
+            title: 'Test Track',
+            artist: 'Artist',
+            artworkUrl: '',
+            shareOverride: (_) async {
+              throw PlatformException(code: 'share_failed', message: 'boom');
+            },
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.byKey(const Key('lyrics_card_share_button')));
+    await tester.pump();
+    const expectedToast = 'Không thể mở trình chia sẻ hệ thống.';
+    for (var i = 0;
+        i < 30 && find.text(expectedToast).evaluate().isEmpty;
+        i++) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+
+    final snackFinder = find.descendant(
+      of: find.byType(LyricsCardSheet),
+      matching: find.byType(SnackBar),
+    );
+    expect(snackFinder, findsOneWidget);
+    expect(
+      find.descendant(of: snackFinder, matching: find.text(expectedToast)),
+      findsOneWidget,
+    );
+    expect(
+      tester.widget<SnackBar>(snackFinder).backgroundColor,
+      const Color(0xFFFF453A),
+    );
 
     await tester.pump(const Duration(seconds: 11));
   });

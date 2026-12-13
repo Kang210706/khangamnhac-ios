@@ -199,18 +199,21 @@ class _PlaylistImportSheetState extends State<_PlaylistImportSheet> {
                 runSpacing: 8,
                 children: [
                   _PlatformChip(
+                    platform: 'spotify',
                     label: 'Spotify',
                     color: const Color(0xFF1DB954),
                     active: platform == 'spotify',
                     onTap: () => setState(() => _selectedPlatform = 'spotify'),
                   ),
                   _PlatformChip(
+                    platform: 'youtube',
                     label: 'YouTube / YT Music',
                     color: const Color(0xFFFF0033),
                     active: platform == 'youtube',
                     onTap: () => setState(() => _selectedPlatform = 'youtube'),
                   ),
                   _PlatformChip(
+                    platform: 'soundcloud',
                     label: 'SoundCloud',
                     color: const Color(0xFFFF5500),
                     active: platform == 'soundcloud',
@@ -372,12 +375,14 @@ class _PlaylistImportSheetState extends State<_PlaylistImportSheet> {
 }
 
 class _PlatformChip extends StatelessWidget {
+  final String platform;
   final String label;
   final Color color;
   final bool active;
   final VoidCallback onTap;
 
   const _PlatformChip({
+    required this.platform,
     required this.label,
     required this.color,
     required this.active,
@@ -402,10 +407,13 @@ class _PlatformChip extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            Container(
-              width: 8,
-              height: 8,
-              decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+            SizedBox(
+              width: 16,
+              height: 16,
+              child: CustomPaint(
+                key: Key('platform_icon_$platform'),
+                painter: _PlatformBrandPainter(platform: platform, color: color),
+              ),
             ),
             const SizedBox(width: 6),
             Text(
@@ -420,5 +428,114 @@ class _PlatformChip extends StatelessWidget {
         ),
       ),
     );
+  }
+}
+
+class _PlatformBrandPainter extends CustomPainter {
+  final String platform;
+  final Color color;
+
+  const _PlatformBrandPainter({
+    required this.platform,
+    required this.color,
+  });
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final w = size.width;
+    final h = size.height;
+    final fill = Paint()
+      ..color = color
+      ..style = PaintingStyle.fill;
+
+    switch (platform) {
+      case 'spotify':
+        canvas.drawCircle(Offset(w * 0.5, h * 0.5), w * 0.5, fill);
+        final arcPaint = Paint()
+          ..color = Colors.white
+          ..style = PaintingStyle.stroke
+          ..strokeCap = StrokeCap.round;
+
+        arcPaint.strokeWidth = w * 0.105;
+        canvas.drawPath(
+          Path()
+            ..moveTo(w * 0.24, h * 0.37)
+            ..quadraticBezierTo(w * 0.52, h * 0.26, w * 0.78, h * 0.40),
+          arcPaint,
+        );
+
+        arcPaint.strokeWidth = w * 0.09;
+        canvas.drawPath(
+          Path()
+            ..moveTo(w * 0.29, h * 0.52)
+            ..quadraticBezierTo(w * 0.52, h * 0.43, w * 0.73, h * 0.54),
+          arcPaint,
+        );
+
+        arcPaint.strokeWidth = w * 0.078;
+        canvas.drawPath(
+          Path()
+            ..moveTo(w * 0.33, h * 0.66)
+            ..quadraticBezierTo(w * 0.51, h * 0.59, w * 0.68, h * 0.68),
+          arcPaint,
+        );
+        break;
+
+      case 'youtube':
+        final rectH = h * 0.72;
+        final top = (h - rectH) * 0.5;
+        canvas.drawRRect(
+          RRect.fromRectAndRadius(
+            Rect.fromLTWH(0, top, w, rectH),
+            Radius.circular(h * 0.22),
+          ),
+          fill,
+        );
+        final tri = Path()
+          ..moveTo(w * 0.40, h * 0.32)
+          ..lineTo(w * 0.40, h * 0.68)
+          ..lineTo(w * 0.70, h * 0.50)
+          ..close();
+        canvas.drawPath(tri, Paint()..color = Colors.white);
+        break;
+
+      case 'soundcloud':
+        final baseY = h * 0.78;
+        // Left equalizer bars
+        final barSpecs = [
+          (x: w * 0.06, top: h * 0.56, bw: w * 0.075),
+          (x: w * 0.19, top: h * 0.44, bw: w * 0.075),
+          (x: w * 0.32, top: h * 0.36, bw: w * 0.08),
+        ];
+        for (final b in barSpecs) {
+          canvas.drawRRect(
+            RRect.fromRectAndRadius(
+              Rect.fromLTRB(b.x, b.top, b.x + b.bw, baseY),
+              Radius.circular(b.bw * 0.5),
+            ),
+            fill,
+          );
+        }
+        // Right cloud dome
+        final cloud = Path()
+          ..moveTo(w * 0.46, baseY)
+          ..lineTo(w * 0.46, h * 0.32)
+          ..arcToPoint(
+            Offset(w * 0.78, h * 0.44),
+            radius: Radius.circular(w * 0.22),
+          )
+          ..arcToPoint(
+            Offset(w * 0.83, baseY),
+            radius: Radius.circular(w * 0.17),
+          )
+          ..close();
+        canvas.drawPath(cloud, fill);
+        break;
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _PlatformBrandPainter oldDelegate) {
+    return oldDelegate.platform != platform || oldDelegate.color != color;
   }
 }

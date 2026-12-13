@@ -184,8 +184,15 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
     final transitionDir = ref.watch(
       appStateProvider.select((s) => s.trackTransitionDirection),
     );
-    final transitionDurationMs = ref.watch(
-      appStateProvider.select((s) => s.trackTransitionDurationMs),
+    final bannerTrack = ref.watch(
+          appStateProvider.select((s) => s.bannerTrack ?? s.currentTrack),
+        ) ??
+        track;
+    final bannerDurationMs = ref.watch(
+      appStateProvider.select((s) => s.bannerTransitionDurationMs),
+    );
+    final isCrossfadeSynced = ref.watch(
+      appStateProvider.select((s) => s.isBannerCrossfadeSynced),
     );
     final isPlaying = ref.watch(isPlayingProvider);
     final isBuffering = ref.watch(isBufferingProvider);
@@ -579,25 +586,28 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                                             ],
                                                     ),
                                                     child: SciFiCoverTransition(
-                                                      url: track.artworkUrl,
-                                                      trackKey: track.id,
+                                                      url: bannerTrack
+                                                          .artworkUrl,
+                                                      trackKey: bannerTrack.id,
                                                       size: maxArtSize,
                                                       borderRadius: 19.0,
                                                       highQuality: true,
                                                       lowEndMode: lowEndMode,
                                                       direction: transitionDir,
                                                       accentColor: vibrant,
+                                                      honorFullDuration:
+                                                          isCrossfadeSynced,
                                                       transitionDuration:
                                                           Duration(
-                                                        milliseconds: lowEndMode
-                                                            ? 550
-                                                            : (transitionDurationMs >
-                                                                    1300
-                                                                ? transitionDurationMs
-                                                                    .clamp(
-                                                                        1300,
-                                                                        1600)
-                                                                : 1300),
+                                                        milliseconds:
+                                                            isCrossfadeSynced
+                                                                ? bannerDurationMs
+                                                                : (lowEndMode
+                                                                    ? 550
+                                                                    : bannerDurationMs
+                                                                        .clamp(
+                                                                            1300,
+                                                                            1600)),
                                                       ),
                                                     ),
                                                   ),
@@ -2649,13 +2659,11 @@ class InlineLyricsCardHeader extends StatelessWidget {
     final leftGroup = Row(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Container(
-          width: 8,
-          height: 8,
-          decoration: BoxDecoration(
-            shape: BoxShape.circle,
-            color: accentColor,
-          ),
+        Icon(
+          Icons.lyrics_rounded,
+          key: const Key('lyrics_section_icon'),
+          size: 16,
+          color: accentColor,
         ),
         const SizedBox(width: 7),
         const Text(

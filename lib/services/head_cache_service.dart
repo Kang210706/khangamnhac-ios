@@ -178,6 +178,19 @@ class HeadCacheService {
     );
   }
 
+  static Future<void> invalidate(String videoId) async {
+    if (videoId.isEmpty) return;
+    _memoryHeads.remove(videoId);
+    await HiveCacheService.deleteHeadCacheMeta(videoId);
+    final dir = _cacheDir ?? await _ensureDir();
+    if (dir == null) return;
+    final safeId = videoId.replaceAll(RegExp(r'[^a-zA-Z0-9_-]'), '_');
+    final file = File('${dir.path}/$safeId.head');
+    if (await file.exists()) {
+      await file.delete().catchError((_) => file);
+    }
+  }
+
   static Future<void> cacheHeadForTrack(Track track) async {
     if (OfflineDownloadService.getLocalPathIfExists(track.id) != null) return;
     final dir = await _ensureDir();
@@ -191,6 +204,7 @@ class HeadCacheService {
     try {
       final entry = await YoutubeStreamService.instance.resolveStreamEntry(
         track,
+        countForCircuit: false,
       );
       if (entry == null ||
           entry.url.isEmpty ||

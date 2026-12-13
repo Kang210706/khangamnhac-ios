@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
 
 import '../models/music_models.dart';
 import '../theme/app_theme.dart';
@@ -90,7 +91,6 @@ class LyricsCardSheet extends StatefulWidget {
   static const int maxSelectedLines = 6;
   static const MethodChannel photoChannel =
       MethodChannel('khang_music/photo_saver');
-  static const MethodChannel shareChannel = MethodChannel('khang_music/share');
 
   final List<String> lines;
   final int initialActiveIndex;
@@ -98,6 +98,8 @@ class LyricsCardSheet extends StatefulWidget {
   final String artist;
   final String artworkUrl;
   final Color accentColor;
+  @visibleForTesting
+  final Future<ShareResultStatus> Function(ShareParams params)? shareOverride;
 
   const LyricsCardSheet({
     super.key,
@@ -107,6 +109,7 @@ class LyricsCardSheet extends StatefulWidget {
     required this.artist,
     required this.artworkUrl,
     this.accentColor = const Color(0xFF0A84FF),
+    this.shareOverride,
   });
 
   @override
@@ -115,6 +118,9 @@ class LyricsCardSheet extends StatefulWidget {
 
 class _LyricsCardSheetState extends State<LyricsCardSheet> {
   final GlobalKey _cardKey = GlobalKey();
+  final GlobalKey _shareButtonKey = GlobalKey();
+  final GlobalKey<ScaffoldMessengerState> _messengerKey =
+      GlobalKey<ScaffoldMessengerState>();
   late final Set<int> _selectedIndices;
   LyricsCardThemePreset _preset = LyricsCardThemePreset.dominantGradient;
   bool _busy = false;
@@ -207,10 +213,19 @@ class _LyricsCardSheetState extends State<LyricsCardSheet> {
   }
 
   Future<Uint8List> _captureCardPng() async {
-    final ctx = _cardKey.currentContext;
-    final boundary = ctx?.findRenderObject() as RenderRepaintBoundary?;
+    var boundary = _cardKey.currentContext?.findRenderObject()
+        as RenderRepaintBoundary?;
     if (boundary == null) {
       throw Exception('Missing RepaintBoundary');
+    }
+    if (boundary.debugNeedsPaint) {
+      await WidgetsBinding.instance.endOfFrame;
+      if (!mounted) {
+        throw Exception('Lyrics card unmounted before paint');
+      }
+      boundary = _cardKey.currentContext?.findRenderObject()
+              as RenderRepaintBoundary? ??
+          boundary;
     }
     final ui.Image image = await boundary.toImage(pixelRatio: 3.0);
     try {
@@ -267,32 +282,55 @@ class _LyricsCardSheetState extends State<LyricsCardSheet> {
     }
   }
 
+  Rect _shareOriginRect() {
+    final box =
+        _shareButtonKey.currentContext?.findRenderObject() as RenderBox?;
+    if (box != null &&
+        box.hasSize &&
+        box.size.width > 0 &&
+        box.size.height > 0) {
+      return box.localToGlobal(Offset.zero) & box.size;
+    }
+    return const Rect.fromLTWH(0, 0, 1, 1);
+  }
+
   Future<void> _shareImage() async {
     if (_busy) return;
     HapticFeedback.mediumImpact();
     setState(() => _busy = true);
     try {
+      final origin = _shareOriginRect();
       final pngBytes = await _captureCardPng();
       final tempDir = await getTemporaryDirectory();
       final file = File(
-        '${tempDir.path}/khang_lyrics_${DateTime.now().millisecondsSinceEpoch}.png',
+        '${tempDir.path}/lyrics_share_${DateTime.now().millisecondsSinceEpoch}.png',
       );
       await file.writeAsBytes(pngBytes, flush: true);
-      try {
-        await LyricsCardSheet.shareChannel.invokeMethod<dynamic>(
-          'shareImage',
-          {
-            'path': file.path,
-            'text': '${widget.title} — ${widget.artist}',
-          },
-        );
-      } on MissingPluginException {
-        if (!mounted) return;
+
+      final title = widget.title.trim();
+      final artist = widget.artist.trim();
+      final shareText = (title.isEmpty && artist.isEmpty)
+          ? 'Khang Music'
+          : (artist.isEmpty ? title : '$title — $artist');
+
+      final params = ShareParams(
+        files: [XFile(file.path, mimeType: 'image/png')],
+        text: shareText,
+        sharePositionOrigin: origin,
+      );
+
+      final status = widget.shareOverride != null
+          ? await widget.shareOverride!(params)
+          : (await SharePlus.instance.share(params)).status;
+
+      if (!mounted) return;
+      if (status == ShareResultStatus.unavailable) {
         _showToast(
           tr(
             'Nền tảng này chưa hỗ trợ trình chia sẻ hệ thống.',
             'System share sheet is not supported on this platform.',
           ),
+          isError: true,
         );
       }
     } catch (_) {
@@ -310,7 +348,8 @@ class _LyricsCardSheetState extends State<LyricsCardSheet> {
   }
 
   void _showToast(String msg, {bool isError = false}) {
-    final messenger = ScaffoldMessenger.maybeOf(context);
+    final messenger =
+        _messengerKey.currentState ?? ScaffoldMessenger.maybeOf(context);
     if (messenger == null) return;
     messenger.hideCurrentSnackBar();
     messenger.showSnackBar(
@@ -346,16 +385,19 @@ class _LyricsCardSheetState extends State<LyricsCardSheet> {
       child: FractionallySizedBox(
         heightFactor: 0.92,
         child: Container(
+          clipBehavior: Clip.antiAlias,
           decoration: BoxDecoration(
             color: p.panel,
             borderRadius: const BorderRadius.vertical(top: Radius.circular(26)),
             border: Border(top: BorderSide(color: p.border)),
           ),
-          child: SafeArea(
-            top: false,
-            child: Column(
-              children: [
-                const SizedBox(height: 10),
+          child: ScaffoldMessenger(
+            key: _messengerKey,
+            child: Scaffold(
+              backgroundColor: Colors.transparent,
+              body: Column(
+                children: [
+                  const SizedBox(height: 10),
                 Container(
                   width: 38,
                   height: 4,
@@ -733,37 +775,43 @@ class _LyricsCardSheetState extends State<LyricsCardSheet> {
                     ),
                   ),
                 ),
-                Container(
-                  padding: const EdgeInsets.fromLTRB(18, 10, 18, 14),
-                  decoration: BoxDecoration(
-                    border: Border(top: BorderSide(color: p.border)),
-                  ),
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: OutlinedButton.icon(
-                          key: const Key('lyrics_card_save_button'),
-                          style: OutlinedButton.styleFrom(
-                            foregroundColor: p.textPrimary,
-                            side: BorderSide(color: p.border),
-                            padding: const EdgeInsets.symmetric(vertical: 13),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(14),
-                            ),
-                          ),
-                          onPressed: _busy ? null : _saveImage,
-                          icon: const Icon(
-                            CupertinoIcons.arrow_down_to_line,
-                            size: 18,
-                          ),
-                          label: Text(
-                            tr('Lưu ảnh', 'Save'),
-                            style: const TextStyle(fontWeight: FontWeight.w700),
+              ],
+            ),
+            bottomNavigationBar: SafeArea(
+              top: false,
+              child: Container(
+                padding: const EdgeInsets.fromLTRB(18, 10, 18, 14),
+                decoration: BoxDecoration(
+                  border: Border(top: BorderSide(color: p.border)),
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        key: const Key('lyrics_card_save_button'),
+                        style: OutlinedButton.styleFrom(
+                          foregroundColor: p.textPrimary,
+                          side: BorderSide(color: p.border),
+                          padding: const EdgeInsets.symmetric(vertical: 13),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
                           ),
                         ),
+                        onPressed: _busy ? null : _saveImage,
+                        icon: const Icon(
+                          CupertinoIcons.arrow_down_to_line,
+                          size: 18,
+                        ),
+                        label: Text(
+                          tr('Lưu ảnh', 'Save'),
+                          style: const TextStyle(fontWeight: FontWeight.w700),
+                        ),
                       ),
-                      const SizedBox(width: 10),
-                      Expanded(
+                    ),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: KeyedSubtree(
+                        key: _shareButtonKey,
                         child: ElevatedButton.icon(
                           key: const Key('lyrics_card_share_button'),
                           style: ElevatedButton.styleFrom(
@@ -783,15 +831,16 @@ class _LyricsCardSheetState extends State<LyricsCardSheet> {
                           ),
                         ),
                       ),
-                    ],
-                  ),
+                    ),
+                  ],
                 ),
-              ],
+              ),
             ),
           ),
         ),
       ),
-    );
+    ),
+  );
   }
 }
 

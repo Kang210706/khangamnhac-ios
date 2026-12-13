@@ -19,6 +19,7 @@ class HybridResolvedSource {
   final int resolvedMs;
   final Map<String, String>? headers;
   final int durationSeconds;
+  final String? streamKey;
 
   const HybridResolvedSource({
     this.url,
@@ -28,6 +29,7 @@ class HybridResolvedSource {
     required this.resolvedMs,
     this.headers,
     this.durationSeconds = 0,
+    this.streamKey,
   });
 
   bool get isValid =>
@@ -45,6 +47,7 @@ class HybridMusicResolver {
     bool forceRefresh = false,
     bool preferMuxed = false,
     bool allowExplodeFallback = true,
+    bool countForCircuit = true,
     CancelToken? cancelToken,
   }) async {
     final sw = Stopwatch()..start();
@@ -207,6 +210,7 @@ class HybridMusicResolver {
       forceRefresh: forceRefresh,
       preferMuxed: preferMuxed,
       allowExplodeFallback: allowExplodeFallback,
+      countForCircuit: countForCircuit,
     );
     if (cancelToken?.isCancelled ?? false) return null;
 
@@ -267,22 +271,26 @@ class HybridMusicResolver {
         );
       }
 
-      unawaited(
-        Future<void>.delayed(const Duration(seconds: 2)).then((_) async {
-          if (cancelToken?.isCancelled ?? false) return;
-          final file = await ProgressiveAudioCacheService.instance
-              .getOrDownloadTrack(
-            streamKey,
-            entry.url,
-            entry.contentLength,
-            container: entry.container,
-          );
-          if (file != null) {
-            await EncryptedSmartCacheService.instance
-                .saveEncryptedFromFile(smartKey, file);
-          }
-        }),
-      );
+      if (!(cancelToken?.isCancelled ?? false)) {
+        unawaited(
+          Future<void>.delayed(const Duration(seconds: 2)).then((_) async {
+            if (cancelToken?.isCancelled ?? false) return;
+            final file = await ProgressiveAudioCacheService.instance
+                .getOrDownloadTrack(
+              streamKey,
+              entry.url,
+              entry.contentLength,
+              container: entry.container,
+              cancelToken: cancelToken,
+              trackId: track.id,
+            );
+            if (file != null && !(cancelToken?.isCancelled ?? false)) {
+              await EncryptedSmartCacheService.instance
+                  .saveEncryptedFromFile(smartKey, file);
+            }
+          }),
+        );
+      }
       final mimeType = entry.container == 'webm' ||
               entry.url.contains('mime=audio%2Fwebm') ||
               entry.url.contains('mime=audio/webm')
@@ -303,6 +311,7 @@ class HybridMusicResolver {
           source: 'YT_IOS_PROXY',
           resolvedMs: sw.elapsedMilliseconds,
           durationSeconds: knownDur,
+          streamKey: streamKey,
         );
       }
 
@@ -321,6 +330,7 @@ class HybridMusicResolver {
           source: 'YT_ANDROID_PROXY',
           resolvedMs: sw.elapsedMilliseconds,
           durationSeconds: knownDur,
+          streamKey: streamKey,
         );
       }
 
@@ -342,6 +352,7 @@ class HybridMusicResolver {
       entry.contentLength,
       container: entry.container,
       cancelToken: cancelToken,
+      trackId: track.id,
     );
     if (cancelToken?.isCancelled ?? false) return null;
 

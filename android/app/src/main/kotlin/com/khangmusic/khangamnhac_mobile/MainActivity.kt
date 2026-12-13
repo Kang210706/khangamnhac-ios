@@ -101,7 +101,7 @@ class MainActivity : AudioServiceActivity() {
                         )
                         result.success(status)
                     }
-                    "release" -> {
+                    "release", "releaseAll" -> {
                         releaseAllEffects()
                         result.success(true)
                     }
@@ -253,6 +253,9 @@ class MainActivity : AudioServiceActivity() {
         audio8DEnabled: Boolean,
         loudnessGainMb: Int
     ): Map<String, Any?> {
+        if (!sessionMap.containsKey(sessionId) && sessionMap.size >= 2) {
+            pruneOldSessions(keepSessionId = sessionId)
+        }
         val fx = sessionMap.getOrPut(sessionId) { SessionEffects() }
         val errors = mutableListOf<String>()
         var dpActive = false
@@ -775,16 +778,28 @@ class MainActivity : AudioServiceActivity() {
         } catch (_: Throwable) {}
     }
 
+    private fun releaseSessionEffects(fx: SessionEffects) {
+        try { fx.dynamicsProcessing?.release() } catch (_: Throwable) {}
+        try { fx.equalizer?.release() } catch (_: Throwable) {}
+        try { fx.bassBoost?.release() } catch (_: Throwable) {}
+        try { fx.virtualizer?.release() } catch (_: Throwable) {}
+        try { fx.envReverb?.release() } catch (_: Throwable) {}
+        try { fx.presetReverb?.release() } catch (_: Throwable) {}
+        try { fx.loudnessEnhancer?.release() } catch (_: Throwable) {}
+    }
+
+    private fun pruneOldSessions(keepSessionId: Int) {
+        stopAudio8DLfo()
+        val staleIds = sessionMap.keys.filter { it != keepSessionId }
+        for (id in staleIds) {
+            sessionMap.remove(id)?.let { releaseSessionEffects(it) }
+        }
+    }
+
     private fun releaseAllEffects() {
         stopAudio8DLfo()
         for ((_, fx) in sessionMap) {
-            try { fx.dynamicsProcessing?.release() } catch (_: Throwable) {}
-            try { fx.equalizer?.release() } catch (_: Throwable) {}
-            try { fx.bassBoost?.release() } catch (_: Throwable) {}
-            try { fx.virtualizer?.release() } catch (_: Throwable) {}
-            try { fx.envReverb?.release() } catch (_: Throwable) {}
-            try { fx.presetReverb?.release() } catch (_: Throwable) {}
-            try { fx.loudnessEnhancer?.release() } catch (_: Throwable) {}
+            releaseSessionEffects(fx)
         }
         sessionMap.clear()
     }
