@@ -10,10 +10,10 @@ class AppRemoteConfig {
   final List<String> fallbackInvidiousInstances;
 
   const AppRemoteConfig({
-    this.iosClientVersion = '19.29.1',
+    this.iosClientVersion = '20.10.4',
     this.iosUserAgent =
-        'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)',
-    this.androidVrClientVersion = '1.56.21',
+        'com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)',
+    this.androidVrClientVersion = '1.60.19',
     this.enableSponsorBlock = true,
     this.enableLrclib = true,
     this.fallbackInvidiousInstances = const [],

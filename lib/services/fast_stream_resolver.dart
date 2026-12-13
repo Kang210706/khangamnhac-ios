@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'remote_config_service.dart';
@@ -114,10 +115,49 @@ class FastStreamResolver {
     return null;
   }
 
+  static ResolvedFastStream? selectBestFastStreamCandidate(
+    List<dynamic> streams, {
+    required String source,
+    bool isInvidious = false,
+    bool? isIos,
+  }) {
+    final excludeWebm = isIos ?? Platform.isIOS;
+    ResolvedFastStream? bestMp4;
+    ResolvedFastStream? bestAny;
+    for (final raw in streams) {
+      if (raw is! Map) continue;
+      final url = raw['url']?.toString() ?? '';
+      if (!url.startsWith('http')) continue;
+      final mime =
+          (raw['type'] ?? raw['mimeType'] ?? '').toString().toLowerCase();
+      if (isInvidious && !mime.startsWith('audio/')) continue;
+      final isWebm = mime.contains('webm') || mime.contains('opus');
+      if (excludeWebm && isWebm) continue;
+      final rawBitrate = raw['bitrate'];
+      final bitrate = rawBitrate is num
+          ? rawBitrate.toInt()
+          : (int.tryParse(rawBitrate?.toString() ?? '') ?? 0);
+      final isMp4 = mime.contains('mp4') || mime.contains('m4a');
+      final cand = ResolvedFastStream(
+        url: url,
+        bitrate: bitrate,
+        container: isMp4 ? 'mp4' : 'webm',
+        source: source,
+      );
+      if (isMp4) {
+        if (bestMp4 == null || bitrate > bestMp4.bitrate) bestMp4 = cand;
+      } else {
+        if (bestAny == null || bitrate > bestAny.bitrate) bestAny = cand;
+      }
+    }
+    return bestMp4 ?? bestAny;
+  }
+
   static Future<ResolvedFastStream?> _queryPiped(
     String baseUrl,
-    String videoId,
-  ) async {
+    String videoId, {
+    bool? isIos,
+  }) async {
     try {
       final cleanBase = baseUrl.endsWith('/')
           ? baseUrl.substring(0, baseUrl.length - 1)
@@ -133,29 +173,11 @@ class FastStreamResolver {
       if (data is! Map) return null;
       final streams = data['audioStreams'];
       if (streams is! List) return null;
-
-      ResolvedFastStream? bestMp4;
-      ResolvedFastStream? bestAny;
-      for (final raw in streams) {
-        if (raw is! Map) continue;
-        final url = raw['url']?.toString() ?? '';
-        if (!url.startsWith('http')) continue;
-        final mime = (raw['mimeType'] ?? '').toString().toLowerCase();
-        final bitrate = raw['bitrate'] is num ? (raw['bitrate'] as num).toInt() : 0;
-        final isMp4 = mime.contains('mp4') || mime.contains('m4a');
-        final cand = ResolvedFastStream(
-          url: url,
-          bitrate: bitrate,
-          container: isMp4 ? 'mp4' : 'webm',
-          source: 'PIPED',
-        );
-        if (isMp4) {
-          if (bestMp4 == null || bitrate > bestMp4.bitrate) bestMp4 = cand;
-        } else {
-          if (bestAny == null || bitrate > bestAny.bitrate) bestAny = cand;
-        }
-      }
-      return bestMp4 ?? bestAny;
+      return selectBestFastStreamCandidate(
+        streams,
+        source: 'PIPED',
+        isIos: isIos,
+      );
     } catch (_) {
       return null;
     }
@@ -163,8 +185,9 @@ class FastStreamResolver {
 
   static Future<ResolvedFastStream?> _queryInvidiousInstance(
     String baseUrl,
-    String videoId,
-  ) async {
+    String videoId, {
+    bool? isIos,
+  }) async {
     try {
       final cleanBase = baseUrl.endsWith('/')
           ? baseUrl.substring(0, baseUrl.length - 1)
@@ -180,33 +203,12 @@ class FastStreamResolver {
       if (data is! Map) return null;
       final adaptive = data['adaptiveFormats'];
       if (adaptive is! List) return null;
-
-      ResolvedFastStream? bestMp4;
-      ResolvedFastStream? bestAny;
-      for (final raw in adaptive) {
-        if (raw is! Map) continue;
-        final url = raw['url']?.toString() ?? '';
-        if (!url.startsWith('http')) continue;
-        final mime = (raw['type'] ?? raw['mimeType'] ?? '').toString().toLowerCase();
-        if (!mime.startsWith('audio/')) continue;
-        final rawBitrate = raw['bitrate'];
-        final bitrate = rawBitrate is num
-            ? rawBitrate.toInt()
-            : (int.tryParse(rawBitrate?.toString() ?? '') ?? 0);
-        final isMp4 = mime.contains('mp4') || mime.contains('m4a');
-        final cand = ResolvedFastStream(
-          url: url,
-          bitrate: bitrate,
-          container: isMp4 ? 'mp4' : 'webm',
-          source: 'INVIDIOUS',
-        );
-        if (isMp4) {
-          if (bestMp4 == null || bitrate > bestMp4.bitrate) bestMp4 = cand;
-        } else {
-          if (bestAny == null || bitrate > bestAny.bitrate) bestAny = cand;
-        }
-      }
-      return bestMp4 ?? bestAny;
+      return selectBestFastStreamCandidate(
+        adaptive,
+        source: 'INVIDIOUS',
+        isInvidious: true,
+        isIos: isIos,
+      );
     } catch (_) {
       return null;
     }

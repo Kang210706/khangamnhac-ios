@@ -10,6 +10,108 @@ import 'hive_cache_service.dart';
 import 'network_speed_estimator.dart';
 import 'remote_config_service.dart';
 
+class InnerTubeTransportResponse {
+  final int statusCode;
+  final Map<String, dynamic>? body;
+  final String? rawText;
+  final Map<String, List<String>> headers;
+
+  const InnerTubeTransportResponse({
+    this.statusCode = 200,
+    this.body,
+    this.rawText,
+    this.headers = const {},
+  });
+}
+
+abstract class InnerTubeTransport {
+  Future<InnerTubeTransportResponse?> fetchWebSession(
+    String url, {
+    required Map<String, String> headers,
+    Duration timeout = const Duration(seconds: 5),
+  });
+
+  Future<InnerTubeTransportResponse?> postPlayer({
+    required String clientName,
+    required String url,
+    required Map<String, String> headers,
+    required Map<String, dynamic> body,
+    Duration timeout = const Duration(seconds: 4),
+  });
+
+  Future<StreamManifest?> getExplodeManifest(
+    String videoId,
+    YoutubeApiClient client,
+  );
+}
+
+class _DefaultInnerTubeTransport implements InnerTubeTransport {
+  final Dio _dio;
+  final YoutubeExplode _yt;
+
+  const _DefaultInnerTubeTransport(this._dio, this._yt);
+
+  @override
+  Future<InnerTubeTransportResponse?> fetchWebSession(
+    String url, {
+    required Map<String, String> headers,
+    Duration timeout = const Duration(seconds: 5),
+  }) async {
+    final res = await _dio.get<String>(
+      url,
+      options: Options(
+        responseType: ResponseType.plain,
+        receiveTimeout: timeout,
+        headers: headers,
+      ),
+    );
+    return InnerTubeTransportResponse(
+      statusCode: res.statusCode ?? 200,
+      rawText: res.data,
+      headers: res.headers.map,
+    );
+  }
+
+  @override
+  Future<InnerTubeTransportResponse?> postPlayer({
+    required String clientName,
+    required String url,
+    required Map<String, String> headers,
+    required Map<String, dynamic> body,
+    Duration timeout = const Duration(seconds: 4),
+  }) async {
+    final res = await _dio.post<dynamic>(
+      url,
+      options: Options(
+        headers: headers,
+        receiveTimeout: timeout,
+        sendTimeout: timeout,
+      ),
+      data: body,
+    );
+    final data = res.data;
+    return InnerTubeTransportResponse(
+      statusCode: res.statusCode ?? 200,
+      body: data is Map ? Map<String, dynamic>.from(data) : null,
+      headers: res.headers.map,
+    );
+  }
+
+  @override
+  Future<StreamManifest?> getExplodeManifest(
+    String videoId,
+    YoutubeApiClient client,
+  ) {
+    return _yt.videos.streamsClient
+        .getManifest(
+          videoId,
+          ytClients: [client],
+          requireWatchPage: false,
+        )
+        .timeout(const Duration(seconds: 4));
+  }
+}
+
 class _KeepAliveYoutubeHttpClient extends YoutubeHttpClient {
   _KeepAliveYoutubeHttpClient(super.httpClient);
 
@@ -21,18 +123,45 @@ class _KeepAliveYoutubeHttpClient extends YoutubeHttpClient {
 }
 
 class YoutubeStreamService {
-  YoutubeStreamService._internal() : _httpClient = http.Client() {
+  YoutubeStreamService._internal()
+      : _httpClient = http.Client(),
+        _clock = DateTime.now,
+        _isIosOverride = null {
     _yt = YoutubeExplode(
       httpClient: _KeepAliveYoutubeHttpClient(_httpClient),
     );
+    _transport = _DefaultInnerTubeTransport(_innerTubeDio, _yt);
+  }
+
+  @visibleForTesting
+  YoutubeStreamService.forTesting({
+    InnerTubeTransport? transport,
+    DateTime Function()? clock,
+    bool? isIosOverride,
+  })  : _httpClient = http.Client(),
+        _clock = clock ?? DateTime.now,
+        _isIosOverride = isIosOverride {
+    _yt = YoutubeExplode(
+      httpClient: _KeepAliveYoutubeHttpClient(_httpClient),
+    );
+    _transport = transport ?? _DefaultInnerTubeTransport(_innerTubeDio, _yt);
   }
 
   static final YoutubeStreamService instance = YoutubeStreamService._internal();
 
   static String get iosUserAgent => RemoteConfigService.current.iosUserAgent;
 
+  static String get androidVrUserAgent =>
+      'com.google.android.apps.youtube.vr.oculus/${RemoteConfigService.current.androidVrClientVersion} (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip';
+
   static const String android20UserAgent =
       'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip';
+
+  static const String visionOsUserAgent =
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15';
+
+  static const String _webBootstrapUserAgent =
+      'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/151.0.0.0 Safari/537.36';
 
   static final Dio _innerTubeDio = Dio(
     BaseOptions(
@@ -50,26 +179,148 @@ class YoutubeStreamService {
         'Connection': 'keep-alive',
       };
 
+  static Map<String, String> get visionOsPlaybackHeaders => const {
+        'User-Agent': visionOsUserAgent,
+        'Accept': '*/*',
+        'Connection': 'keep-alive',
+      };
+
+  static Map<String, String> playbackHeadersForUrl(String url) {
+    final c = (Uri.tryParse(url)?.queryParameters['c'] ?? '').toUpperCase();
+    if (c == 'VISIONOS') return visionOsPlaybackHeaders;
+    if (c == 'IOS') return iosPlaybackHeaders;
+    if (c == 'ANDROID_VR') {
+      return {
+        'User-Agent': androidVrUserAgent,
+        'Accept': '*/*',
+        'Connection': 'keep-alive',
+      };
+    }
+    if (c.startsWith('TV')) {
+      return const {
+        'User-Agent': _webBootstrapUserAgent,
+        'Referer': 'https://www.youtube.com/',
+        'Origin': 'https://www.youtube.com',
+        'Accept': '*/*',
+        'Connection': 'keep-alive',
+      };
+    }
+    return const {
+      'User-Agent': android20UserAgent,
+      'Accept': '*/*',
+      'Connection': 'keep-alive',
+    };
+  }
+
   final http.Client _httpClient;
   late final YoutubeExplode _yt;
+  late InnerTubeTransport _transport;
+  final DateTime Function() _clock;
+  final bool? _isIosOverride;
   final Map<String, String> _videoIdCache = {};
   final Map<String, CachedStreamEntry> _memoryUrlCache = {};
   final Map<String, Future<CachedStreamEntry?>> _inflightResolves = {};
+  String? _webCookieHeader;
+  String? _webVisitorData;
+  DateTime? _webSessionFetchedAt;
+  Future<bool>? _webSessionFuture;
   bool _disposed = false;
   static bool lowEndMode = false;
 
-  bool get isYtCircuitOpen => false;
+  static const int _ytCircuitFailureThreshold = 3;
+  static const Duration _ytCircuitCooldown =
+      Duration(minutes: 2, seconds: 30);
+  static const int _clientFailureThreshold = 3;
+  static const Duration _clientCooldownDuration = Duration(minutes: 3);
 
-  void reportYoutubeStreamFailure() {}
+  int _ytConsecutiveFailures = 0;
+  DateTime? _ytCircuitOpenUntil;
+  final Map<String, int> _clientConsecutiveFailures = {};
+  final Map<String, DateTime> _clientCooldownUntil = {};
 
-  void reportYoutubeStreamSuccess() {}
+  bool get _isIos => _isIosOverride ?? Platform.isIOS;
+
+  @visibleForTesting
+  void setTransportForTest(InnerTubeTransport? transport) {
+    _transport = transport ?? _DefaultInnerTubeTransport(_innerTubeDio, _yt);
+  }
+
+  @visibleForTesting
+  void resetHealthForTest() {
+    _ytConsecutiveFailures = 0;
+    _ytCircuitOpenUntil = null;
+    _clientConsecutiveFailures.clear();
+    _clientCooldownUntil.clear();
+    _webCookieHeader = null;
+    _webVisitorData = null;
+    _webSessionFetchedAt = null;
+    _memoryUrlCache.clear();
+  }
+
+  bool get isYtCircuitOpen {
+    final until = _ytCircuitOpenUntil;
+    if (until == null) return false;
+    final now = _clock();
+    if (!now.isBefore(until)) {
+      // Half-open auto-reset after bounded cooldown window.
+      _ytCircuitOpenUntil = null;
+      _ytConsecutiveFailures = _ytCircuitFailureThreshold - 1;
+      _clientCooldownUntil.clear();
+      return false;
+    }
+    return true;
+  }
+
+  void reportYoutubeStreamFailure() {
+    _ytConsecutiveFailures++;
+    if (_ytConsecutiveFailures >= _ytCircuitFailureThreshold) {
+      _ytCircuitOpenUntil = _clock().add(_ytCircuitCooldown);
+    }
+  }
+
+  void reportYoutubeStreamSuccess() {
+    _ytConsecutiveFailures = 0;
+    _ytCircuitOpenUntil = null;
+  }
+
+  @visibleForTesting
+  bool isClientInCooldown(String clientName) {
+    final until = _clientCooldownUntil[clientName];
+    if (until == null) return false;
+    final now = _clock();
+    if (!now.isBefore(until)) {
+      _clientCooldownUntil.remove(clientName);
+      _clientConsecutiveFailures[clientName] = _clientFailureThreshold - 1;
+      return false;
+    }
+    return true;
+  }
+
+  @visibleForTesting
+  int getClientConsecutiveFailures(String clientName) =>
+      _clientConsecutiveFailures[clientName] ?? 0;
+
+  void _recordClientFailure(String clientName) {
+    final next = (_clientConsecutiveFailures[clientName] ?? 0) + 1;
+    _clientConsecutiveFailures[clientName] = next;
+    if (next >= _clientFailureThreshold) {
+      _clientCooldownUntil[clientName] = _clock().add(_clientCooldownDuration);
+    }
+  }
+
+  void _recordClientSuccess(String clientName) {
+    _clientConsecutiveFailures[clientName] = 0;
+    _clientCooldownUntil.remove(clientName);
+  }
 
   Future<void> warmCdnConnections() async {
     const hosts = [
+      'www.youtube.com',
       'music.youtube.com',
       'api-v2.soundcloud.com',
       'cf-hls-media.sndcdn.com',
     ];
+    unawaited(_ensureWebSession());
     await Future.wait(
       hosts.map((h) => InternetAddress.lookup(h).catchError((_) => <InternetAddress>[])),
     );
@@ -99,9 +350,20 @@ class YoutubeStreamService {
     '249',
   };
 
+  static const Set<String> _safeFullSessionClients = {
+    'VISIONOS',
+    'ANDROID_VR',
+    'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
+  };
+
   static bool isAdaptiveCutoffUrl(String url) {
-    final itag = Uri.tryParse(url)?.queryParameters['itag'];
-    return itag != null && _cutoffAdaptiveItags.contains(itag);
+    final uri = Uri.tryParse(url);
+    if (uri == null) return false;
+    final itag = uri.queryParameters['itag'];
+    if (itag == null || !_cutoffAdaptiveItags.contains(itag)) return false;
+    final client = (uri.queryParameters['c'] ?? '').toUpperCase();
+    // Full-session clients include session tokens without 40s PoToken cutoffs.
+    return !_safeFullSessionClients.contains(client);
   }
 
   CachedStreamEntry? getCachedEntryByVideoIdSync(String videoId) {
@@ -201,11 +463,166 @@ class YoutubeStreamService {
     return (DateTime.now().millisecondsSinceEpoch ~/ 1000) + 14400;
   }
 
-  int _extractContentLengthFromUrl(String url) {
+  static int _extractContentLengthFromUrl(String url) {
     final uri = Uri.tryParse(url);
     final raw = uri?.queryParameters['clen'];
     final parsed = raw != null ? int.tryParse(raw) : null;
     return (parsed != null && parsed > 0) ? parsed : 0;
+  }
+
+  /// Pure adaptive audio selector optimizing highest safe bitrate within network/device bounds.
+  static ResolvedFastStream? selectBestAudioStream({
+    required List<dynamic> adaptiveFormats,
+    List<dynamic> formats = const [],
+    String? hlsManifestUrl,
+    required String sourcePrefix,
+    bool? isIos,
+    bool? lowEnd,
+    bool? slowNetwork,
+    int? maxBitrateBps,
+    bool preferMuxed = false,
+    bool preferHls = false,
+    bool allowAdaptive = true,
+  }) {
+    final excludeWebm = isIos ?? Platform.isIOS;
+    final effectiveLowEnd = lowEnd ?? lowEndMode;
+    final effectiveSlow =
+        slowNetwork ?? NetworkSpeedEstimator.instance.isSlowNetwork;
+    final capBps = maxBitrateBps ??
+        ((effectiveLowEnd || effectiveSlow) ? 140000 : 280000);
+
+    ResolvedFastStream? pickMuxed() {
+      Map<dynamic, dynamic>? bestMuxed;
+      for (final raw in formats) {
+        if (raw is! Map) continue;
+        final url = (raw['url'] ?? '').toString();
+        if (url.isEmpty) continue;
+        final mime = (raw['mimeType'] ?? '').toString().toLowerCase();
+        final itag = (raw['itag'] as num?)?.toInt() ?? 0;
+        if (itag == 18 || mime.contains('mp4')) {
+          bestMuxed = raw;
+          if (itag == 18) break;
+        }
+        bestMuxed ??= raw;
+      }
+      if (bestMuxed == null) return null;
+      final url = bestMuxed['url'].toString();
+      final itag = (bestMuxed['itag'] as num?)?.toInt() ?? 0;
+      final clen =
+          int.tryParse(bestMuxed['contentLength']?.toString() ?? '') ??
+              _extractContentLengthFromUrl(url);
+      final bitrate = (bestMuxed['bitrate'] as num?)?.toInt() ?? 192000;
+      return ResolvedFastStream(
+        url: url,
+        bitrate: bitrate,
+        container: 'mp4',
+        source: itag == 18 ? '${sourcePrefix}_18' : '${sourcePrefix}_MUXED',
+        contentLength: clen,
+      );
+    }
+
+    ResolvedFastStream? pickHls() {
+      final hlsUrl = (hlsManifestUrl ?? '').trim();
+      if (hlsUrl.isEmpty) return null;
+      return ResolvedFastStream(
+        url: hlsUrl,
+        bitrate: 128000,
+        container: 'm3u8',
+        source: '${sourcePrefix}_HLS',
+        contentLength: 0,
+      );
+    }
+
+    ResolvedFastStream? pickAdaptive() {
+      if (!allowAdaptive) return null;
+      final candidates = <({
+        String url,
+        int itag,
+        int bitrate,
+        bool isWebm,
+        int clen,
+      })>[];
+
+      for (final raw in adaptiveFormats) {
+        if (raw is! Map) continue;
+        final url = (raw['url'] ?? '').toString();
+        if (url.isEmpty) continue;
+        final mime = (raw['mimeType'] ?? '').toString().toLowerCase();
+        final itag = (raw['itag'] as num?)?.toInt() ?? 0;
+        final isWebm = mime.startsWith('audio/webm') ||
+            mime.contains('webm') ||
+            mime.contains('opus') ||
+            itag == 251 ||
+            itag == 250 ||
+            itag == 249;
+        final isMp4 = mime.startsWith('audio/mp4') ||
+            itag == 141 ||
+            itag == 140 ||
+            itag == 139;
+        if (!mime.startsWith('audio/') && !isWebm && !isMp4) continue;
+        if (excludeWebm && isWebm) continue;
+        if (!isMp4 && !isWebm) continue;
+
+        final bitrate = (raw['bitrate'] as num?)?.toInt() ?? 0;
+        final clen = int.tryParse(raw['contentLength']?.toString() ?? '') ??
+            _extractContentLengthFromUrl(url);
+        candidates.add((
+          url: url,
+          itag: itag,
+          bitrate: bitrate,
+          isWebm: isWebm,
+          clen: clen,
+        ));
+      }
+
+      if (candidates.isEmpty) return null;
+
+      final withinCap = candidates.where((c) => c.bitrate <= capBps).toList();
+      final chosen = () {
+        if (withinCap.isNotEmpty) {
+          withinCap.sort((a, b) {
+            if (a.bitrate != b.bitrate) {
+              return b.bitrate.compareTo(a.bitrate);
+            }
+            // Prefer MP4/AAC on exact bitrate tie for broadest hardware decode.
+            if (a.isWebm != b.isWebm) {
+              return a.isWebm ? 1 : -1;
+            }
+            return 0;
+          });
+          return withinCap.first;
+        }
+        candidates.sort((a, b) {
+          if (a.bitrate != b.bitrate) {
+            return a.bitrate.compareTo(b.bitrate);
+          }
+          if (a.isWebm != b.isWebm) {
+            return a.isWebm ? 1 : -1;
+          }
+          return 0;
+        });
+        return candidates.first;
+      }();
+
+      final tagSuffix = chosen.itag > 0
+          ? '${chosen.itag}'
+          : (chosen.isWebm ? '251' : '140');
+      return ResolvedFastStream(
+        url: chosen.url,
+        bitrate: chosen.bitrate > 0 ? chosen.bitrate : 128000,
+        container: chosen.isWebm ? 'webm' : 'mp4',
+        source: '${sourcePrefix}_$tagSuffix',
+        contentLength: chosen.clen,
+      );
+    }
+
+    if (preferMuxed) {
+      return pickMuxed() ?? pickHls() ?? pickAdaptive();
+    }
+    if (preferHls) {
+      return pickHls() ?? pickMuxed() ?? pickAdaptive();
+    }
+    return pickAdaptive() ?? pickMuxed() ?? pickHls();
   }
 
   StreamInfo? _pickMp4AudioStream(
@@ -218,35 +635,39 @@ class YoutubeStreamService {
 
     final audioOnly = manifest.audioOnly.toList();
     if (audioOnly.isNotEmpty) {
-      final targetBps = NetworkSpeedEstimator.instance
-          .targetMaxBitrateBps(lowEndMode: lowEndMode);
-      // Prefer Opus (webm) or AAC (mp4) adaptively within target bitrate budget
-      final adaptive = audioOnly
-          .where((s) =>
-              (s.container.name.toLowerCase() == 'mp4' ||
-                  (Platform.isAndroid &&
-                      s.container.name.toLowerCase() == 'webm')) &&
-              s.bitrate.bitsPerSecond <= targetBps)
+      final constrained =
+          lowEndMode || NetworkSpeedEstimator.instance.isSlowNetwork;
+      final targetBps = constrained ? 140000 : 280000;
+      final allowed = audioOnly.where((s) {
+        final container = s.container.name.toLowerCase();
+        if (_isIos && container == 'webm') return false;
+        return container == 'mp4' || (!_isIos && container == 'webm');
+      }).toList();
+
+      final adaptive = allowed
+          .where((s) => s.bitrate.bitsPerSecond <= targetBps)
           .toList();
       if (adaptive.isNotEmpty) {
         adaptive.sort((a, b) {
-          final aM4a = a.container.name.toLowerCase() == 'mp4' ? 1 : 0;
-          final bM4a = b.container.name.toLowerCase() == 'mp4' ? 1 : 0;
           if (a.bitrate.bitsPerSecond != b.bitrate.bitsPerSecond) {
             return b.bitrate.bitsPerSecond.compareTo(a.bitrate.bitsPerSecond);
           }
+          final aM4a = a.container.name.toLowerCase() == 'mp4' ? 1 : 0;
+          final bM4a = b.container.name.toLowerCase() == 'mp4' ? 1 : 0;
           return bM4a.compareTo(aM4a);
         });
         return adaptive.first;
       }
 
-      final mp4Audio = audioOnly
+      final mp4Audio = allowed
           .where((s) => s.container.name.toLowerCase() == 'mp4')
           .toList();
       if (mp4Audio.isNotEmpty) {
         return mp4Audio.withHighestBitrate();
       }
-      return audioOnly.withHighestBitrate();
+      if (allowed.isNotEmpty) {
+        return allowed.withHighestBitrate();
+      }
     }
 
     if (manifest.muxed.isNotEmpty) {
@@ -256,225 +677,417 @@ class YoutubeStreamService {
     return null;
   }
 
-  Future<ResolvedFastStream?> _queryInnerTubeDirect({
-    required String videoId,
-    required String clientName,
-    required String clientVersion,
-    required String userAgent,
-    int? androidSdkVersion,
-  }) async {
-    try {
-      final clientMap = <String, dynamic>{
-        'clientName': clientName,
-        'clientVersion': clientVersion,
-        'hl': 'vi',
-        'gl': 'VN',
+  Future<bool> _ensureWebSession({bool forceRefresh = false}) async {
+    final fetchedAt = _webSessionFetchedAt;
+    if (!forceRefresh &&
+        _webVisitorData != null &&
+        _webCookieHeader != null &&
+        fetchedAt != null &&
+        _clock().difference(fetchedAt) < const Duration(hours: 3)) {
+      return true;
+    }
+
+    final inflight = _webSessionFuture;
+    if (inflight != null && !forceRefresh) return inflight;
+
+    final task = () async {
+      final cookieMap = <String, String>{
+        'PREF': 'hl=en&tz=UTC',
+        'SOCS': 'CAI',
       };
-      if (androidSdkVersion != null) {
-        clientMap['androidSdkVersion'] = androidSdkVersion;
+
+      void mergeSetCookies(List<String>? rawList) {
+        if (rawList == null) return;
+        for (final raw in rawList) {
+          final pair = raw.split(';').first.trim();
+          final eq = pair.indexOf('=');
+          if (eq > 0) {
+            cookieMap[pair.substring(0, eq).trim()] =
+                pair.substring(eq + 1).trim();
+          }
+        }
       }
-      final res = await _innerTubeDio.post<dynamic>(
-        'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
-        options: Options(
-          headers: {
-            'Content-Type': 'application/json',
-            'User-Agent': userAgent,
+
+      String? visitorData;
+      for (final endpoint in const [
+        'https://www.youtube.com/sw.js_data',
+        'https://www.youtube.com/',
+      ]) {
+        try {
+          final res = await _transport.fetchWebSession(
+            endpoint,
+            timeout: const Duration(seconds: 5),
+            headers: {
+              'User-Agent': _webBootstrapUserAgent,
+              'Accept-Language': 'en-US,en;q=0.9',
+              'Cookie': 'PREF=hl=en&tz=UTC; SOCS=CAI',
+            },
+          );
+          if (res == null || res.statusCode >= 400) continue;
+          mergeSetCookies(res.headers['set-cookie']);
+          final body = res.rawText ?? '';
+          visitorData =
+              RegExp(r'"VISITOR_DATA"\s*:\s*"([^"]+)"').firstMatch(body)?.group(1) ??
+                  RegExp(r'"(Cg[a-zA-Z0-9_%-]{20,})"').firstMatch(body)?.group(1);
+          if (visitorData != null && visitorData.isNotEmpty) {
+            break;
+          }
+        } catch (_) {}
+      }
+
+      if (visitorData == null || visitorData.isEmpty) return false;
+      _webVisitorData = visitorData;
+      _webCookieHeader =
+          cookieMap.entries.map((e) => '${e.key}=${e.value}').join('; ');
+      _webSessionFetchedAt = _clock();
+      return true;
+    }();
+
+    _webSessionFuture = task;
+    try {
+      return await task;
+    } finally {
+      if (_webSessionFuture == task) {
+        _webSessionFuture = null;
+      }
+    }
+  }
+
+  Future<ResolvedFastStream?> _queryVisionOs(
+    String videoId, {
+    bool allowRetry = true,
+    bool preferMuxed = false,
+  }) async {
+    final ready = await _ensureWebSession();
+    if (!ready || _webVisitorData == null || _webCookieHeader == null) {
+      return null;
+    }
+
+    try {
+      final res = await _transport.postPlayer(
+        clientName: 'VISIONOS',
+        url: 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+        timeout: const Duration(seconds: 4),
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': visionOsUserAgent,
+          'X-YouTube-Client-Name': '101',
+          'X-YouTube-Client-Version': '1.02',
+          'Origin': 'https://www.youtube.com',
+          'X-Goog-Visitor-Id': _webVisitorData!,
+          'Cookie': _webCookieHeader!,
+        },
+        body: {
+          'context': {
+            'client': {
+              'clientName': 'VISIONOS',
+              'clientVersion': '1.02',
+              'deviceMake': 'Apple',
+              'deviceModel': 'RealityDevice17,1',
+              'userAgent': visionOsUserAgent,
+              'osName': 'visionOS',
+              'osVersion': '26.5.23O471',
+              'hl': 'en',
+              'timeZone': 'UTC',
+              'utcOffsetMinutes': 0,
+            },
           },
-          receiveTimeout: const Duration(milliseconds: 2500),
-          sendTimeout: const Duration(milliseconds: 2500),
-        ),
-        data: {
-          'context': {'client': clientMap},
           'videoId': videoId,
+          'playbackContext': {
+            'contentPlaybackContext': {
+              'html5Preference': 'HTML5_PREF_WANTS',
+            },
+          },
           'contentCheckOk': true,
           'racyCheckOk': true,
         },
       );
 
-      final data = res.data;
-      if (data is! Map) return null;
-      final status = data['playabilityStatus']?['status']?.toString();
+      if (res == null || res.statusCode >= 400) return null;
+      final data = res.body;
+      if (data == null) return null;
+      final status = data['playabilityStatus']?['status']?.toString() ?? '';
+      if (status != 'OK') {
+        if (allowRetry && (status == 'LOGIN_REQUIRED' || status == 'ERROR')) {
+          final refreshed = await _ensureWebSession(forceRefresh: true);
+          if (refreshed) {
+            return await _queryVisionOs(
+              videoId,
+              allowRetry: false,
+              preferMuxed: preferMuxed,
+            );
+          }
+        }
+        return null;
+      }
+
+      final streamingData = data['streamingData'];
+      if (streamingData is! Map) return null;
+
+      return selectBestAudioStream(
+        adaptiveFormats: (streamingData['adaptiveFormats'] as List?) ?? const [],
+        formats: (streamingData['formats'] as List?) ?? const [],
+        hlsManifestUrl: streamingData['hlsManifestUrl']?.toString(),
+        sourcePrefix: 'VISIONOS',
+        isIos: _isIos,
+        preferMuxed: preferMuxed,
+      );
+    } catch (e) {
+      debugPrint('[YoutubeStream] Direct VISIONOS failed ($videoId): $e');
+      return null;
+    }
+  }
+
+  Future<ResolvedFastStream?> _queryInnerTubeClient({
+    required String videoId,
+    required String clientName,
+    required Map<String, dynamic> clientContext,
+    required Map<String, String> headers,
+    Map<String, dynamic>? extraBody,
+    bool preferMuxed = false,
+    bool preferHls = false,
+  }) async {
+    try {
+      final res = await _transport.postPlayer(
+        clientName: clientName,
+        url: 'https://www.youtube.com/youtubei/v1/player?prettyPrint=false',
+        timeout: const Duration(seconds: 3),
+        headers: headers,
+        body: {
+          'context': {'client': clientContext},
+          'videoId': videoId,
+          'contentCheckOk': true,
+          'racyCheckOk': true,
+          if (extraBody != null) ...extraBody,
+        },
+      );
+
+      if (res == null || res.statusCode >= 400) return null;
+      final data = res.body;
+      if (data == null) return null;
+      final status = data['playabilityStatus']?['status']?.toString() ?? '';
       if (status != 'OK') return null;
 
       final streamingData = data['streamingData'];
       if (streamingData is! Map) return null;
 
-      // 1. Always prefer progressive muxed MP4 (itag 18) FIRST — adaptiveFormats
-      // (itag 140/251) hit YouTube's ~40s HTTP 403 PoToken cutoff on mobile clients.
-      final formats = streamingData['formats'];
-      if (formats is List) {
-        Map? bestMuxed;
-        for (final raw in formats) {
-          if (raw is! Map) continue;
-          final url = (raw['url'] ?? '').toString();
-          if (url.isEmpty) continue;
-          final mime = (raw['mimeType'] ?? '').toString().toLowerCase();
-          final itag = (raw['itag'] as num?)?.toInt() ?? 0;
-          if (itag == 18 || mime.contains('mp4')) {
-            bestMuxed = raw;
-            if (itag == 18) break;
-          }
-          bestMuxed ??= raw;
-        }
-        if (bestMuxed != null) {
-          final url = bestMuxed['url'].toString();
-          final clen =
-              int.tryParse(bestMuxed['contentLength']?.toString() ?? '') ??
-                  _extractContentLengthFromUrl(url);
-          final bitrate = (bestMuxed['bitrate'] as num?)?.toInt() ?? 192000;
-          return ResolvedFastStream(
-            url: url,
-            bitrate: bitrate,
-            container: 'mp4',
-            source: '${clientName}_FULL',
-            contentLength: clen,
-          );
-        }
-      }
-
-      // 2. Fallback to adaptive audio-only M4A only if progressive formats are absent
-      final adaptiveFormats = streamingData['adaptiveFormats'];
-      if (adaptiveFormats is List) {
-        Map? bestAudio;
-        for (final raw in adaptiveFormats) {
-          if (raw is! Map) continue;
-          final url = (raw['url'] ?? '').toString();
-          if (url.isEmpty) continue;
-          final mime = (raw['mimeType'] ?? '').toString().toLowerCase();
-          if (!mime.startsWith('audio/mp4')) continue;
-          final itag = (raw['itag'] as num?)?.toInt() ?? 0;
-          if (itag == 140) {
-            bestAudio = raw;
-            break;
-          }
-          bestAudio ??= raw;
-        }
-        if (bestAudio != null) {
-          final url = bestAudio['url'].toString();
-          final clen =
-              int.tryParse(bestAudio['contentLength']?.toString() ?? '') ??
-                  _extractContentLengthFromUrl(url);
-          final bitrate = (bestAudio['bitrate'] as num?)?.toInt() ?? 128000;
-          return ResolvedFastStream(
-            url: url,
-            bitrate: bitrate,
-            container: 'mp4',
-            source: '${clientName}_AUDIO140',
-            contentLength: clen,
-          );
-        }
-      }
+      return selectBestAudioStream(
+        adaptiveFormats: (streamingData['adaptiveFormats'] as List?) ?? const [],
+        formats: (streamingData['formats'] as List?) ?? const [],
+        hlsManifestUrl: streamingData['hlsManifestUrl']?.toString(),
+        sourcePrefix: clientName,
+        isIos: _isIos,
+        preferMuxed: preferMuxed,
+        preferHls: preferHls,
+      );
     } catch (e) {
       debugPrint('[YoutubeStream] Direct $clientName failed ($videoId): $e');
+      return null;
+    }
+  }
+
+  Future<ResolvedFastStream?> _queryAndroidVr(
+    String videoId, {
+    bool preferMuxed = false,
+  }) {
+    final vrVersion = RemoteConfigService.current.androidVrClientVersion;
+    return _queryInnerTubeClient(
+      videoId: videoId,
+      clientName: 'ANDROID_VR',
+      clientContext: {
+        'clientName': 'ANDROID_VR',
+        'clientVersion': vrVersion,
+        'deviceModel': 'Quest 3',
+        'osName': 'Android',
+        'osVersion': '12',
+        'androidSdkVersion': '32',
+        'hl': 'en',
+        'timeZone': 'UTC',
+        'utcOffsetMinutes': 0,
+      },
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': androidVrUserAgent,
+      },
+      preferMuxed: preferMuxed,
+    );
+  }
+
+  Future<ResolvedFastStream?> _queryTvSimplyEmbedded(
+    String videoId, {
+    bool preferMuxed = false,
+  }) {
+    return _queryInnerTubeClient(
+      videoId: videoId,
+      clientName: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
+      clientContext: {
+        'clientName': 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
+        'clientVersion': '2.0',
+        'hl': 'en',
+        'timeZone': 'UTC',
+        'gl': 'US',
+        'utcOffsetMinutes': 0,
+      },
+      headers: const {
+        'Content-Type': 'application/json',
+        'User-Agent': _webBootstrapUserAgent,
+        'Origin': 'https://www.youtube.com',
+        'Referer': 'https://www.youtube.com/',
+        'Sec-Fetch-Mode': 'navigate',
+      },
+      extraBody: const {
+        'thirdParty': {'embedUrl': 'https://www.youtube.com/'},
+      },
+      preferMuxed: preferMuxed,
+    );
+  }
+
+  Future<ResolvedFastStream?> _queryIos(
+    String videoId, {
+    bool preferMuxed = false,
+  }) {
+    final cfg = RemoteConfigService.current;
+    return _queryInnerTubeClient(
+      videoId: videoId,
+      clientName: 'IOS',
+      clientContext: {
+        'clientName': 'IOS',
+        'clientVersion': cfg.iosClientVersion,
+        'deviceMake': 'Apple',
+        'deviceModel': 'iPhone16,2',
+        'userAgent': cfg.iosUserAgent,
+        'platform': 'MOBILE',
+        'osName': 'IOS',
+        'osVersion': '18.3.2',
+        'hl': 'en',
+        'timeZone': 'UTC',
+        'utcOffsetMinutes': 0,
+      },
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': cfg.iosUserAgent,
+      },
+      preferMuxed: preferMuxed,
+      preferHls: !preferMuxed,
+    );
+  }
+
+  Future<ResolvedFastStream?> _queryAndroid(String videoId) {
+    return _queryInnerTubeClient(
+      videoId: videoId,
+      clientName: 'ANDROID',
+      clientContext: {
+        'clientName': 'ANDROID',
+        'clientVersion': '20.10.38',
+        'androidSdkVersion': 34,
+        'hl': 'vi',
+        'gl': 'VN',
+      },
+      headers: const {
+        'Content-Type': 'application/json',
+        'User-Agent': android20UserAgent,
+      },
+      preferMuxed: true,
+    );
+  }
+
+  Future<ResolvedFastStream?> _queryExplodeFallback(
+    String videoId, {
+    bool preferMuxed = false,
+  }) async {
+    const clients = [
+      (name: 'ANDROID_SDKLESS', client: YoutubeApiClient.androidSdkless),
+      (name: 'TVHTML5', client: YoutubeApiClient.tv),
+      (name: 'SAFARI', client: YoutubeApiClient.safari),
+    ];
+    for (final entry in clients) {
+      try {
+        final manifest =
+            await _transport.getExplodeManifest(videoId, entry.client);
+        if (manifest == null) continue;
+        final picked = _pickMp4AudioStream(
+          manifest,
+          preferMuxed: preferMuxed,
+        );
+        if (picked != null && picked.url.toString().isNotEmpty) {
+          return ResolvedFastStream(
+            url: picked.url.toString(),
+            bitrate: picked.bitrate.bitsPerSecond,
+            container: picked.container.name.toLowerCase(),
+            source: entry.name,
+            contentLength: picked.size.totalBytes,
+          );
+        }
+      } catch (e) {
+        debugPrint('[YoutubeStream] Explode ${entry.name} failed ($videoId): $e');
+      }
     }
     return null;
   }
 
-  Future<ResolvedFastStream?> _resolveDirectInnerTubeMuxed(String videoId) async {
-    final completer = Completer<ResolvedFastStream?>();
-    int pending = 2;
-
-    void finishOne(ResolvedFastStream? res) {
-      if (res != null && res.url.isNotEmpty && !completer.isCompleted) {
-        completer.complete(res);
-        return;
-      }
-      pending--;
-      if (pending == 0 && !completer.isCompleted) {
-        completer.complete(null);
-      }
-    }
-
-    unawaited(
-      _queryInnerTubeDirect(
-        videoId: videoId,
-        clientName: 'ANDROID',
-        clientVersion: '20.10.38',
-        userAgent: android20UserAgent,
-        androidSdkVersion: 34,
-      ).then(finishOne),
-    );
-
-    unawaited(
-      _queryInnerTubeDirect(
-        videoId: videoId,
-        clientName: 'IOS',
-        clientVersion: '19.29.1',
-        userAgent: 'com.google.ios.youtube/19.29.1 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X)',
-      ).then(finishOne),
-    );
-
-    return completer.future;
-  }
-
-  Future<ResolvedFastStream?> _extractSingleClientAudioMp4(
+  Future<ResolvedFastStream?> _resolveMultiClientStream(
     String videoId, {
     bool preferMuxed = false,
+    bool allowExplodeFallback = true,
   }) async {
-    final direct = await _resolveDirectInnerTubeMuxed(videoId);
-    if (direct != null && direct.url.isNotEmpty) {
-      return direct;
+    if (isYtCircuitOpen) {
+      return null;
     }
 
-    final clients = <(String, YoutubeApiClient)>[
-      ('ANDROID', YoutubeApiClient.android),
-      ('ANDROID_MUSIC', YoutubeApiClient.androidMusic),
+    final tiers = <({
+      String clientKey,
+      Future<ResolvedFastStream?> Function() run,
+    })>[
+      (
+        clientKey: 'VISIONOS',
+        run: () => _queryVisionOs(videoId, preferMuxed: preferMuxed),
+      ),
+      (
+        clientKey: 'ANDROID_VR',
+        run: () => _queryAndroidVr(videoId, preferMuxed: preferMuxed),
+      ),
+      (
+        clientKey: 'TVHTML5_SIMPLY_EMBEDDED_PLAYER',
+        run: () => _queryTvSimplyEmbedded(videoId, preferMuxed: preferMuxed),
+      ),
+      (
+        clientKey: 'IOS',
+        run: () => _queryIos(videoId, preferMuxed: preferMuxed),
+      ),
+      (
+        clientKey: 'ANDROID',
+        run: () => _queryAndroid(videoId),
+      ),
+      if (allowExplodeFallback)
+        (
+          clientKey: 'EXPLODE',
+          run: () =>
+              _queryExplodeFallback(videoId, preferMuxed: preferMuxed),
+        ),
     ];
 
-    final completer = Completer<ResolvedFastStream?>();
-    int pending = clients.length;
-
-    for (final (name, client) in clients) {
-      unawaited(() async {
-        try {
-          if (_disposed || completer.isCompleted) return;
-          final manifest = await _yt.videos.streamsClient
-              .getManifest(
-                videoId,
-                ytClients: [client],
-                requireWatchPage: false,
-              )
-              .timeout(const Duration(seconds: 4));
-          if (completer.isCompleted) return;
-
-          final picked = _pickMp4AudioStream(
-            manifest,
-            preferMuxed: true,
-          );
-          if (picked == null) return;
-
-          final url = picked.url.toString();
-          if (url.isEmpty) return;
-
-          if (!completer.isCompleted) {
-            completer.complete(
-              ResolvedFastStream(
-                url: url,
-                bitrate: picked.bitrate.bitsPerSecond,
-                container: picked.container.name.toLowerCase(),
-                source: name,
-                contentLength: picked.size.totalBytes,
-              ),
-            );
-          }
-        } catch (e) {
-          debugPrint('[YoutubeStream] $name failed ($videoId): $e');
-        } finally {
-          pending--;
-          if (pending == 0 && !completer.isCompleted) {
-            completer.complete(null);
-          }
-        }
-      }());
+    for (final tier in tiers) {
+      if (isClientInCooldown(tier.clientKey)) {
+        continue;
+      }
+      final res = await tier.run();
+      if (res != null && res.url.isNotEmpty) {
+        _recordClientSuccess(tier.clientKey);
+        reportYoutubeStreamSuccess();
+        return res;
+      }
+      _recordClientFailure(tier.clientKey);
     }
 
-    return completer.future;
+    reportYoutubeStreamFailure();
+    return null;
   }
 
   Future<CachedStreamEntry?> resolveStreamEntry(
     Track track, {
     bool forceRefresh = false,
     bool preferMuxed = false,
+    bool allowExplodeFallback = true,
   }) async {
     if (!forceRefresh && !preferMuxed) {
       final vid = getCachedVideoIdSync(track);
@@ -491,6 +1104,7 @@ class YoutubeStreamService {
       track,
       forceRefresh: forceRefresh,
       preferMuxed: preferMuxed,
+      allowExplodeFallback: allowExplodeFallback,
     );
     if (!forceRefresh && !preferMuxed) {
       _inflightResolves[track.id] = future;
@@ -509,6 +1123,7 @@ class YoutubeStreamService {
     Track track, {
     required bool forceRefresh,
     required bool preferMuxed,
+    required bool allowExplodeFallback,
   }) async {
     final videoId = await resolveVideoId(track);
     if (videoId == null) return null;
@@ -521,9 +1136,10 @@ class YoutubeStreamService {
       await HiveCacheService.invalidateStreamUrl(videoId);
     }
 
-    final resolved = await _extractSingleClientAudioMp4(
+    final resolved = await _resolveMultiClientStream(
       videoId,
       preferMuxed: preferMuxed,
+      allowExplodeFallback: allowExplodeFallback,
     );
     if (resolved == null || resolved.url.isEmpty) return null;
 
@@ -548,6 +1164,7 @@ class YoutubeStreamService {
       track,
       forceRefresh: forceRefresh,
       preferMuxed: preferMuxed,
+      allowExplodeFallback: allowExplodeFallback,
     );
     return entry?.url;
   }
@@ -556,8 +1173,8 @@ class YoutubeStreamService {
     final videoId = await resolveVideoId(track);
     if (videoId == null) return null;
     for (final client in [
+      YoutubeApiClient.androidSdkless,
       YoutubeApiClient.android,
-      YoutubeApiClient.androidMusic,
     ]) {
       try {
         final manifest = await _yt.videos.streamsClient

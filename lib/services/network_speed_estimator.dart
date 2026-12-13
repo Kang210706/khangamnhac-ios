@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart';
+
 class NetworkSpeedEstimator {
   NetworkSpeedEstimator._();
   static final NetworkSpeedEstimator instance = NetworkSpeedEstimator._();
@@ -7,6 +9,12 @@ class NetworkSpeedEstimator {
 
   double get estimatedKbps => _ewmaKbps;
   bool get isSlowNetwork => _samples >= 1 && _ewmaKbps < 280.0;
+
+  @visibleForTesting
+  void resetForTest() {
+    _ewmaKbps = 1500.0;
+    _samples = 0;
+  }
 
   void recordSample({required int bytes, required int elapsedMs}) {
     if (bytes <= 1024 || elapsedMs <= 0) return;
@@ -23,11 +31,11 @@ class NetworkSpeedEstimator {
   /// Target max audio bitrate in bps for adaptive codec selection.
   int targetMaxBitrateBps({bool lowEndMode = false}) {
     if (lowEndMode || isSlowNetwork) {
-      return 96000; // 64-96 kbps Opus/AAC for instant startup on weak devices/networks
+      return 140000;
     }
     if (_ewmaKbps < 650.0) {
-      return 135000;
+      return 160000;
     }
-    return 192000;
+    return 280000;
   }
 }

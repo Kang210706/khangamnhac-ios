@@ -46,7 +46,11 @@ class EncryptedSmartCacheService {
     if (_initialized) return;
     try {
       final tmp = await getTemporaryDirectory();
-      final d = Directory('${tmp.path}/smart_enc_cache_v3');
+      final legacy = Directory('${tmp.path}/smart_enc_cache_v3');
+      if (await legacy.exists()) {
+        await legacy.delete(recursive: true).catchError((_) => legacy);
+      }
+      final d = Directory('${tmp.path}/smart_enc_cache_v4');
       if (!await d.exists()) {
         await d.create(recursive: true);
       }
@@ -247,6 +251,18 @@ class EncryptedSmartCacheService {
     }
   }
 
+  Future<void> invalidateKey(String key) async {
+    if (key.isEmpty) return;
+    _usageMeta.remove(key);
+    final dir = _dir;
+    if (dir == null) return;
+    final f = File('${dir.path}/${_safeKey(key)}.kenc');
+    if (await f.exists()) {
+      await f.delete().catchError((_) => f);
+    }
+    unawaited(_saveMeta());
+  }
+
   Future<void> cacheStreamUrlInBackground({
     required String key,
     required String url,
@@ -258,11 +274,17 @@ class EncryptedSmartCacheService {
     _inflightKeys.add(key);
     final sw = Stopwatch()..start();
     try {
+      final effectiveHeaders = <String, String>{
+        if (headers != null) ...headers,
+      };
+      if (!effectiveHeaders.keys.any((k) => k.toLowerCase() == 'range')) {
+        effectiveHeaders['Range'] = 'bytes=0-';
+      }
       final res = await _dio.get<List<int>>(
         url,
         options: Options(
           responseType: ResponseType.bytes,
-          headers: headers,
+          headers: effectiveHeaders,
           receiveTimeout: const Duration(seconds: 20),
         ),
       );
@@ -272,6 +294,19 @@ class EncryptedSmartCacheService {
           res.statusCode! < 300 &&
           res.data != null &&
           res.data!.length >= 500000) {
+        int expectedLen = 0;
+        final cr = res.headers.value('content-range');
+        if (cr != null) {
+          final m = RegExp(r'/(\d+)').firstMatch(cr);
+          if (m != null) expectedLen = int.tryParse(m.group(1) ?? '') ?? 0;
+        }
+        if (expectedLen <= 0) {
+          expectedLen =
+              int.tryParse(res.headers.value('content-length') ?? '') ?? 0;
+        }
+        if (expectedLen > 0 && res.data!.length < (expectedLen * 0.98).floor()) {
+          return;
+        }
         final bytes = Uint8List.fromList(res.data!);
         NetworkSpeedEstimator.instance.recordSample(
           bytes: bytes.length,

@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:ui';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -8,6 +7,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/app_state.dart';
 import '../screens/now_playing_screen.dart';
 import '../theme/app_theme.dart';
+import '../utils/high_res_artwork.dart';
 import 'glass_components.dart';
 import 'scifi_cover_transition.dart';
 import 'track_widgets.dart';
@@ -56,9 +56,6 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
     final track = ref.watch(currentTrackProvider);
     if (track == null) return const SizedBox.shrink();
 
-    final lowEndMode = ref.watch(
-      appStateProvider.select((s) => s.lowEndMode),
-    );
     final isPlaying = ref.watch(isPlayingProvider);
     final isBuffering = ref.watch(isBufferingProvider);
     final isLoading = ref.watch(
@@ -71,18 +68,27 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
     final transitionDirection = ref.watch(
       appStateProvider.select((s) => s.trackTransitionDirection),
     );
+    final lowEndMode = ref.watch(
+      appStateProvider.select((s) => s.lowEndMode),
+    );
     final isNext = transitionDirection >= 0;
 
-    if (upcoming != null && upcoming.id != _lastPrecachedNextId) {
+    if (!lowEndMode &&
+        upcoming != null &&
+        upcoming.id != _lastPrecachedNextId) {
       _lastPrecachedNextId = upcoming.id;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
+        final upgraded = HighResArtworkHelper.upgrade(
+          upcoming.artworkUrl,
+          size: 1200,
+        );
         unawaited(
           precacheImage(
             CachedNetworkImageProvider(
-              upcoming.artworkUrl,
-              maxWidth: 600,
-              maxHeight: 600,
+              upgraded,
+              maxWidth: 720,
+              maxHeight: 720,
             ),
             context,
           ).catchError((_) {}),
@@ -118,44 +124,25 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
             child: RepaintBoundary(
               child: ClipRRect(
                 borderRadius: radius,
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(
-                    sigmaX: lowEndMode ? 0 : 10,
-                    sigmaY: lowEndMode ? 0 : 10,
-                  ),
                 child: Container(
                   height: widget.embedded ? double.infinity : (isCompact ? 52 : 58),
                   decoration: BoxDecoration(
                     borderRadius: radius,
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: p.isLight
-                          ? [
-                              Colors.white.withValues(alpha: 0.88),
-                              Colors.white.withValues(alpha: 0.72),
-                            ]
-                          : [
-                              Colors.white.withValues(alpha: 0.14),
-                              Colors.white.withValues(alpha: 0.06),
-                            ],
-                    ),
+                    color: p.glassSurface,
                     border: Border.all(
-                      color: _hovered
-                          ? p.borderGlow
-                          : (p.isLight
-                              ? Colors.black.withValues(alpha: 0.10)
-                              : Colors.white.withValues(alpha: 0.18)),
+                      color: _hovered ? p.borderGlow : p.border,
                       width: 0.8,
                     ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: Colors.black
-                            .withValues(alpha: p.isLight ? 0.10 : 0.34),
-                        blurRadius: 20,
-                        offset: const Offset(0, 8),
-                      ),
-                    ],
+                    boxShadow: lowEndMode
+                        ? null
+                        : [
+                            BoxShadow(
+                              color: Colors.black
+                                  .withValues(alpha: p.isLight ? 0.08 : 0.28),
+                              blurRadius: 12,
+                              offset: const Offset(0, 4),
+                            ),
+                          ],
                   ),
                   child: Column(
                     mainAxisAlignment: MainAxisAlignment.center,
@@ -178,6 +165,10 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
                                 borderRadius: isCompact ? 19 : 12,
                                 highQuality: false,
                                 laserHeight: 1.5,
+                                direction: transitionDirection,
+                                transitionDuration: Duration(
+                                  milliseconds: lowEndMode ? 280 : 520,
+                                ),
                               ),
                             ),
                             SizedBox(width: isCompact ? 9 : 11),
@@ -320,7 +311,6 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
           ),
         ),
       ),
-    ),
     );
 
     if (isCompact || widget.embedded) {

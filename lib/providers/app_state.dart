@@ -33,6 +33,7 @@ import '../services/soundcloud_service.dart';
 import '../services/sponsorblock_service.dart';
 import '../services/supabase_sync_service.dart';
 import '../services/youtube_stream_service.dart';
+import '../utils/privacy_legal_texts.dart';
 import '../utils/search_matcher.dart';
 
 final appStateProvider = ChangeNotifierProvider<AppState>((ref) {
@@ -136,6 +137,10 @@ class AppState extends ChangeNotifier {
   static const String _kPlayRecordsKey = 'khang_play_records';
   static const String _kFollowedArtistsKey = 'khang_followed_artists';
   static const String _kSettingsUpdatedAtKey = 'khang_settings_updated_at';
+  static const String _kLegalConsentAcceptedKey = 'khang_legal_consent_accepted';
+  static const String _kLegalConsentVersionKey = 'khang_legal_consent_version';
+  static const String _kLegalConsentTimestampKey =
+      'khang_legal_consent_timestamp';
 
   bool _isLightTheme = false;
   String _languageCode = 'vi';
@@ -148,6 +153,9 @@ class AppState extends ChangeNotifier {
   bool _backupStreamEnabled = true;
   bool _lowEndMode = false;
   int _settingsUpdatedAt = 0;
+  bool _legalConsentAccepted = false;
+  String? _legalConsentVersion;
+  int? _legalConsentTimestampMs;
 
   String? _userAvatarPath;
 
@@ -267,6 +275,10 @@ class AppState extends ChangeNotifier {
   SleepTimerState get sleepTimerState => _sleepTimer.state;
   AuthUserProfile? get authUser => _authUser;
   CloudSyncStatus get syncStatus => _syncStatus;
+  bool get hasAcceptedLegalConsent =>
+      _legalConsentAccepted && _legalConsentVersion == kLegalConsentVersion;
+  String? get legalConsentVersion => _legalConsentVersion;
+  int? get legalConsentTimestampMs => _legalConsentTimestampMs;
 
   List<Playlist> get homeShelves => _homeShelves;
   List<Playlist> get madeForYouShelves => _madeForYouShelves;
@@ -418,7 +430,13 @@ class AppState extends ChangeNotifier {
     audioHandler.onNativeQueueAdvancedCallback =
         (track) => _handleNativeQueueAdvanced(track);
     audioHandler.onPlaybackFailureCallback =
-        (track, reason) => unawaited(_handlePlaybackFailure(track, reason));
+        (track, reason, {resumePosition}) => unawaited(
+              _handlePlaybackFailure(
+                track,
+                reason,
+                resumePosition: resumePosition,
+              ),
+            );
 
     _playerSubs.add(
       audioHandler.playingStream.listen((playing) {
@@ -514,6 +532,9 @@ class AppState extends ChangeNotifier {
     _lowEndMode = prefs.getBool(_kLowEndModeKey) ?? false;
     _applyLowEndTuning(_lowEndMode);
     _settingsUpdatedAt = prefs.getInt(_kSettingsUpdatedAtKey) ?? 0;
+    _legalConsentAccepted = prefs.getBool(_kLegalConsentAcceptedKey) ?? false;
+    _legalConsentVersion = prefs.getString(_kLegalConsentVersionKey);
+    _legalConsentTimestampMs = prefs.getInt(_kLegalConsentTimestampKey);
     _userAvatarPath = HiveCacheService.getUserAvatarPathSync();
 
     _likedSongs = _decodeTrackList(prefs.getString(_kLikedSongsKey));
@@ -804,14 +825,113 @@ class AppState extends ChangeNotifier {
 
   Future<void> signOut() async {
     final sb = SupabaseSyncService.client;
-    if (sb == null) return;
     SupabaseSyncService.unsubscribeFromUserLibrary();
     SupabaseSyncService.cancelScheduledCloudSync();
-    await sb.auth.signOut();
+    if (sb != null) {
+      try {
+        await sb.auth.signOut();
+      } catch (_) {}
+    }
     _authUser = null;
     _syncStatus = CloudSyncStatus.idle;
     notifyListeners();
-    showNotice('Đã đăng xuất tài khoản.');
+    showNotice(tr('Đã đăng xuất tài khoản.', 'Signed out.'));
+  }
+
+  @visibleForTesting
+  void setAuthUserForTest(AuthUserProfile? user) {
+    _authUser = user;
+    notifyListeners();
+  }
+
+  Future<void> loadLegalConsentState() async {
+    final prefs = await SharedPreferences.getInstance();
+    _legalConsentAccepted = prefs.getBool(_kLegalConsentAcceptedKey) ?? false;
+    _legalConsentVersion = prefs.getString(_kLegalConsentVersionKey);
+    _legalConsentTimestampMs = prefs.getInt(_kLegalConsentTimestampKey);
+    notifyListeners();
+  }
+
+  Future<void> acceptLegalConsent({String? version}) async {
+    final resolvedVersion = version ?? kLegalConsentVersion;
+    final nowMs = DateTime.now().millisecondsSinceEpoch;
+    _legalConsentAccepted = true;
+    _legalConsentVersion = resolvedVersion;
+    _legalConsentTimestampMs = nowMs;
+    final prefs = await SharedPreferences.getInstance();
+    await Future.wait([
+      prefs.setBool(_kLegalConsentAcceptedKey, true),
+      prefs.setString(_kLegalConsentVersionKey, resolvedVersion),
+      prefs.setInt(_kLegalConsentTimestampKey, nowMs),
+    ]);
+    notifyListeners();
+  }
+
+  Future<void> clearLegalConsent() async {
+    _legalConsentAccepted = false;
+    _legalConsentVersion = null;
+    _legalConsentTimestampMs = null;
+    final prefs = await SharedPreferences.getInstance();
+    await Future.wait([
+      prefs.remove(_kLegalConsentAcceptedKey),
+      prefs.remove(_kLegalConsentVersionKey),
+      prefs.remove(_kLegalConsentTimestampKey),
+    ]);
+    notifyListeners();
+  }
+
+  Future<({bool cloudDeleted, String? warning})>
+      withdrawConsentAndDeleteCloudData({
+    Future<void> Function(String table, String userId)? deleteTableOverride,
+  }) async {
+    SupabaseSyncService.unsubscribeFromUserLibrary();
+    SupabaseSyncService.cancelScheduledCloudSync();
+
+    final uid = _authUser?.id;
+    bool cloudDeleted = true;
+    String? warning;
+
+    if (uid != null && uid.isNotEmpty) {
+      final res = await SupabaseSyncService.deleteUserCloudData(
+        uid,
+        deleteTableOverride: deleteTableOverride,
+      );
+      cloudDeleted = res.ok;
+      if (!res.ok) {
+        warning = res.error;
+      }
+    }
+
+    await clearLegalConsent();
+
+    final sb = SupabaseSyncService.client;
+    if (sb != null) {
+      try {
+        await sb.auth.signOut();
+      } catch (_) {}
+    }
+
+    _authUser = null;
+    _syncStatus = CloudSyncStatus.idle;
+    notifyListeners();
+
+    if (cloudDeleted) {
+      showNotice(
+        tr(
+          'Đã rút lại đồng ý và xóa dữ liệu đám mây (user_library & play_history).',
+          'Consent withdrawn and cloud data deleted (user_library & play_history).',
+        ),
+      );
+    } else {
+      showNotice(
+        tr(
+          'Đã xóa trạng thái đồng ý và đăng xuất. Xóa dữ liệu đám mây chưa hoàn tất, hãy thử lại hoặc liên hệ $kPrivacySupportEmail.',
+          'Local consent cleared and signed out. Cloud deletion incomplete; please retry or contact $kPrivacySupportEmail.',
+        ),
+      );
+    }
+
+    return (cloudDeleted: cloudDeleted, warning: warning);
   }
 
   Future<void> refreshHomeFeed({bool silent = false}) async {
@@ -1500,6 +1620,7 @@ class AppState extends ChangeNotifier {
     bool preferMuxed = false,
     bool isManualSwitch = true,
     int? transitionDirection,
+    Duration? initialPosition,
   }) async {
     final int currentRequestId = ++_playRequestId;
     final int currentSession = ++_playbackSessionId;
@@ -1555,7 +1676,7 @@ class AppState extends ChangeNotifier {
     _isLoadingStream =
         !standbyHit && localPath == null && instantCachedUrl == null;
     _isBuffering = !standbyHit && localPath == null;
-    _position = Duration.zero;
+    _position = initialPosition ?? Duration.zero;
     _duration =
         track.duration > 0 ? Duration(seconds: track.duration) : Duration.zero;
     _activeSponsorSegments = const [];
@@ -1598,6 +1719,7 @@ class AppState extends ChangeNotifier {
           preferMuxed: preferMuxed,
           isManualSwitch: isManualSwitch,
           quickFadeOut: false,
+          initialPosition: initialPosition,
         );
         if (!completer.isCompleted) completer.complete();
       });
@@ -1614,6 +1736,7 @@ class AppState extends ChangeNotifier {
       preferMuxed: preferMuxed,
       isManualSwitch: isManualSwitch,
       quickFadeOut: false,
+      initialPosition: initialPosition,
     );
   }
 
@@ -1627,6 +1750,7 @@ class AppState extends ChangeNotifier {
     required bool preferMuxed,
     required bool isManualSwitch,
     required bool quickFadeOut,
+    Duration? initialPosition,
   }) async {
     audioHandler.beginBackgroundTransition();
     Future<HybridResolvedSource?>? concurrentResolveFuture;
@@ -1669,6 +1793,7 @@ class AppState extends ChangeNotifier {
           crossfadeSeconds: _crossfadeDuration,
           normalizeVolume: _normalizeVolume,
           isManualSwitch: isManualSwitch,
+          initialPosition: initialPosition,
         );
         if (currentRequestId != _playRequestId ||
             currentSession != _playbackSessionId) {
@@ -1688,6 +1813,7 @@ class AppState extends ChangeNotifier {
           crossfadeSeconds: _crossfadeDuration,
           normalizeVolume: _normalizeVolume,
           isManualSwitch: isManualSwitch,
+          initialPosition: initialPosition,
         );
         if (currentRequestId != _playRequestId ||
             currentSession != _playbackSessionId) {
@@ -1725,6 +1851,7 @@ class AppState extends ChangeNotifier {
           crossfadeSeconds: _crossfadeDuration,
           normalizeVolume: _normalizeVolume,
           isManualSwitch: isManualSwitch,
+          initialPosition: initialPosition,
         );
         if (currentRequestId != _playRequestId ||
             currentSession != _playbackSessionId) {
@@ -1923,12 +2050,25 @@ class AppState extends ChangeNotifier {
     }
   }
 
-  Future<void> _handlePlaybackFailure(Track track, String reason) async {
+  Future<void> _handlePlaybackFailure(
+    Track track,
+    String reason, {
+    Duration? resumePosition,
+  }) async {
     final int currentRequestId = _playRequestId;
     if (_currentTrack?.id != track.id) return;
     if (!_retriedTrackIds.contains(track.id)) {
       _retriedTrackIds.add(track.id);
-      await YoutubeStreamService.instance.invalidateTrackCache(track);
+      final vid = YoutubeStreamService.instance.getCachedVideoIdSync(track);
+      final smartKey = EncryptedSmartCacheService.instance.smartKeyForTrack(
+        track,
+        resolvedVideoId: vid,
+      );
+      await Future.wait([
+        YoutubeStreamService.instance.invalidateTrackCache(track),
+        ProgressiveAudioCacheService.instance.invalidate(vid ?? track.id),
+        EncryptedSmartCacheService.instance.invalidateKey(smartKey),
+      ]);
       if (currentRequestId != _playRequestId || _currentTrack?.id != track.id) {
         return;
       }
@@ -1936,7 +2076,8 @@ class AppState extends ChangeNotifier {
         track,
         contextQueue: _queue,
         forceRefreshStream: true,
-        preferMuxed: true,
+        preferMuxed: false,
+        initialPosition: resumePosition,
         transitionDirection: _trackTransitionDirection,
       );
       return;

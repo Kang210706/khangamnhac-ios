@@ -21,7 +21,9 @@ import 'services/supabase_sync_service.dart';
 import 'theme/app_theme.dart';
 import 'utils/app_strings.dart';
 import 'widgets/glass_components.dart';
+import 'widgets/khang_logo.dart';
 import 'widgets/mini_player.dart';
+import 'widgets/track_widgets.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -76,6 +78,9 @@ class KhangMusicApp extends ConsumerWidget {
     final isLight = ref.watch(
       appStateProvider.select((s) => s.isLightTheme),
     );
+    final lowEndMode = ref.watch(
+      appStateProvider.select((s) => s.lowEndMode),
+    );
     ref.watch(
       appStateProvider.select((s) => s.languageCode),
     );
@@ -84,11 +89,14 @@ class KhangMusicApp extends ConsumerWidget {
       isLight ? SystemUiOverlayStyle.dark : SystemUiOverlayStyle.light,
     );
 
-    return MaterialApp(
-      title: 'Khang Music',
-      debugShowCheckedModeBanner: false,
-      theme: AppTheme.buildTheme(isLight),
-      home: const MainShell(),
+    return KhangPerformanceScope(
+      lowEndMode: lowEndMode,
+      child: MaterialApp(
+        title: 'Khang Music',
+        debugShowCheckedModeBanner: false,
+        theme: AppTheme.buildTheme(isLight),
+        home: const MainShell(),
+      ),
     );
   }
 }
@@ -105,6 +113,9 @@ class _MainShellState extends ConsumerState<MainShell>
   final ValueNotifier<int> _tabIndexNotifier = ValueNotifier<int>(0);
   final ValueNotifier<int> _librarySegmentNotifier = ValueNotifier<int>(0);
   final ValueNotifier<bool> _navCollapsed = ValueNotifier<bool>(false);
+  final ValueNotifier<bool> _hideHomeLogoNotifier = ValueNotifier<bool>(true);
+  final GlobalKey _homeBrandLogoKey = GlobalKey();
+  bool _showLaunchMorph = true;
   late final List<Widget> _pages;
 
   @override
@@ -114,6 +125,8 @@ class _MainShellState extends ConsumerState<MainShell>
     WidgetsBinding.instance.addPostFrameCallback((_) => _checkForAppUpdate());
     _pages = [
       HomeScreen(
+        brandLogoKey: _homeBrandLogoKey,
+        hideBrandLogoNotifier: _hideHomeLogoNotifier,
         onOpenStats: _openStatsTab,
         onOpenSettings: _openSettingsTab,
       ),
@@ -150,6 +163,7 @@ class _MainShellState extends ConsumerState<MainShell>
     _tabIndexNotifier.dispose();
     _librarySegmentNotifier.dispose();
     _navCollapsed.dispose();
+    _hideHomeLogoNotifier.dispose();
     super.dispose();
   }
 
@@ -198,7 +212,13 @@ class _MainShellState extends ConsumerState<MainShell>
               valueListenable: _tabIndexNotifier,
               builder: (_, tabIndex, __) => IndexedStack(
                 index: tabIndex,
-                children: _pages,
+                children: List<Widget>.generate(
+                  _pages.length,
+                  (i) => TickerMode(
+                    enabled: tabIndex == i,
+                    child: RepaintBoundary(child: _pages[i]),
+                  ),
+                ),
               ),
             ),
             const _StatusNoticeOverlay(),
@@ -216,7 +236,153 @@ class _MainShellState extends ConsumerState<MainShell>
                 },
               ),
             ),
+            if (_showLaunchMorph)
+              _LaunchLogoMorphOverlay(
+                targetLogoKey: _homeBrandLogoKey,
+                onFinished: () {
+                  _hideHomeLogoNotifier.value = false;
+                  if (mounted) {
+                    setState(() => _showLaunchMorph = false);
+                  }
+                },
+              ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+class _LaunchLogoMorphOverlay extends StatefulWidget {
+  final GlobalKey targetLogoKey;
+  final VoidCallback onFinished;
+
+  const _LaunchLogoMorphOverlay({
+    required this.targetLogoKey,
+    required this.onFinished,
+  });
+
+  @override
+  State<_LaunchLogoMorphOverlay> createState() =>
+      _LaunchLogoMorphOverlayState();
+}
+
+class _LaunchLogoMorphOverlayState extends State<_LaunchLogoMorphOverlay>
+    with SingleTickerProviderStateMixin {
+  static const double _startLogoSize = 76.0;
+  static const double _endLogoSize = 32.0;
+
+  late final AnimationController _controller;
+  Timer? _holdTimer;
+  bool _morphStarted = false;
+  Offset? _measuredTargetCenter;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 550),
+    );
+    _controller.addStatusListener((status) {
+      if (status == AnimationStatus.completed) {
+        widget.onFinished();
+      }
+    });
+    _holdTimer = Timer(const Duration(milliseconds: 220), _beginMorph);
+  }
+
+  void _beginMorph() {
+    if (!mounted) return;
+    _measureTargetCenter();
+    setState(() => _morphStarted = true);
+    _controller.forward();
+  }
+
+  void _measureTargetCenter() {
+    final targetCtx = widget.targetLogoKey.currentContext;
+    final targetBox = targetCtx?.findRenderObject() as RenderBox?;
+    final overlayBox = context.findRenderObject() as RenderBox?;
+    if (targetBox != null &&
+        targetBox.hasSize &&
+        targetBox.attached &&
+        overlayBox != null &&
+        overlayBox.hasSize) {
+      final globalTopLeft = targetBox.localToGlobal(Offset.zero);
+      final localTopLeft = overlayBox.globalToLocal(globalTopLeft);
+      _measuredTargetCenter = localTopLeft +
+          Offset(targetBox.size.width / 2, targetBox.size.height / 2);
+    }
+  }
+
+  Offset _fallbackTargetCenter(BuildContext context) {
+    final mq = MediaQuery.of(context);
+    final isWide = mq.size.width >= 760;
+    final hPad = isWide ? ((mq.size.width - 1100) / 2).clamp(28.0, 260.0) : 16.0;
+    return Offset(
+      hPad + _endLogoSize / 2,
+      mq.padding.top + 16.0 + _endLogoSize / 2,
+    );
+  }
+
+  @override
+  void dispose() {
+    _holdTimer?.cancel();
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final screen = MediaQuery.sizeOf(context);
+    final startCenter = Offset(screen.width / 2, screen.height / 2);
+    final endCenter = _measuredTargetCenter ?? _fallbackTargetCenter(context);
+    const endScale = _endLogoSize / _startLogoSize;
+
+    return Positioned.fill(
+      child: IgnorePointer(
+        ignoring: _morphStarted,
+        child: RepaintBoundary(
+          child: AnimatedBuilder(
+            animation: _controller,
+            builder: (context, logoChild) {
+              final t = Curves.easeInOutCubic
+                  .transform(_controller.value.clamp(0.0, 1.0));
+              final backdropOpacity = (1.0 - (t / 0.68)).clamp(0.0, 1.0);
+              final center = Offset.lerp(startCenter, endCenter, t)!;
+              final scale = lerpDouble(1.0, endScale, t)!;
+
+              return Stack(
+                children: [
+                  if (backdropOpacity > 0.01)
+                    Opacity(
+                      opacity: backdropOpacity,
+                      child: ColoredBox(
+                        color: p.canvas,
+                        child: const SizedBox.expand(),
+                      ),
+                    ),
+                  Transform.translate(
+                    offset: center -
+                        const Offset(
+                          _startLogoSize / 2,
+                          _startLogoSize / 2,
+                        ),
+                    child: Transform.scale(
+                      scale: scale,
+                      alignment: Alignment.center,
+                      child: logoChild,
+                    ),
+                  ),
+                ],
+              );
+            },
+            child: KhangLogo(
+              size: _startLogoSize,
+              showBorder: p.isLight,
+            ),
+          ),
         ),
       ),
     );
@@ -300,11 +466,11 @@ class _MorphingLiquidDockState extends ConsumerState<_MorphingLiquidDock>
     super.initState();
     _morphCtrl = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 380),
+      duration: const Duration(milliseconds: 320),
     );
     _curve = CurvedAnimation(
       parent: _morphCtrl,
-      curve: Curves.easeInOutCubicEmphasized,
+      curve: Curves.easeOutExpo,
       reverseCurve: Curves.easeOutCubic,
     );
     widget.collapsedNotifier.addListener(_syncMorphTarget);
@@ -342,6 +508,7 @@ class _MorphingLiquidDockState extends ConsumerState<_MorphingLiquidDock>
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final isLowEnd = KhangPerformanceScope.of(context);
     ref.watch(appStateProvider.select((s) => s.languageCode));
     final hasTrack = ref.watch(
       currentTrackProvider.select((t) => t != null),
@@ -421,38 +588,24 @@ class _MorphingLiquidDockState extends ConsumerState<_MorphingLiquidDock>
                                 onTap: isCompact ? widget.onExpand : null,
                                 child: Container(
                                   decoration: BoxDecoration(
-                                    gradient: LinearGradient(
-                                      begin: Alignment.topLeft,
-                                      end: Alignment.bottomRight,
-                                      colors: p.isLight
-                                          ? [
-                                              const Color(0xFAFFFFFF),
-                                              const Color(0xF0F1F5F9),
-                                            ]
-                                          : [
-                                              const Color(0xFA191C24),
-                                              const Color(0xF50E1016),
-                                            ],
-                                    ),
+                                    color: p.glassSurface,
                                     borderRadius: BorderRadius.circular(32),
-                                    boxShadow: [
-                                      BoxShadow(
-                                        color: Colors.black.withValues(
-                                          alpha: p.isLight ? 0.12 : 0.42,
-                                        ),
-                                        blurRadius: 18,
-                                        offset: const Offset(0, 6),
-                                      ),
-                                    ],
+                                    boxShadow: isLowEnd
+                                        ? null
+                                        : [
+                                            BoxShadow(
+                                              color: Colors.black.withValues(
+                                                alpha: p.isLight ? 0.08 : 0.30,
+                                              ),
+                                              blurRadius: 12,
+                                              offset: const Offset(0, 4),
+                                            ),
+                                          ],
                                     border: Border.all(
                                       color: isCompact
-                                          ? p.accent.withValues(alpha: 0.65)
-                                          : (p.isLight
-                                              ? Colors.black
-                                                  .withValues(alpha: 0.10)
-                                              : Colors.white
-                                                  .withValues(alpha: 0.16)),
-                                      width: 0.9,
+                                          ? p.accent.withValues(alpha: 0.60)
+                                          : p.border,
+                                      width: 0.8,
                                     ),
                                   ),
                                   child: Stack(
@@ -557,44 +710,33 @@ class _LiquidGlassCircleButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
+    final isLowEnd = KhangPerformanceScope.of(context);
     return GestureDetector(
       onTap: onTap,
-      child: ClipOval(
-        child: BackdropFilter(
-          filter: ImageFilter.blur(sigmaX: 16, sigmaY: 16),
-          child: Container(
-            width: size,
-            height: size,
-            decoration: BoxDecoration(
-              shape: BoxShape.circle,
-              gradient: LinearGradient(
-                begin: Alignment.topLeft,
-                end: Alignment.bottomRight,
-                colors: p.isLight
-                    ? [
-                        Colors.white.withValues(alpha: 0.9),
-                        Colors.white.withValues(alpha: 0.72),
-                      ]
-                    : [
-                        Colors.white.withValues(alpha: 0.14),
-                        Colors.white.withValues(alpha: 0.06),
-                      ],
-              ),
-              border: Border.all(
-                color: active
-                    ? p.accent.withValues(alpha: 0.6)
-                    : (p.isLight
-                        ? Colors.black.withValues(alpha: 0.10)
-                        : Colors.white.withValues(alpha: 0.18)),
-                width: 0.8,
-              ),
-            ),
-            child: Icon(
-              icon,
-              size: 22,
-              color: active ? p.accent : p.textPrimary,
-            ),
+      child: Container(
+        width: size,
+        height: size,
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: active ? p.accent.withValues(alpha: 0.16) : p.glassSurface,
+          border: Border.all(
+            color: active ? p.accent.withValues(alpha: 0.55) : p.border,
+            width: 0.8,
           ),
+          boxShadow: isLowEnd
+              ? null
+              : [
+                  BoxShadow(
+                    color: Colors.black.withValues(alpha: p.isLight ? 0.08 : 0.30),
+                    blurRadius: 12,
+                    offset: const Offset(0, 4),
+                  ),
+                ],
+        ),
+        child: Icon(
+          icon,
+          size: 21,
+          color: active ? p.accent : p.textPrimary,
         ),
       ),
     );
@@ -652,7 +794,7 @@ class _NavTabItemState extends State<_NavTabItem> {
                 Text(
                   widget.label,
                   style: TextStyle(
-                    fontSize: 10.5,
+                    fontSize: 11,
                     letterSpacing: -0.1,
                     fontWeight:
                         widget.active ? FontWeight.w700 : FontWeight.w500,

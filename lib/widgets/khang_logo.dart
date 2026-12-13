@@ -22,13 +22,13 @@ class KhangLogo extends StatelessWidget {
         color: Colors.white,
         borderRadius: BorderRadius.circular(radius),
         border: showBorder
-            ? Border.all(color: Colors.black.withValues(alpha: 0.08))
+            ? Border.all(color: Colors.black.withValues(alpha: 0.08), width: 0.8)
             : null,
         boxShadow: [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.22),
-            blurRadius: 10,
-            offset: const Offset(0, 3),
+            color: Colors.black.withValues(alpha: 0.18),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
           ),
         ],
       ),
@@ -76,26 +76,33 @@ class _KhangBarsLogoPainter extends CustomPainter {
 class KhangBrandWordmark extends StatelessWidget {
   final double logoSize;
   final double fontSize;
+  final Key? logoKey;
+  final bool hideLogoIcon;
 
   const KhangBrandWordmark({
     super.key,
     this.logoSize = 32,
     this.fontSize = 20,
+    this.logoKey,
+    this.hideLogoIcon = false,
   });
 
   @override
   Widget build(BuildContext context) {
     final isLight = Theme.of(context).brightness == Brightness.light;
     final khangColor =
-        isLight ? const Color(0xFF111827) : const Color(0xFFF4F4F5);
+        isLight ? const Color(0xFF0F141E) : const Color(0xFFF5F6FA);
     final musicColor =
-        isLight ? const Color(0xFF6B7280) : const Color(0xFFA1A1AA);
+        isLight ? const Color(0xFF60697A) : const Color(0xFF939BAE);
 
     return Row(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.center,
       children: [
-        KhangLogo(size: logoSize, showBorder: isLight),
+        Opacity(
+          opacity: hideLogoIcon ? 0.0 : 1.0,
+          child: KhangLogo(key: logoKey, size: logoSize, showBorder: isLight),
+        ),
         const SizedBox(width: 10),
         Text.rich(
           TextSpan(

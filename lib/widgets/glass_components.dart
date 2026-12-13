@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import '../theme/app_theme.dart';
 
-const Duration kMicroDuration = Duration(milliseconds: 180);
+const Duration kMicroDuration = Duration(milliseconds: 140);
 const Curve kMicroCurve = Curves.easeOutCubic;
 
 class ResponsiveCenter extends StatelessWidget {
@@ -43,15 +43,15 @@ class AmbientStudioBackdrop extends StatelessWidget {
         gradient: LinearGradient(
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
-          stops: const [0.0, 0.35, 1.0],
+          stops: const [0.0, 0.28, 1.0],
           colors: p.isLight
               ? [
-                  p.accent.withValues(alpha: 0.08),
+                  const Color(0xFFEAF3FC),
                   p.canvas,
                   p.canvas,
                 ]
               : [
-                  const Color(0xFF10151C),
+                  const Color(0xFF0C1220),
                   p.canvas,
                   p.canvas,
                 ],
@@ -77,13 +77,13 @@ class GlassContainer extends StatelessWidget {
   const GlassContainer({
     super.key,
     required this.child,
-    this.borderRadius = 18,
+    this.borderRadius = 20,
     this.padding,
     this.margin,
     this.color,
     this.gradient,
     this.borderColor,
-    this.borderWidth = 0.5,
+    this.borderWidth = 0.7,
     this.boxShadow,
     this.blurSigma = 0,
   });
@@ -99,10 +99,7 @@ class GlassContainer extends StatelessWidget {
         gradient: gradient,
         borderRadius: BorderRadius.circular(borderRadius),
         border: Border.all(
-          color: borderColor ??
-              (p.isLight
-                  ? Colors.black.withValues(alpha: 0.07)
-                  : Colors.white12),
+          color: borderColor ?? p.border,
           width: borderWidth,
         ),
         boxShadow: boxShadow,
@@ -151,15 +148,13 @@ class _InteractiveHoverCardState extends State<InteractiveHoverCard> {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final scale = _pressed ? 0.99 : (_hovered ? widget.hoverScale : 1.0);
+    final scale = _pressed ? 0.975 : (_hovered ? widget.hoverScale : 1.0);
 
     final borderColor = _active
         ? p.borderGlow
         : (widget.isSelected
             ? p.accent.withValues(alpha: 0.42)
-            : (p.isLight
-                ? Colors.black.withValues(alpha: 0.06)
-                : Colors.white12));
+            : p.border);
 
     final gradient = _active
         ? (widget.hoverGradient ?? p.hoverCardGradient)
@@ -189,7 +184,7 @@ class _InteractiveHoverCardState extends State<InteractiveHoverCard> {
               decoration: BoxDecoration(
                 gradient: gradient,
                 borderRadius: BorderRadius.circular(widget.borderRadius),
-                border: Border.all(color: borderColor, width: 0.5),
+                border: Border.all(color: borderColor, width: 0.7),
               ),
               child: widget.builder(context, _active),
             ),
@@ -241,7 +236,7 @@ class _InteractiveFilterChipState extends State<InteractiveFilterChip> {
           child: AnimatedContainer(
             duration: kMicroDuration,
             curve: kMicroCurve,
-            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 8),
             decoration: BoxDecoration(
               color: widget.selected
                   ? p.chipActiveBg
@@ -253,7 +248,7 @@ class _InteractiveFilterChipState extends State<InteractiveFilterChip> {
                 color: widget.selected
                     ? Colors.transparent
                     : (active ? p.borderGlow : p.border),
-                width: 0.5,
+                width: 0.7,
               ),
             ),
             child: Text(

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
+import 'package:flutter/foundation.dart';
 import '../models/music_models.dart';
 import 'encrypted_smart_cache_service.dart';
 import 'head_cache_service.dart';
@@ -29,7 +30,7 @@ class LocalHybridAudioProxy {
   static final LocalHybridAudioProxy instance =
       LocalHybridAudioProxy._internal();
 
-  static const int _chunkSizeBytes = 524288;
+  static const int _chunkSizeBytes = 1048576;
   static const String androidYoutubeUserAgent =
       'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip';
 
@@ -50,6 +51,12 @@ class LocalHybridAudioProxy {
   final Map<String, ({String m3u8Text, DateTime expiresAt})> _hlsPlaylists = {};
   final Map<String, Set<HttpClientRequest>> _activeRequests = {};
   final Map<String, int> _cancelledStreamEpoch = {};
+
+  @visibleForTesting
+  YoutubeStreamService? streamServiceOverride;
+
+  YoutubeStreamService get _streamService =>
+      streamServiceOverride ?? YoutubeStreamService.instance;
 
   int get port => _port;
 
@@ -97,10 +104,7 @@ class LocalHybridAudioProxy {
     String url, [
     Map<String, String>? baseHeaders,
   ]) {
-    final clientParam = Uri.tryParse(url)?.queryParameters['c'] ?? '';
-    final defaultHeaders = clientParam == 'IOS'
-        ? YoutubeStreamService.iosPlaybackHeaders
-        : upstreamHeaders;
+    final defaultHeaders = YoutubeStreamService.playbackHeadersForUrl(url);
     return {
       ...defaultHeaders,
       if (baseHeaders != null) ...baseHeaders,
@@ -333,9 +337,9 @@ class LocalHybridAudioProxy {
 
       if (upstreamUrl.isEmpty) {
         final CachedStreamEntry? resolved = meta != null
-            ? await YoutubeStreamService.instance
+            ? await _streamService
                 .resolveStreamEntry(meta.track, preferMuxed: true)
-            : await YoutubeStreamService.instance.resolveStreamEntry(
+            : await _streamService.resolveStreamEntry(
                 Track(
                   id: streamKey,
                   title: streamKey,
@@ -371,7 +375,7 @@ class LocalHybridAudioProxy {
 
       final int start = range.start;
       final int? requestedEnd = range.end;
-      final int targetEnd = requestedEnd != null
+      int targetEnd = requestedEnd != null
           ? (totalLen > 0 ? min(requestedEnd, totalLen - 1) : requestedEnd)
           : (totalLen > 0 ? totalLen - 1 : -1);
 
@@ -409,7 +413,8 @@ class LocalHybridAudioProxy {
       }));
 
       int cursor = start;
-      bool recovered403 = false;
+      int refreshAttempts = 0;
+      int transientErrors = 0;
 
       if (head != null && cursor < head.bytes.length) {
         final headEnd = targetEnd >= 0
@@ -442,38 +447,59 @@ class LocalHybridAudioProxy {
 
           final upstreamRes = await upstreamReq.close();
           if (upstreamRes.statusCode >= 400) {
+            final statusCode = upstreamRes.statusCode;
             await upstreamRes.drain<void>();
-            if (!recovered403 &&
-                (upstreamRes.statusCode == 403 ||
-                    upstreamRes.statusCode == 410)) {
-              recovered403 = true;
-              final refreshed = await YoutubeStreamService.instance
-                  .resolveStreamEntry(
-                meta?.track ??
-                    Track(
-                      id: streamKey,
-                      title: streamKey,
-                      artist: 'YouTube Music',
-                    ),
+            if (refreshAttempts < 2 &&
+                (statusCode == 403 || statusCode == 410)) {
+              refreshAttempts++;
+              final trackForRefresh = meta?.track ??
+                  Track(
+                    id: streamKey,
+                    title: streamKey,
+                    artist: 'YouTube Music',
+                  );
+              final refreshed = await _streamService.resolveStreamEntry(
+                trackForRefresh,
                 forceRefresh: true,
-                preferMuxed: true,
               );
-              if (refreshed != null && refreshed.url.isNotEmpty) {
+              final isHls = refreshed != null &&
+                  (refreshed.container == 'm3u8' ||
+                      refreshed.url.contains('.m3u8'));
+              final canContinue = refreshed != null &&
+                  refreshed.url.isNotEmpty &&
+                  !isHls &&
+                  (refreshed.contentLength <= 0 ||
+                      cursor < refreshed.contentLength);
+              if (canContinue) {
                 upstreamUrl = refreshed.url;
                 reqHeaders = _buildUpstreamHeaders(upstreamUrl);
-                if (meta != null) {
-                  _registry[streamKey] = _RegisteredStreamMeta(
-                    track: meta.track,
-                    url: upstreamUrl,
-                    contentLength: refreshed.contentLength > 0
-                        ? refreshed.contentLength
-                        : totalLen,
-                    mimeType: mimeType,
-                    headers: reqHeaders,
-                  );
+                final updatedLen = refreshed.contentLength > 0
+                    ? refreshed.contentLength
+                    : totalLen;
+                if (refreshed.contentLength > 0) {
+                  totalLen = refreshed.contentLength;
+                  if (targetEnd >= totalLen) {
+                    targetEnd = totalLen - 1;
+                  }
                 }
+                final updatedMime = refreshed.container == 'webm'
+                    ? 'audio/webm'
+                    : (refreshed.container == 'mp4' ? 'audio/mp4' : mimeType);
+                mimeType = updatedMime;
+                _registry[streamKey] = _RegisteredStreamMeta(
+                  track: trackForRefresh,
+                  url: upstreamUrl,
+                  contentLength: updatedLen,
+                  mimeType: updatedMime,
+                  headers: reqHeaders,
+                );
                 continue;
               }
+            }
+            if (statusCode >= 500 && transientErrors < 3) {
+              transientErrors++;
+              await Future<void>.delayed(const Duration(milliseconds: 250));
+              continue;
             }
             break;
           }
@@ -494,13 +520,20 @@ class LocalHybridAudioProxy {
           }
 
           if (receivedInChunk <= 0) break;
+          transientErrors = 0;
           cursor += receivedInChunk;
 
           if (targetEnd < 0 && receivedInChunk < (chunkEnd - (cursor - receivedInChunk) + 1)) {
             break;
           }
         } catch (_) {
-          break;
+          if (clientClosed ||
+              (_cancelledStreamEpoch[streamKey] ?? 0) != requestEpoch ||
+              transientErrors >= 3) {
+            break;
+          }
+          transientErrors++;
+          await Future<void>.delayed(const Duration(milliseconds: 250));
         } finally {
           if (upstreamReq != null) {
             _activeRequests[streamKey]?.remove(upstreamReq);

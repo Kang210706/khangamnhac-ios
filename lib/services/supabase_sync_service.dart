@@ -316,4 +316,65 @@ class SupabaseSyncService {
       _libraryChannel = null;
     }
   }
+
+  /// Deletes all cloud records belonging to [userId] from both `user_library`
+  /// and `play_history` (Vietnam PDPL withdrawal & deletion flow).
+  static Future<({bool ok, bool userLibraryDeleted, bool playHistoryDeleted, String? error})>
+      deleteUserCloudData(
+    String userId, {
+    Future<void> Function(String table, String userId)? deleteTableOverride,
+  }) async {
+    if (userId.isEmpty) {
+      return (
+        ok: false,
+        userLibraryDeleted: false,
+        playHistoryDeleted: false,
+        error: 'Thiếu mã người dùng.',
+      );
+    }
+
+    final sb = client;
+    if (sb == null && deleteTableOverride == null) {
+      return (
+        ok: false,
+        userLibraryDeleted: false,
+        playHistoryDeleted: false,
+        error: 'Supabase chưa được cấu hình.',
+      );
+    }
+
+    Future<void> deleteTable(String table) async {
+      if (deleteTableOverride != null) {
+        await deleteTableOverride(table, userId);
+        return;
+      }
+      await sb!.from(table).delete().eq('user_id', userId);
+    }
+
+    bool userLibraryDeleted = false;
+    bool playHistoryDeleted = false;
+    final errors = <String>[];
+
+    try {
+      await deleteTable('user_library');
+      userLibraryDeleted = true;
+    } catch (e) {
+      errors.add('user_library: ${mapAuthErrorVi(e.toString())}');
+    }
+
+    try {
+      await deleteTable('play_history');
+      playHistoryDeleted = true;
+    } catch (e) {
+      errors.add('play_history: ${mapAuthErrorVi(e.toString())}');
+    }
+
+    final ok = userLibraryDeleted && playHistoryDeleted;
+    return (
+      ok: ok,
+      userLibraryDeleted: userLibraryDeleted,
+      playHistoryDeleted: playHistoryDeleted,
+      error: errors.isEmpty ? null : errors.join(' | '),
+    );
+  }
 }

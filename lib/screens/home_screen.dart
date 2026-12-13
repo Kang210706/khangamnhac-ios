@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -18,11 +19,15 @@ import 'user_profile_screen.dart';
 class HomeScreen extends ConsumerStatefulWidget {
   final VoidCallback? onOpenStats;
   final VoidCallback? onOpenSettings;
+  final Key? brandLogoKey;
+  final ValueListenable<bool>? hideBrandLogoNotifier;
 
   const HomeScreen({
     super.key,
     this.onOpenStats,
     this.onOpenSettings,
+    this.brandLogoKey,
+    this.hideBrandLogoNotifier,
   });
 
   @override
@@ -163,20 +168,33 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                 ),
                 slivers: [
                   SliverPadding(
-                    padding: EdgeInsets.fromLTRB(hPad, 12, hPad, 16),
+                    padding: EdgeInsets.fromLTRB(hPad, 14, hPad, 16),
                     sliver: SliverToBoxAdapter(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Row(
                             children: [
-                              const Expanded(
+                              Expanded(
                                 child: Align(
                                   alignment: Alignment.centerLeft,
-                                  child: KhangBrandWordmark(
-                                    logoSize: 32,
-                                    fontSize: 20,
-                                  ),
+                                  child: widget.hideBrandLogoNotifier != null
+                                      ? ValueListenableBuilder<bool>(
+                                          valueListenable:
+                                              widget.hideBrandLogoNotifier!,
+                                          builder: (_, hide, __) =>
+                                              KhangBrandWordmark(
+                                            logoSize: 32,
+                                            fontSize: 20,
+                                            logoKey: widget.brandLogoKey,
+                                            hideLogoIcon: hide,
+                                          ),
+                                        )
+                                      : KhangBrandWordmark(
+                                          logoSize: 32,
+                                          fontSize: 20,
+                                          logoKey: widget.brandLogoKey,
+                                        ),
                                 ),
                               ),
                               GestureDetector(
@@ -185,14 +203,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                   openUserProfileScreen(context);
                                 },
                                 child: Container(
-                                  width: 34,
-                                  height: 34,
+                                  width: 36,
+                                  height: 36,
                                   decoration: BoxDecoration(
                                     shape: BoxShape.circle,
-                                    color: p.card,
+                                    color: p.panel,
                                     border: Border.all(
                                       color: p.border,
-                                      width: 1.0,
+                                      width: 0.8,
                                     ),
                                   ),
                                   child: ClipOval(
@@ -200,8 +218,8 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                         ? Image.file(
                                             File(avatarPath),
                                             fit: BoxFit.cover,
-                                            width: 34,
-                                            height: 34,
+                                            width: 36,
+                                            height: 36,
                                           )
                                         : Center(
                                             child: Text(
@@ -225,12 +243,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                 icon: CupertinoIcons.chart_bar_alt_fill,
                                 tooltip: tr('Thống kê', 'Stats'),
                                 onTap: widget.onOpenStats,
-                              ),
-                              const SizedBox(width: 8),
-                              _HeaderQuickAction(
-                                icon: CupertinoIcons.settings_solid,
-                                tooltip: tr('Cài đặt', 'Settings'),
-                                onTap: widget.onOpenSettings,
                               ),
                             ],
                           ),
@@ -413,7 +425,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             crossAxisCount: isWide ? 3 : 2,
                             mainAxisSpacing: 8,
                             crossAxisSpacing: 8,
-                            mainAxisExtent: 58,
+                            mainAxisExtent: 56,
                           ),
                         ),
                       ),
@@ -600,7 +612,19 @@ class _HomeShimmerSkeletonState extends State<_HomeShimmerSkeleton>
     _controller = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1100),
-    )..repeat(reverse: true);
+      value: 0.4,
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final isLowEnd = KhangPerformanceScope.of(context);
+    if (isLowEnd) {
+      if (_controller.isAnimating) _controller.stop();
+    } else if (!_controller.isAnimating) {
+      _controller.repeat(reverse: true);
+    }
   }
 
   @override
@@ -709,19 +733,19 @@ class _HeaderQuickActionState extends State<_HeaderQuickAction> {
             child: AnimatedContainer(
               duration: kMicroDuration,
               curve: kMicroCurve,
-              width: 38,
-              height: 38,
+              width: 36,
+              height: 36,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: active ? p.accent.withValues(alpha: 0.16) : p.card,
+                color: active ? p.accent.withValues(alpha: 0.16) : p.panel,
                 border: Border.all(
                   color: active ? p.borderGlow : p.border,
-                  width: 0.5,
+                  width: 0.8,
                 ),
               ),
               child: Icon(
                 widget.icon,
-                size: 18,
+                size: 17,
                 color: active ? p.accent : p.textPrimary,
               ),
             ),
@@ -750,8 +774,8 @@ class _SpotifyQuickTile extends ConsumerWidget {
     final isPlaying = isCurrent && ref.watch(isPlayingProvider);
 
     return InteractiveHoverCard(
-      borderRadius: 10,
-      hoverScale: 1.02,
+      borderRadius: 12,
+      hoverScale: 1.015,
       isSelected: isCurrent,
       padding: EdgeInsets.zero,
       onTap: () {
@@ -764,14 +788,14 @@ class _SpotifyQuickTile extends ConsumerWidget {
         }
       },
       builder: (_, isHovered) => ClipRRect(
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(12),
         child: Row(
           children: [
             ArtworkImage(
               url: track.artworkUrl,
-              size: 58,
+              size: 56,
               borderRadius: 0,
-              memCacheSize: 120,
+              memCacheSize: 140,
             ),
             const SizedBox(width: 10),
             Expanded(
@@ -833,24 +857,21 @@ class _ForYouSpotlightBanner extends ConsumerWidget {
       begin: Alignment.topLeft,
       end: Alignment.bottomRight,
       colors: p.isLight
-          ? [const Color(0xFFFFFFFF), const Color(0xFFE0F2FE)]
-          : [const Color(0xFF141822), const Color(0xFF0A2236)],
+          ? const [Color(0xFFFFFFFF), Color(0xFFEAF4FD)]
+          : const [Color(0xFF151A28), Color(0xFF0E1522)],
     );
 
     final hoverGradient = LinearGradient(
       begin: Alignment.topLeft,
       end: Alignment.bottomRight,
       colors: p.isLight
-          ? [
-              const Color(0xFFFFFFFF),
-              const Color(0xFFBAE6FD).withValues(alpha: 0.72),
-            ]
-          : [const Color(0xFF1A202E), const Color(0xFF0D2E47)],
+          ? const [Color(0xFFFFFFFF), Color(0xFFDCEEFB)]
+          : const [Color(0xFF1A2233), Color(0xFF111D2E)],
     );
 
     return InteractiveHoverCard(
-      borderRadius: 16,
-      hoverScale: 1.012,
+      borderRadius: 20,
+      hoverScale: 1.01,
       padding: EdgeInsets.all(isWide ? 22 : 16),
       normalGradient: bannerGradient,
       hoverGradient: hoverGradient,
@@ -864,20 +885,26 @@ class _ForYouSpotlightBanner extends ConsumerWidget {
         }
       },
       builder: (ctx, isHovered) {
-        final artSize = isWide ? 136.0 : 96.0;
+        final artSize = isWide ? 144.0 : 104.0;
         return Row(
           children: [
             AnimatedScale(
-              scale: isHovered ? 1.03 : 1.0,
+              scale: isHovered ? 1.02 : 1.0,
               duration: kMicroDuration,
               curve: kMicroCurve,
-              child: SciFiCoverTransition(
-                url: featuredTrack.artworkUrl,
-                trackKey: featuredTrack.id,
-                size: artSize,
-                borderRadius: 12,
-                highQuality: true,
-                laserHeight: 2.5,
+              child: Container(
+                decoration: BoxDecoration(
+                  borderRadius: BorderRadius.circular(14),
+                  border: Border.all(color: p.border, width: 0.8),
+                ),
+                child: SciFiCoverTransition(
+                  url: featuredTrack.artworkUrl,
+                  trackKey: featuredTrack.id,
+                  size: artSize,
+                  borderRadius: 13.2,
+                  highQuality: true,
+                  laserHeight: 2.5,
+                ),
               ),
             ),
             SizedBox(width: isWide ? 20 : 14),
@@ -1054,13 +1081,11 @@ class _DesktopTrendingVPopCardState
       child: Container(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
         decoration: BoxDecoration(
-          color: isLight ? Colors.white : const Color(0xFF161618),
+          color: p.panel,
           borderRadius: BorderRadius.circular(20),
           border: Border.all(
-            color: isLight
-                ? Colors.black.withValues(alpha: 0.08)
-                : Colors.white.withValues(alpha: 0.08),
-            width: 0.8,
+            color: p.border,
+            width: 0.7,
           ),
         ),
         child: Column(

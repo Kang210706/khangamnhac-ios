@@ -66,9 +66,14 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                         const SizedBox(height: 12),
                         GlassContainer(
                           borderRadius: 16,
-                          padding: const EdgeInsets.symmetric(horizontal: 4),
+                          color: p.panel,
+                          borderColor: _controller.text.isNotEmpty
+                              ? p.borderGlow
+                              : p.border,
+                          borderWidth: 0.8,
+                          padding: const EdgeInsets.symmetric(horizontal: 6),
                           child: SizedBox(
-                            height: 46,
+                            height: 48,
                             child: TextField(
                               controller: _controller,
                               onChanged: (v) {
@@ -79,7 +84,7 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                                   state.performSearch(v, saveToHistory: true),
                               style: TextStyle(
                                 color: p.textPrimary,
-                                fontSize: 14,
+                                fontSize: 14.5,
                               ),
                               decoration: InputDecoration(
                                 hintText: state.searchCategory == 'podcast'
@@ -116,43 +121,62 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                           ),
                         ),
                         const SizedBox(height: 12),
-                        SizedBox(
-                          width: double.infinity,
-                          child: CupertinoSlidingSegmentedControl<String>(
-                            groupValue: state.searchCategory,
-                            backgroundColor: p.isLight
-                                ? Colors.black.withValues(alpha: 0.06)
-                                : const Color(0xFF1C1C1E),
-                            thumbColor: p.isLight
-                                ? Colors.white
-                                : const Color(0xFF2C2C2E),
-                            onValueChanged: (val) {
-                              if (val != null) {
-                                state.setSearchCategory(val);
-                              }
-                            },
-                            children: const {
-                              'music': Padding(
-                                padding: EdgeInsets.symmetric(vertical: 7),
-                                child: Text(
-                                  'Âm nhạc',
-                                  style: TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w600,
+                        Container(
+                          padding: const EdgeInsets.all(4),
+                          decoration: BoxDecoration(
+                            color: p.panel,
+                            borderRadius: BorderRadius.circular(14),
+                            border: Border.all(color: p.border, width: 0.8),
+                          ),
+                          child: Row(
+                            children: [
+                              for (final entry in [
+                                ('music', tr('Âm nhạc', 'Music')),
+                                ('podcast', 'Podcast'),
+                              ])
+                                Expanded(
+                                  child: GestureDetector(
+                                    onTap: () {
+                                      HapticFeedback.selectionClick();
+                                      state.setSearchCategory(entry.$1);
+                                    },
+                                    child: AnimatedContainer(
+                                      duration: kMicroDuration,
+                                      curve: kMicroCurve,
+                                      padding: const EdgeInsets.symmetric(
+                                        vertical: 8,
+                                      ),
+                                      decoration: BoxDecoration(
+                                        color: state.searchCategory == entry.$1
+                                            ? p.accent.withValues(alpha: 0.16)
+                                            : Colors.transparent,
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(
+                                          color: state.searchCategory == entry.$1
+                                              ? p.accent.withValues(alpha: 0.42)
+                                              : Colors.transparent,
+                                          width: 0.8,
+                                        ),
+                                      ),
+                                      child: Center(
+                                        child: Text(
+                                          entry.$2,
+                                          style: TextStyle(
+                                            fontSize: 13,
+                                            fontWeight:
+                                                state.searchCategory == entry.$1
+                                                    ? FontWeight.w700
+                                                    : FontWeight.w500,
+                                            color: state.searchCategory == entry.$1
+                                                ? p.accent
+                                                : p.textSecondary,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
                                   ),
                                 ),
-                              ),
-                              'podcast': Padding(
-                                padding: EdgeInsets.symmetric(vertical: 7),
-                                child: Text(
-                                  'Podcast',
-                                  style: TextStyle(
-                                    fontSize: 13.5,
-                                    fontWeight: FontWeight.w600,
-                                  ),
-                                ),
-                              ),
-                            },
+                            ],
                           ),
                         ),
                         if (state.searchCategory == 'music' &&
@@ -719,13 +743,13 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                       ),
                       decoration: BoxDecoration(
                         color: followed
-                            ? p.accent.withValues(alpha: 0.16)
+                            ? p.accent.withValues(alpha: 0.14)
                             : p.accent,
                         borderRadius: BorderRadius.circular(999),
                         border: Border.all(
                           color: followed ? p.accent : Colors.transparent,
+                          width: 0.8,
                         ),
-                        boxShadow: followed ? null : p.accentGlowShadows,
                       ),
                       child: Text(
                         followed ? 'Đang theo dõi' : 'Theo dõi',
@@ -784,8 +808,8 @@ class _AlbumSearchCard extends StatelessWidget {
                 decoration: BoxDecoration(
                   borderRadius: BorderRadius.circular(12),
                   border: Border.all(
-                    color: Colors.white.withValues(alpha: 0.08),
-                    width: 0.6,
+                    color: p.border,
+                    width: 0.8,
                   ),
                 ),
                 child: ClipRRect(
@@ -820,9 +844,7 @@ class _AlbumSearchCard extends StatelessWidget {
               style: TextStyle(
                 fontFamily: AppleTypography.textFont,
                 fontSize: 12,
-                color: p.isLight
-                    ? p.textSecondary
-                    : Colors.white.withValues(alpha: 0.6),
+                color: p.textSecondary,
               ),
             ),
           ],

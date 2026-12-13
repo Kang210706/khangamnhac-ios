@@ -34,6 +34,9 @@ class HybridResolvedSource {
 }
 
 class HybridMusicResolver {
+  static bool shouldProxyOnAndroid(String url) =>
+      YoutubeStreamService.isAdaptiveCutoffUrl(url);
+
   static Future<HybridResolvedSource?> resolve({
     required Track track,
     bool forceRefresh = false,
@@ -174,6 +177,7 @@ class HybridMusicResolver {
       track,
       forceRefresh: forceRefresh,
       preferMuxed: preferMuxed,
+      allowExplodeFallback: allowExplodeFallback,
     );
     if (cancelToken?.isCancelled ?? false) return null;
 
@@ -214,48 +218,50 @@ class HybridMusicResolver {
 
     if (Platform.isAndroid || Platform.isIOS) {
       sw.stop();
-      final clientParam = Uri.tryParse(entry.url)?.queryParameters['c'] ?? '';
-      final Map<String, String> directHeaders;
-      if (clientParam == 'IOS') {
-        directHeaders = YoutubeStreamService.iosPlaybackHeaders;
-      } else if (clientParam.startsWith('TV')) {
-        directHeaders = const {
-          'User-Agent':
-              'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-          'Referer': 'https://www.youtube.com/',
-          'Origin': 'https://www.youtube.com',
-          'Accept': '*/*',
-        };
-      } else {
-        directHeaders = const {
-          'User-Agent': YoutubeStreamService.android20UserAgent,
-          'Accept': '*/*',
-        };
+      final directHeaders = YoutubeStreamService.playbackHeadersForUrl(entry.url);
+      final clientTag =
+          (Uri.tryParse(entry.url)?.queryParameters['c'] ?? '').toUpperCase();
+      final isHls =
+          entry.container == 'm3u8' || entry.url.contains('.m3u8');
+      if (isHls) {
+        return HybridResolvedSource(
+          url: entry.url,
+          source: clientTag == 'IOS'
+              ? 'YT_IOS_HLS'
+              : (clientTag == 'VISIONOS' ? 'YT_VISIONOS_HLS' : 'YT_HLS'),
+          resolvedMs: sw.elapsedMilliseconds,
+          headers: directHeaders,
+        );
       }
+
       unawaited(
-        ProgressiveAudioCacheService.instance
-            .getOrDownloadTrack(
-              streamKey,
-              entry.url,
-              entry.contentLength,
-            )
-            .then((file) {
+        Future<void>.delayed(const Duration(seconds: 2)).then((_) async {
+          if (cancelToken?.isCancelled ?? false) return;
+          final file = await ProgressiveAudioCacheService.instance
+              .getOrDownloadTrack(
+            streamKey,
+            entry.url,
+            entry.contentLength,
+          );
           if (file != null) {
-            return EncryptedSmartCacheService.instance
+            await EncryptedSmartCacheService.instance
                 .saveEncryptedFromFile(smartKey, file);
           }
         }),
       );
+      final mimeType = entry.container == 'webm' ||
+              entry.url.contains('mime=audio%2Fwebm') ||
+              entry.url.contains('mime=audio/webm')
+          ? 'audio/webm'
+          : 'audio/mp4';
+
       if (Platform.isIOS) {
         final proxyUri = await LocalHybridAudioProxy.instance.buildStreamUri(
           streamKey: streamKey,
           track: track,
           upstreamUrl: entry.url,
           contentLength: entry.contentLength,
-          mimeType: entry.url.contains('mime=audio%2Fwebm') ||
-                  entry.url.contains('mime=audio/webm')
-              ? 'audio/webm'
-              : 'audio/mp4',
+          mimeType: mimeType,
           headers: directHeaders,
         );
         return HybridResolvedSource(
@@ -265,9 +271,28 @@ class HybridMusicResolver {
         );
       }
 
+      // On Android, proxy adaptive URLs from non-full-session clients to prevent 40s 403 cutoffs.
+      if (shouldProxyOnAndroid(entry.url)) {
+        final proxyUri = await LocalHybridAudioProxy.instance.buildStreamUri(
+          streamKey: streamKey,
+          track: track,
+          upstreamUrl: entry.url,
+          contentLength: entry.contentLength,
+          mimeType: mimeType,
+          headers: directHeaders,
+        );
+        return HybridResolvedSource(
+          proxyUri: proxyUri,
+          source: 'YT_ANDROID_PROXY',
+          resolvedMs: sw.elapsedMilliseconds,
+        );
+      }
+
       return HybridResolvedSource(
         url: entry.url,
-        source: 'YT_ANDROID20_FULL',
+        source: clientTag == 'VISIONOS'
+            ? 'YT_VISIONOS_FULL'
+            : (clientTag.isNotEmpty ? 'YT_${clientTag}_FULL' : 'YT_DIRECT'),
         resolvedMs: sw.elapsedMilliseconds,
         headers: directHeaders,
       );

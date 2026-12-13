@@ -17,15 +17,12 @@ class ProgressiveAudioCacheService {
 
   static const int maxCachedFiles = 40;
   static const int maxCacheBytes = 150 * 1024 * 1024;
-  static const int _parallelChunks = 4;
+  static const int _parallelChunks = 2;
   static const String androidYoutubeUserAgent =
       'com.google.android.youtube/20.10.38 (Linux; U; Android 14) gzip';
 
-  static Map<String, String> get _downloadHeaders => const {
-        'User-Agent': androidYoutubeUserAgent,
-        'Accept': '*/*',
-        'Connection': 'keep-alive',
-      };
+  static Map<String, String> _headersFor(String url) =>
+      YoutubeStreamService.playbackHeadersForUrl(url);
 
   final Dio _dio = Dio(
     BaseOptions(
@@ -44,7 +41,7 @@ class ProgressiveAudioCacheService {
     if (_initialized) return;
     try {
       final tmp = await getTemporaryDirectory();
-      final dir = Directory('${tmp.path}/audio_cache');
+      final dir = Directory('${tmp.path}/audio_cache_v2');
       if (!await dir.exists()) {
         await dir.create(recursive: true);
       }
@@ -57,11 +54,13 @@ class ProgressiveAudioCacheService {
 
   Future<void> _cleanupLegacyCachesOnce(Directory tmp) async {
     try {
-      final marker = File('${tmp.path}/audio_cache/.migrated_v1');
+      final marker = File('${tmp.path}/audio_cache_v2/.migrated_v2');
       if (await marker.exists()) return;
-      final oldHeadDir = Directory('${tmp.path}/head_cache');
-      if (await oldHeadDir.exists()) {
-        await oldHeadDir.delete(recursive: true).catchError((_) => oldHeadDir);
+      for (final legacy in const ['audio_cache', 'head_cache']) {
+        final legacyDir = Directory('${tmp.path}/$legacy');
+        if (await legacyDir.exists()) {
+          await legacyDir.delete(recursive: true).catchError((_) => legacyDir);
+        }
       }
       await HiveCacheService.pruneStreamUrlCache(maxEntries: 0);
       await marker.writeAsString('1');
@@ -89,6 +88,15 @@ class ProgressiveAudioCacheService {
       return null;
     }
     return file;
+  }
+
+  Future<void> invalidate(String videoId) async {
+    final dir = _cacheDir;
+    if (dir == null || videoId.isEmpty) return;
+    final file = File('${dir.path}/${_safeId(videoId)}.m4a');
+    if (await file.exists()) {
+      await file.delete().catchError((_) => file);
+    }
   }
 
   void cancelAllExcept(String? keepVideoId) {
@@ -119,7 +127,7 @@ class ProgressiveAudioCacheService {
         options: Options(
           responseType: ResponseType.bytes,
           headers: {
-            ..._downloadHeaders,
+            ..._headersFor(streamUrl),
             'Range': 'bytes=0-1',
           },
           validateStatus: (code) => code != null && code >= 200 && code < 400,
@@ -225,7 +233,12 @@ class ProgressiveAudioCacheService {
             tmpPath,
             cancelToken: cancelToken,
             deleteOnError: true,
-            options: Options(headers: _downloadHeaders),
+            options: Options(
+              headers: {
+                ..._headersFor(streamUrl),
+                'Range': 'bytes=0-${totalSize - 1}',
+              },
+            ),
           );
         }
       } else {
@@ -234,7 +247,12 @@ class ProgressiveAudioCacheService {
           tmpPath,
           cancelToken: cancelToken,
           deleteOnError: true,
-          options: Options(headers: _downloadHeaders),
+          options: Options(
+            headers: {
+              ..._headersFor(streamUrl),
+              'Range': 'bytes=0-',
+            },
+          ),
         );
       }
 
@@ -344,7 +362,7 @@ class ProgressiveAudioCacheService {
       options: Options(
         responseType: ResponseType.bytes,
         headers: {
-          ..._downloadHeaders,
+          ..._headersFor(streamUrl),
           'Range': 'bytes=$start-$end',
         },
         validateStatus: (code) => code != null && code >= 200 && code < 400,

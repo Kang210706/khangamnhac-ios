@@ -215,8 +215,13 @@ class OfflineDownloadService {
                   cancelToken: cancelToken,
                   deleteOnError: true,
                   options: Options(
-                    headers: resolved.headers ??
-                        YoutubeStreamService.iosPlaybackHeaders,
+                    headers: {
+                      ...YoutubeStreamService.playbackHeadersForUrl(
+                        resolved.url!,
+                      ),
+                      if (resolved.headers != null) ...resolved.headers!,
+                      'Range': 'bytes=0-',
+                    },
                     receiveTimeout: const Duration(seconds: 35),
                   ),
                 );
@@ -462,8 +467,8 @@ class OfflineDownloadService {
     final yt = YoutubeExplode();
     try {
       for (final client in [
+        YoutubeApiClient.androidSdkless,
         YoutubeApiClient.android,
-        YoutubeApiClient.ios,
       ]) {
         if (cancelToken.isCancelled) return false;
         try {

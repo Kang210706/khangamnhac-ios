@@ -27,8 +27,10 @@ class BackupStreamService {
   }) async {
     if (!enabled) return null;
 
+    bool triedSoundCloud = false;
     // 1. Try SoundCloud CDN first when YouTube circuit breaker is tripped (sub-400ms fast path)
     if (YoutubeStreamService.instance.isYtCircuitOpen) {
+      triedSoundCloud = true;
       try {
         final scStream = await SoundCloudService.resolveStreamUrl(track);
         if (scStream != null && (scStream.url.isNotEmpty || scStream.proxyUri != null)) {
@@ -51,17 +53,19 @@ class BackupStreamService {
       } catch (_) {}
     }
 
-    try {
-      final scStream = await SoundCloudService.resolveStreamUrl(track);
-      if (scStream != null && (scStream.url.isNotEmpty || scStream.proxyUri != null)) {
-        return BackupResolvedStream(
-          url: scStream.url,
-          proxyUri: scStream.proxyUri,
-          source: scStream.proxyUri != null ? 'SOUNDCLOUD_HLS_PROXY' : 'SOUNDCLOUD_CDN',
-          headers: scStream.headers,
-        );
-      }
-    } catch (_) {}
+    if (!triedSoundCloud) {
+      try {
+        final scStream = await SoundCloudService.resolveStreamUrl(track);
+        if (scStream != null && (scStream.url.isNotEmpty || scStream.proxyUri != null)) {
+          return BackupResolvedStream(
+            url: scStream.url,
+            proxyUri: scStream.proxyUri,
+            source: scStream.proxyUri != null ? 'SOUNDCLOUD_HLS_PROXY' : 'SOUNDCLOUD_CDN',
+            headers: scStream.headers,
+          );
+        }
+      } catch (_) {}
+    }
 
     return null;
   }

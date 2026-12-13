@@ -228,25 +228,24 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
       child: Stack(
         children: [
           Positioned.fill(
-            child: dynamicBg
+            child: dynamicBg && !lowEndMode
                 ? AnimatedArtworkMeshBackground(
                     dominant: dominant,
                     vibrant: vibrant,
                     darkMuted: darkMuted,
                   )
                 : AnimatedContainer(
-                    duration: const Duration(milliseconds: 650),
+                    duration: Duration(milliseconds: lowEndMode ? 240 : 520),
                     curve: Curves.easeOutCubic,
                     decoration: BoxDecoration(
                       gradient: LinearGradient(
                         begin: Alignment.topLeft,
                         end: Alignment.bottomRight,
-                        stops: const [0.0, 0.48, 0.85, 1.0],
+                        stops: const [0.0, 0.55, 1.0],
                         colors: [
-                          Color.lerp(const Color(0xFF0A0A0D), dominant, 0.58)!,
-                          Color.lerp(const Color(0xFF0A0A0D), vibrant, 0.34)!,
-                          Color.lerp(const Color(0xFF0A0A0D), darkMuted, 0.42)!,
-                          const Color(0xFF0A0A0D),
+                          Color.lerp(const Color(0xFF07080C), dominant, 0.48)!,
+                          Color.lerp(const Color(0xFF07080C), darkMuted, 0.30)!,
+                          const Color(0xFF07080C),
                         ],
                       ),
                     ),
@@ -409,11 +408,11 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                             child: Container(
                                               decoration: BoxDecoration(
                                                 borderRadius:
-                                                    BorderRadius.circular(16.0),
+                                                    BorderRadius.circular(20.0),
                                                 border: Border.all(
                                                   color: Colors.white
                                                       .withValues(alpha: 0.14),
-                                                  width: 1.0,
+                                                  width: 0.9,
                                                 ),
                                                 boxShadow: lowEndMode
                                                     ? null
@@ -421,8 +420,8 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                                         BoxShadow(
                                                           color: Colors.black
                                                               .withValues(
-                                                                  alpha: 0.34),
-                                                          blurRadius: 16,
+                                                                  alpha: 0.36),
+                                                          blurRadius: 18,
                                                           offset: const Offset(
                                                               0, 8),
                                                         ),
@@ -432,14 +431,18 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                                 url: track.artworkUrl,
                                                 trackKey: track.id,
                                                 size: maxArtSize,
-                                                borderRadius: 15.0,
+                                                borderRadius: 19.0,
                                                 highQuality: true,
                                                 laserHeight: 2.5,
                                                 direction: transitionDir,
                                                 accentColor: p.accent,
                                                 transitionDuration: Duration(
-                                                  milliseconds:
-                                                      transitionDurationMs,
+                                                  milliseconds: lowEndMode
+                                                      ? 320
+                                                      : (transitionDurationMs >
+                                                              1200
+                                                          ? 1200
+                                                          : 680),
                                                 ),
                                               ),
                                             ),
@@ -577,31 +580,57 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                           .skipPrevious(),
                                     ),
                                     showSpinner
-                                        ? const SizedBox(
+                                        ? Container(
                                             width: 64,
                                             height: 64,
-                                            child: Center(
+                                            decoration: const BoxDecoration(
+                                              shape: BoxShape.circle,
+                                              color: Colors.white,
+                                            ),
+                                            child: const Center(
                                               child: SizedBox(
-                                                width: 26,
-                                                height: 26,
+                                                width: 24,
+                                                height: 24,
                                                 child:
                                                     CircularProgressIndicator(
                                                   strokeWidth: 2.5,
-                                                  color: Colors.white,
+                                                  color: Color(0xFF07080C),
                                                 ),
                                               ),
                                             ),
                                           )
-                                        : _PressScaleIconButton(
-                                            icon: isPlaying
-                                                ? CupertinoIcons.pause_fill
-                                                : CupertinoIcons.play_fill,
-                                            size: 52,
-                                            buttonExtent: 64,
-                                            color: Colors.white,
+                                        : TactileScaleButton(
+                                            pressedScale: 0.92,
                                             onTap: () => ref
                                                 .read(appStateProvider)
                                                 .togglePlayPause(),
+                                            child: Container(
+                                              width: 64,
+                                              height: 64,
+                                              decoration: BoxDecoration(
+                                                shape: BoxShape.circle,
+                                                color: Colors.white,
+                                                boxShadow: lowEndMode
+                                                    ? null
+                                                    : [
+                                                        BoxShadow(
+                                                          color: Colors.black
+                                                              .withValues(
+                                                                  alpha: 0.25),
+                                                          blurRadius: 12,
+                                                          offset:
+                                                              const Offset(0, 4),
+                                                        ),
+                                                      ],
+                                              ),
+                                              child: Icon(
+                                                isPlaying
+                                                    ? CupertinoIcons.pause_fill
+                                                    : CupertinoIcons.play_fill,
+                                                size: 30,
+                                                color: const Color(0xFF07080C),
+                                              ),
+                                            ),
                                           ),
                                     _PressScaleIconButton(
                                       icon: CupertinoIcons.forward_fill,
@@ -1120,15 +1149,6 @@ class _TrackScrubberWidgetState extends ConsumerState<TrackScrubberWidget> {
                           decoration: BoxDecoration(
                             color: Colors.white,
                             borderRadius: BorderRadius.circular(999),
-                            boxShadow: _dragging
-                                ? [
-                                    BoxShadow(
-                                      color:
-                                          Colors.white.withValues(alpha: 0.55),
-                                      blurRadius: 10,
-                                    ),
-                                  ]
-                                : null,
                           ),
                         ),
                       ),
@@ -1431,7 +1451,7 @@ class _AnimatedArtworkMeshBackgroundState
     WidgetsBinding.instance.addObserver(this);
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 7500),
+      duration: const Duration(milliseconds: 12000),
     )..repeat();
   }
 
@@ -1823,12 +1843,12 @@ class _AirPlayButtonPillState extends State<_AirPlayButtonPill> {
                     : Colors.white.withValues(alpha: 0.14),
                 width: _isExternal ? 0.9 : 0.6,
               ),
-              boxShadow: _isExternal
+              boxShadow: (_isExternal && !KhangPerformanceScope.of(context))
                   ? [
                       BoxShadow(
-                        color: accent.withValues(alpha: 0.28),
-                        blurRadius: 12,
-                        spreadRadius: -2,
+                        color: Colors.black.withValues(alpha: 0.22),
+                        blurRadius: 8,
+                        offset: const Offset(0, 2),
                       ),
                     ]
                   : null,
@@ -1920,7 +1940,6 @@ class SyncedLyricsActiveLine extends StatelessWidget {
 class _PressScaleIconButton extends StatefulWidget {
   final IconData icon;
   final double size;
-  final double? buttonExtent;
   final Color color;
   final VoidCallback onTap;
 
@@ -1929,7 +1948,6 @@ class _PressScaleIconButton extends StatefulWidget {
     required this.size,
     required this.color,
     required this.onTap,
-    this.buttonExtent,
   });
 
   @override
@@ -1941,7 +1959,7 @@ class _PressScaleIconButtonState extends State<_PressScaleIconButton> {
 
   @override
   Widget build(BuildContext context) {
-    final extent = widget.buttonExtent ?? (widget.size + 16);
+    final extent = widget.size + 16;
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -2185,15 +2203,6 @@ class _InlineSyncedLyricsCardState
                                 : (isPast
                                     ? Colors.white.withValues(alpha: 0.36)
                                     : Colors.white.withValues(alpha: 0.66)),
-                            shadows: (!lowEndMode && isCurrent)
-                                ? [
-                                    Shadow(
-                                      color: widget.accentColor
-                                          .withValues(alpha: 0.45),
-                                      blurRadius: 14,
-                                    ),
-                                  ]
-                                : null,
                           ),
                           child: Text(line.text),
                         ),
@@ -2229,9 +2238,9 @@ class _InlineSyncedLyricsCardState
               ? null
               : [
                   BoxShadow(
-                    color: widget.accentColor.withValues(alpha: 0.12),
-                    blurRadius: 24,
-                    offset: const Offset(0, 10),
+                    color: Colors.black.withValues(alpha: 0.26),
+                    blurRadius: 14,
+                    offset: const Offset(0, 6),
                   ),
                 ],
         ),

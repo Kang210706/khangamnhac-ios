@@ -16,6 +16,27 @@ String formatDurationSeconds(int seconds) {
   return '$m:${s.toString().padLeft(2, '0')}';
 }
 
+class KhangPerformanceScope extends InheritedWidget {
+  final bool lowEndMode;
+
+  const KhangPerformanceScope({
+    super.key,
+    required this.lowEndMode,
+    required super.child,
+  });
+
+  static bool of(BuildContext context) {
+    return context
+            .dependOnInheritedWidgetOfExactType<KhangPerformanceScope>()
+            ?.lowEndMode ??
+        false;
+  }
+
+  @override
+  bool updateShouldNotify(KhangPerformanceScope oldWidget) =>
+      oldWidget.lowEndMode != lowEndMode;
+}
+
 class ArtworkImage extends StatelessWidget {
   final String url;
   final double size;
@@ -23,6 +44,7 @@ class ArtworkImage extends StatelessWidget {
   final bool isCircle;
   final int? memCacheSize;
   final bool highQuality;
+  final bool? lowEndMode;
 
   const ArtworkImage({
     super.key,
@@ -32,19 +54,23 @@ class ArtworkImage extends StatelessWidget {
     this.isCircle = false,
     this.memCacheSize,
     this.highQuality = false,
+    this.lowEndMode,
   });
 
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final bool useOriginalCache = highQuality || size > 48;
-    final int? computedCache = useOriginalCache
-        ? null
-        : (memCacheSize ?? 256);
+    final isLowEnd = lowEndMode ?? KhangPerformanceScope.of(context);
+    final dpr = MediaQuery.devicePixelRatioOf(context).clamp(1.0, 3.0);
+    final int targetPx = highQuality
+        ? (isLowEnd ? 512 : (size * dpr).round().clamp(720, 1280))
+        : (memCacheSize ?? (size * dpr).round())
+            .clamp(96, isLowEnd ? 320 : 480);
     final upgradeSize = (highQuality || size >= 120) ? 1200 : 600;
     final resolved = HighResArtworkHelper.upgrade(url, size: upgradeSize);
     final chain = HighResArtworkHelper.fallbackChain(resolved);
-    final fq = (highQuality || size > 48) ? FilterQuality.high : FilterQuality.medium;
+    final fq =
+        (highQuality || size > 48) ? FilterQuality.high : FilterQuality.medium;
 
     Widget buildPlaceholder() => Container(
           width: size,
@@ -65,8 +91,8 @@ class ArtworkImage extends StatelessWidget {
         height: size,
         fit: BoxFit.cover,
         filterQuality: fq,
-        memCacheWidth: computedCache,
-        memCacheHeight: computedCache,
+        memCacheWidth: targetPx,
+        memCacheHeight: targetPx,
         errorWidget: (_, __, ___) => buildFallbackAt(idx + 1),
       );
     }
@@ -77,9 +103,9 @@ class ArtworkImage extends StatelessWidget {
       height: size,
       fit: BoxFit.cover,
       filterQuality: fq,
-      memCacheWidth: computedCache,
-      memCacheHeight: computedCache,
-      fadeInDuration: const Duration(milliseconds: 180),
+      memCacheWidth: targetPx,
+      memCacheHeight: targetPx,
+      fadeInDuration: const Duration(milliseconds: 160),
       placeholder: (_, __) => buildPlaceholder(),
       errorWidget: (_, __, ___) => buildFallbackAt(0),
     );
@@ -170,7 +196,19 @@ class _MiniEqualizerState extends State<MiniEqualizer>
     _controller = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 680),
-    )..repeat(reverse: true);
+      value: 0.45,
+    );
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final isLowEnd = KhangPerformanceScope.of(context);
+    if (isLowEnd) {
+      if (_controller.isAnimating) _controller.stop();
+    } else if (!_controller.isAnimating) {
+      _controller.repeat(reverse: true);
+    }
   }
 
   @override
@@ -181,6 +219,23 @@ class _MiniEqualizerState extends State<MiniEqualizer>
 
   @override
   Widget build(BuildContext context) {
+    final isLowEnd = KhangPerformanceScope.of(context);
+    if (isLowEnd) {
+      return SizedBox(
+        height: widget.height,
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.end,
+          children: [
+            _bar(widget.height * 0.55),
+            const SizedBox(width: 2),
+            _bar(widget.height * 0.92),
+            const SizedBox(width: 2),
+            _bar(widget.height * 0.68),
+          ],
+        ),
+      );
+    }
     return AnimatedBuilder(
       animation: _controller,
       builder: (_, __) {
@@ -208,17 +263,11 @@ class _MiniEqualizerState extends State<MiniEqualizer>
 
   Widget _bar(double h) {
     return Container(
-      width: 2.8,
+      width: 2.6,
       height: h.clamp(3.0, widget.height),
       decoration: BoxDecoration(
         color: widget.color,
         borderRadius: BorderRadius.circular(2),
-        boxShadow: [
-          BoxShadow(
-            color: widget.color.withValues(alpha: 0.5),
-            blurRadius: 4,
-          ),
-        ],
       ),
     );
   }
@@ -335,11 +384,16 @@ class _TrackTileState extends ConsumerState<TrackTile> {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final state = ref.watch(appStateProvider);
-    final isCurrent = state.currentTrack?.id == widget.track.id;
-    final isPlaying = isCurrent && state.isPlaying;
-    final isLiked = state.likedTrackIds.contains(widget.track.id);
-    final isDownloaded = state.downloadedTrackIds.contains(widget.track.id);
+    final isCurrent = ref.watch(
+      currentTrackProvider.select((t) => t?.id == widget.track.id),
+    );
+    final isPlaying = isCurrent && ref.watch(isPlayingProvider);
+    final isLiked = ref.watch(
+      appStateProvider.select((s) => s.likedTrackIds.contains(widget.track.id)),
+    );
+    final isDownloaded = ref.watch(
+      appStateProvider.select((s) => s.downloadedTrackIds.contains(widget.track.id)),
+    );
 
     return RepaintBoundary(
       child: MouseRegion(
@@ -349,6 +403,7 @@ class _TrackTileState extends ConsumerState<TrackTile> {
         child: GestureDetector(
           onTap: () {
             HapticFeedback.lightImpact();
+            final state = ref.read(appStateProvider);
             if (widget.onTapOverride != null) {
               widget.onTapOverride!();
             } else if (isCurrent) {
@@ -359,57 +414,37 @@ class _TrackTileState extends ConsumerState<TrackTile> {
           },
           onLongPress: () {
             HapticFeedback.selectionClick();
-            showTrackOptionsSheet(context, state, widget.track);
+            showTrackOptionsSheet(context, ref.read(appStateProvider), widget.track);
           },
           onTapDown: (_) => setState(() => _pressed = true),
           onTapUp: (_) => setState(() => _pressed = false),
           onTapCancel: () => setState(() => _pressed = false),
           child: AnimatedScale(
-            scale: _pressed ? 0.99 : (_hovered ? 1.012 : 1.0),
+            scale: _pressed ? 0.98 : (_hovered ? 1.008 : 1.0),
             duration: kMicroDuration,
             curve: kMicroCurve,
             child: AnimatedContainer(
             duration: kMicroDuration,
             curve: kMicroCurve,
-            margin: const EdgeInsets.symmetric(vertical: 2.5),
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            margin: const EdgeInsets.symmetric(vertical: 2),
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
             decoration: BoxDecoration(
-              gradient: isCurrent || _active
-                  ? LinearGradient(
-                      begin: Alignment.centerLeft,
-                      end: Alignment.centerRight,
-                      colors: isCurrent
-                          ? [
-                              p.accent.withValues(alpha: p.isLight ? 0.14 : 0.18),
-                              p.accent.withValues(alpha: 0.04),
-                            ]
-                          : [
-                              p.isLight
-                                  ? Colors.black.withValues(alpha: 0.04)
-                                  : Colors.white.withValues(alpha: 0.07),
-                              p.isLight
-                                  ? Colors.black.withValues(alpha: 0.02)
-                                  : Colors.white.withValues(alpha: 0.03),
-                            ],
-                    )
-                  : null,
-              borderRadius: BorderRadius.circular(14),
+              color: isCurrent
+                  ? p.accent.withValues(alpha: p.isLight ? 0.10 : 0.12)
+                  : (_active
+                      ? (p.isLight
+                          ? Colors.black.withValues(alpha: 0.04)
+                          : Colors.white.withValues(alpha: 0.05))
+                      : Colors.transparent),
+              borderRadius: BorderRadius.circular(13),
               border: Border.all(
                 color: _active
                     ? p.borderGlow
                     : (isCurrent
-                        ? p.accent.withValues(alpha: 0.32)
+                        ? p.accent.withValues(alpha: 0.28)
                         : Colors.transparent),
+                width: 0.7,
               ),
-              boxShadow: _active
-                  ? [
-                      BoxShadow(
-                        color: p.accent.withValues(alpha: 0.14),
-                        blurRadius: 16,
-                        offset: const Offset(0, 4),
-                      ),
-                    ]
-                  : null,
             ),
             child: Row(
               children: [
@@ -436,26 +471,11 @@ class _TrackTileState extends ConsumerState<TrackTile> {
                 Stack(
                   alignment: Alignment.center,
                   children: [
-                    Container(
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(
-                          widget.appleMusicStyle ? 8 : 10,
-                        ),
-                        boxShadow: [
-                          BoxShadow(
-                            color: Colors.black
-                                .withValues(alpha: p.isLight ? 0.12 : 0.42),
-                            blurRadius: 10,
-                            offset: const Offset(0, 4),
-                          ),
-                        ],
-                      ),
-                      child: ArtworkImage(
-                        url: widget.track.artworkUrl,
-                        size: 48,
-                        borderRadius: widget.appleMusicStyle ? 8 : 10,
-                        memCacheSize: 120,
-                      ),
+                    ArtworkImage(
+                      url: widget.track.artworkUrl,
+                      size: 48,
+                      borderRadius: widget.appleMusicStyle ? 9 : 10,
+                      memCacheSize: 144,
                     ),
                     AnimatedOpacity(
                       opacity: _active || isPlaying ? 1.0 : 0.0,
@@ -465,31 +485,25 @@ class _TrackTileState extends ConsumerState<TrackTile> {
                         width: 48,
                         height: 48,
                         decoration: BoxDecoration(
-                          color: Colors.black.withValues(alpha: 0.52),
+                          color: Colors.black.withValues(alpha: 0.48),
                           borderRadius: BorderRadius.circular(
-                            widget.appleMusicStyle ? 8 : 10,
+                            widget.appleMusicStyle ? 9 : 10,
                           ),
                         ),
                         child: Center(
-                          child: AnimatedScale(
-                            scale: _active ? 1.0 : 0.86,
-                            duration: kMicroDuration,
-                            curve: kMicroCurve,
-                            child: Container(
-                              width: 30,
-                              height: 30,
-                              decoration: BoxDecoration(
-                                shape: BoxShape.circle,
-                                color: p.accent,
-                                boxShadow: p.accentGlowShadows,
-                              ),
-                              child: Icon(
-                                isPlaying
-                                    ? Icons.pause_rounded
-                                    : Icons.play_arrow_rounded,
-                                size: 18,
-                                color: p.accentContrast,
-                              ),
+                          child: Container(
+                            width: 28,
+                            height: 28,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: p.accent,
+                            ),
+                            child: Icon(
+                              isPlaying
+                                  ? Icons.pause_rounded
+                                  : Icons.play_arrow_rounded,
+                              size: 17,
+                              color: p.accentContrast,
                             ),
                           ),
                         ),
@@ -514,7 +528,7 @@ class _TrackTileState extends ConsumerState<TrackTile> {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
-                                fontSize: 14,
+                                fontSize: 14.5,
                                 letterSpacing: -0.2,
                                 fontWeight:
                                     isCurrent ? FontWeight.w700 : FontWeight.w600,
@@ -543,7 +557,7 @@ class _TrackTileState extends ConsumerState<TrackTile> {
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
-                          fontSize: 12,
+                          fontSize: 12.5,
                           color: p.textSecondary,
                         ),
                       ),
@@ -556,7 +570,11 @@ class _TrackTileState extends ConsumerState<TrackTile> {
                   IconButton(
                     onPressed: () {
                       HapticFeedback.selectionClick();
-                      showTrackOptionsSheet(context, state, widget.track);
+                      showTrackOptionsSheet(
+                        context,
+                        ref.read(appStateProvider),
+                        widget.track,
+                      );
                     },
                     iconSize: 20,
                     visualDensity: VisualDensity.compact,
@@ -579,7 +597,8 @@ class _TrackTileState extends ConsumerState<TrackTile> {
                       ),
                     ),
                   IconButton(
-                    onPressed: () => state.toggleLike(widget.track),
+                    onPressed: () =>
+                        ref.read(appStateProvider).toggleLike(widget.track),
                     iconSize: 19,
                     visualDensity: VisualDensity.compact,
                     icon: Icon(
@@ -590,7 +609,11 @@ class _TrackTileState extends ConsumerState<TrackTile> {
                   IconButton(
                     onPressed: () {
                       HapticFeedback.selectionClick();
-                      showTrackOptionsSheet(context, state, widget.track);
+                      showTrackOptionsSheet(
+                        context,
+                        ref.read(appStateProvider),
+                        widget.track,
+                      );
                     },
                     iconSize: 19,
                     visualDensity: VisualDensity.compact,
@@ -625,127 +648,110 @@ class AlbumMediaCard extends ConsumerWidget {
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final p = context.palette;
-    final state = ref.watch(appStateProvider);
-    final isCurrent = state.currentTrack?.id == track.id;
-    final isPlaying = isCurrent && state.isPlaying;
+    final isCurrent = ref.watch(
+      currentTrackProvider.select((t) => t?.id == track.id),
+    );
+    final isPlaying = isCurrent && ref.watch(isPlayingProvider);
 
     return SizedBox(
       width: width,
-      child: InteractiveHoverCard(
-        borderRadius: 18,
-        padding: const EdgeInsets.all(11),
-        isSelected: isCurrent,
+      child: TactileScaleButton(
+        pressedScale: 0.97,
         onTap: () {
           HapticFeedback.lightImpact();
+          final state = ref.read(appStateProvider);
           if (isCurrent) {
             state.togglePlayPause();
           } else {
             state.playTrack(track, contextQueue: contextQueue);
           }
         },
-        builder: (ctx, isHovered) {
-          return Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Expanded(
-                child: LayoutBuilder(
-                  builder: (_, box) {
-                    final side = box.maxWidth;
-                    return Stack(
-                      children: [
-                        Container(
-                          width: side,
-                          height: side,
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(12),
-                            boxShadow: [
-                              BoxShadow(
-                                color: Colors.black.withValues(
-                                  alpha: p.isLight ? 0.14 : 0.45,
-                                ),
-                                blurRadius: 14,
-                                offset: const Offset(0, 6),
-                              ),
-                            ],
-                          ),
-                          child: ArtworkImage(
-                            url: track.artworkUrl,
-                            size: side,
-                            borderRadius: 12,
-                            memCacheSize: 240,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: LayoutBuilder(
+                builder: (_, box) {
+                  final side = box.maxWidth;
+                  return Stack(
+                    children: [
+                      Container(
+                        width: side,
+                        height: side,
+                        decoration: BoxDecoration(
+                          borderRadius: BorderRadius.circular(14),
+                          border: Border.all(
+                            color: isCurrent
+                                ? p.accent.withValues(alpha: 0.55)
+                                : p.border,
+                            width: isCurrent ? 1.2 : 0.7,
                           ),
                         ),
+                        child: ArtworkImage(
+                          url: track.artworkUrl,
+                          size: side,
+                          borderRadius: 13.5,
+                          memCacheSize: 320,
+                        ),
+                      ),
+                      if (isPlaying)
                         Positioned(
                           right: 8,
                           bottom: 8,
-                          child: AnimatedSlide(
-                            offset: isHovered || isPlaying
-                                ? Offset.zero
-                                : const Offset(0, 0.25),
-                            duration: kMicroDuration,
-                            curve: kMicroCurve,
-                            child: AnimatedOpacity(
-                              opacity: isHovered || isPlaying ? 1.0 : 0.0,
-                              duration: kMicroDuration,
-                              curve: kMicroCurve,
-                              child: GlowPlayCircle(
-                                isPlaying: isPlaying,
-                                size: 38,
-                                onTap: () {
-                                  HapticFeedback.lightImpact();
-                                  if (isCurrent) {
-                                    state.togglePlayPause();
-                                  } else {
-                                    state.playTrack(
-                                      track,
-                                      contextQueue: contextQueue,
-                                    );
-                                  }
-                                },
-                              ),
+                          child: Container(
+                            width: 34,
+                            height: 34,
+                            decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: p.accent,
+                              boxShadow: p.accentGlowShadows,
+                            ),
+                            child: Icon(
+                              Icons.pause_rounded,
+                              size: 19,
+                              color: p.accentContrast,
                             ),
                           ),
                         ),
-                      ],
-                    );
-                  },
-                ),
+                    ],
+                  );
+                },
               ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  if (isPlaying) ...[
-                    MiniEqualizer(color: p.accent, height: 11),
-                    const SizedBox(width: 5),
-                  ],
-                  Expanded(
-                    child: Text(
-                      track.title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 13.5,
-                        letterSpacing: -0.2,
-                        fontWeight: FontWeight.w700,
-                        color: isCurrent ? p.accent : p.textPrimary,
-                      ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                if (isPlaying) ...[
+                  MiniEqualizer(color: p.accent, height: 11),
+                  const SizedBox(width: 5),
+                ],
+                Expanded(
+                  child: Text(
+                    track.title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      letterSpacing: -0.2,
+                      fontWeight: FontWeight.w700,
+                      color: isCurrent ? p.accent : p.textPrimary,
                     ),
                   ),
-                ],
-              ),
-              const SizedBox(height: 2),
-              Text(
-                track.artist,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 11.5,
-                  color: p.textSecondary,
                 ),
+              ],
+            ),
+            const SizedBox(height: 2),
+            Text(
+              track.artist,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(
+                fontSize: 11.5,
+                color: p.textSecondary,
               ),
-            ],
-          );
-        },
+            ),
+          ],
+        ),
       ),
     );
   }
@@ -766,16 +772,12 @@ Future<void> showTrackOptionsSheet(
     builder: (ctx) {
       return Container(
         decoration: BoxDecoration(
-          color: p.isLight
-              ? const Color(0xFAFFFFFF)
-              : const Color(0xF516161A),
+          color: p.panel,
           borderRadius:
               const BorderRadius.vertical(top: Radius.circular(24)),
           border: Border.all(
-            color: p.isLight
-                ? Colors.black.withValues(alpha: 0.08)
-                : Colors.white12,
-            width: 0.5,
+            color: p.border,
+            width: 0.8,
           ),
         ),
         child: SafeArea(
@@ -926,16 +928,12 @@ Future<void> showAddToPlaylistSheet(
       final playlists = state.customPlaylists;
       return Container(
         decoration: BoxDecoration(
-          color: p.isLight
-              ? const Color(0xFAFFFFFF)
-              : const Color(0xF516161A),
+          color: p.panel,
           borderRadius:
               const BorderRadius.vertical(top: Radius.circular(24)),
           border: Border.all(
-            color: p.isLight
-                ? Colors.black.withValues(alpha: 0.08)
-                : Colors.white12,
-            width: 0.5,
+            color: p.border,
+            width: 0.8,
           ),
         ),
         child: SafeArea(

@@ -7,6 +7,7 @@ import 'package:khangamnhac_mobile/services/encrypted_smart_cache_service.dart';
 import 'package:khangamnhac_mobile/utils/app_strings.dart';
 import 'package:khangamnhac_mobile/services/lyrics_service.dart';
 import 'package:khangamnhac_mobile/services/supabase_sync_service.dart';
+import 'package:khangamnhac_mobile/services/youtube_stream_service.dart';
 
 void main() {
   test('Track JSON matches Desktop schema', () {
@@ -190,5 +191,26 @@ void main() {
     AppStrings.lang = 'en';
     expect(tr('Cài đặt', 'Settings'), 'Settings');
     AppStrings.lang = 'vi';
+  });
+
+  test('YoutubeStreamService.isAdaptiveCutoffUrl allows VISIONOS and rejects legacy mobile adaptive URLs', () {
+    expect(
+      YoutubeStreamService.isAdaptiveCutoffUrl(
+        'https://rr3.googlevideo.com/videoplayback?itag=140&c=VISIONOS&clen=4952943',
+      ),
+      isFalse,
+    );
+    expect(
+      YoutubeStreamService.isAdaptiveCutoffUrl(
+        'https://rr3.googlevideo.com/videoplayback?itag=140&c=ANDROID&clen=4952943',
+      ),
+      isTrue,
+    );
+    expect(
+      YoutubeStreamService.isAdaptiveCutoffUrl(
+        'https://rr3.googlevideo.com/videoplayback?itag=251&c=IOS&clen=5194656',
+      ),
+      isTrue,
+    );
   });
 }

@@ -69,83 +69,64 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                     child: Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Text(
-                          tr('Thư viện', 'Library'),
-                          style: AppleTypography.largeTitle(p.textPrimary),
+                        Expanded(
+                          child: Text(
+                            tr('Thư viện', 'Library'),
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: AppleTypography.largeTitle(p.textPrimary),
+                          ),
                         ),
                         Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            MouseRegion(
-                              cursor: SystemMouseCursors.click,
-                              child: GestureDetector(
-                                onTap: () => showPlaylistImportSheet(context, state),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 12,
-                                    vertical: 8,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: p.card,
-                                    borderRadius: BorderRadius.circular(999),
-                                    border: Border.all(color: p.border),
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        CupertinoIcons.link,
-                                        size: 13,
-                                        color: p.accent,
-                                      ),
-                                      const SizedBox(width: 4),
-                                      Text(
-                                        tr('Nhập liên kết', 'Import link'),
-                                        style: TextStyle(
-                                          fontSize: 12,
-                                          fontWeight: FontWeight.w700,
-                                          color: p.textPrimary,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
+                            TactileScaleButton(
+                              onTap: () => showPlaylistImportSheet(context, state),
+                              child: Container(
+                                width: 38,
+                                height: 38,
+                                decoration: BoxDecoration(
+                                  color: p.card,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(color: p.border, width: 0.7),
+                                ),
+                                child: Icon(
+                                  CupertinoIcons.link,
+                                  size: 16,
+                                  color: p.accent,
                                 ),
                               ),
                             ),
                             const SizedBox(width: 8),
-                            MouseRegion(
-                              cursor: SystemMouseCursors.click,
-                              child: GestureDetector(
-                                onTap: () => showCreatePlaylistDialog(context, state),
-                                child: Container(
-                                  padding: const EdgeInsets.symmetric(
-                                    horizontal: 14,
-                                    vertical: 8,
-                                  ),
-                                  decoration: BoxDecoration(
-                                    color: p.accent,
-                                    borderRadius: BorderRadius.circular(999),
-                                    boxShadow: p.accentGlowShadows,
-                                  ),
-                                  child: Row(
-                                    mainAxisSize: MainAxisSize.min,
-                                    children: [
-                                      Icon(
-                                        CupertinoIcons.add,
-                                        size: 14,
+                            TactileScaleButton(
+                              onTap: () => showCreatePlaylistDialog(context, state),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 14,
+                                  vertical: 9,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: p.accent,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    Icon(
+                                      CupertinoIcons.add,
+                                      size: 15,
+                                      color: p.accentContrast,
+                                    ),
+                                    const SizedBox(width: 4),
+                                    Text(
+                                      tr('Tạo mới', 'New'),
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w700,
                                         color: p.accentContrast,
                                       ),
-                                      const SizedBox(width: 4),
-                                      Text(
-                                        tr('Tạo danh sách', 'New playlist'),
-                                        style: TextStyle(
-                                          fontSize: 12.5,
-                                          fontWeight: FontWeight.w800,
-                                          color: p.accentContrast,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
+                                    ),
+                                  ],
                                 ),
                               ),
                             ),
@@ -198,16 +179,18 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             duration: kMicroDuration,
             curve: kMicroCurve,
             padding: const EdgeInsets.symmetric(vertical: 9),
-            decoration: BoxDecoration(
-              color:
-                  active ? p.accent.withValues(alpha: 0.2) : Colors.transparent,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(
+              decoration: BoxDecoration(
                 color: active
-                    ? p.accent.withValues(alpha: 0.45)
+                    ? p.accent.withValues(alpha: 0.16)
                     : Colors.transparent,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(
+                  color: active
+                      ? p.accent.withValues(alpha: 0.42)
+                      : Colors.transparent,
+                  width: 0.8,
+                ),
               ),
-            ),
             child: Center(
               child: Text(
                 label,
@@ -261,141 +244,81 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       onTap: () => _openDownloadsDetail(context),
     );
 
-    final importPlatformCard = GestureDetector(
+    final importPlatformCard = TactileScaleButton(
+      pressedScale: 0.985,
       onTap: () => showPlaylistImportSheet(context, state),
       child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
         decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: p.isLight
-                ? [const Color(0xFFF8FAFC), const Color(0xFFEEF6FF)]
-                : [const Color(0xFF161D2B), const Color(0xFF0E131D)],
-          ),
+          color: p.panel,
           borderRadius: BorderRadius.circular(18),
-          border: Border.all(
-            color: p.accent.withValues(alpha: 0.38),
-            width: 1.0,
-          ),
-          boxShadow: [
-            BoxShadow(
-              color: p.accent.withValues(alpha: p.isLight ? 0.10 : 0.16),
-              blurRadius: 18,
-              offset: const Offset(0, 6),
-            ),
-          ],
+          border: Border.all(color: p.border, width: 0.7),
         ),
-        child: ClipRRect(
-          borderRadius: BorderRadius.circular(18),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Container(
-                height: 2.2,
-                decoration: const BoxDecoration(
-                  gradient: LinearGradient(
-                    colors: [
-                      Color(0xFF1DB954),
-                      Color(0xFFFF2D55),
-                      Color(0xFFFF5500),
+        child: Row(
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: p.accent.withValues(alpha: 0.14),
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(
+                  color: p.accent.withValues(alpha: 0.30),
+                  width: 0.7,
+                ),
+              ),
+              child: Icon(
+                CupertinoIcons.link,
+                color: p.accent,
+                size: 20,
+              ),
+            ),
+            const SizedBox(width: 13),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    tr(
+                      'Nhập Playlist từ liên kết',
+                      'Import Playlist by Link',
+                    ),
+                    style: TextStyle(
+                      fontSize: 15,
+                      fontWeight: FontWeight.w700,
+                      letterSpacing: -0.2,
+                      color: p.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  const Wrap(
+                    spacing: 6,
+                    runSpacing: 4,
+                    children: [
+                      _PlatformDotBadge(
+                        label: 'Spotify',
+                        dotColor: Color(0xFF1DB954),
+                      ),
+                      _PlatformDotBadge(
+                        label: 'YouTube',
+                        dotColor: Color(0xFFFF2D55),
+                      ),
+                      _PlatformDotBadge(
+                        label: 'SoundCloud',
+                        dotColor: Color(0xFFFF5500),
+                      ),
                     ],
                   ),
-                ),
+                ],
               ),
-              Padding(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
-                child: Row(
-                  children: [
-                    Container(
-                      width: 48,
-                      height: 48,
-                      decoration: BoxDecoration(
-                        gradient: const LinearGradient(
-                          begin: Alignment.topLeft,
-                          end: Alignment.bottomRight,
-                          colors: [Color(0xFF1DB954), Color(0xFF0EA5E9)],
-                        ),
-                        borderRadius: BorderRadius.circular(14),
-                        boxShadow: [
-                          BoxShadow(
-                            color: const Color(0xFF0EA5E9)
-                                .withValues(alpha: 0.35),
-                            blurRadius: 12,
-                            offset: const Offset(0, 4),
-                          ),
-                        ],
-                      ),
-                      child: const Icon(
-                        CupertinoIcons.link,
-                        color: Colors.white,
-                        size: 21,
-                      ),
-                    ),
-                    const SizedBox(width: 13),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            tr(
-                              'Nhập Playlist từ liên kết',
-                              'Import Playlist by Link',
-                            ),
-                            style: TextStyle(
-                              fontSize: 15,
-                              fontWeight: FontWeight.w800,
-                              letterSpacing: -0.2,
-                              color: p.textPrimary,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Wrap(
-                            spacing: 6,
-                            runSpacing: 4,
-                            children: [
-                              _PlatformDotBadge(
-                                label: 'Spotify',
-                                dotColor: const Color(0xFF1DB954),
-                              ),
-                              _PlatformDotBadge(
-                                label: 'YouTube',
-                                dotColor: const Color(0xFFFF2D55),
-                              ),
-                              _PlatformDotBadge(
-                                label: 'SoundCloud',
-                                dotColor: const Color(0xFFFF5500),
-                              ),
-                            ],
-                          ),
-                        ],
-                      ),
-                    ),
-                    const SizedBox(width: 8),
-                    Container(
-                      padding: const EdgeInsets.symmetric(
-                        horizontal: 11,
-                        vertical: 7,
-                      ),
-                      decoration: BoxDecoration(
-                        color: p.accent,
-                        borderRadius: BorderRadius.circular(999),
-                      ),
-                      child: Text(
-                        tr('Nhập', 'Import'),
-                        style: TextStyle(
-                          fontSize: 12,
-                          fontWeight: FontWeight.w800,
-                          color: p.accentContrast,
-                        ),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
-            ],
-          ),
+            ),
+            const SizedBox(width: 8),
+            Icon(
+              CupertinoIcons.chevron_forward,
+              size: 16,
+              color: p.textSecondary,
+            ),
+          ],
         ),
       ),
     );
@@ -638,25 +561,18 @@ class _BentoHeroCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final primary = gradientColors.first;
     final secondary = gradientColors.last;
-    return GestureDetector(
+    return TactileScaleButton(
+      pressedScale: 0.975,
       onTap: onTap,
       child: Container(
         padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              primary.withValues(alpha: p.isLight ? 0.14 : 0.22),
-              secondary.withValues(alpha: p.isLight ? 0.06 : 0.10),
-            ],
-          ),
+          color: p.panel,
           borderRadius: BorderRadius.circular(18),
           border: Border.all(
-            color: secondary.withValues(alpha: 0.30),
-            width: 0.9,
+            color: p.border,
+            width: 0.7,
           ),
         ),
         child: Column(
@@ -666,24 +582,17 @@ class _BentoHeroCard extends StatelessWidget {
               mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
                 Container(
-                  width: 40,
-                  height: 40,
+                  width: 38,
+                  height: 38,
                   decoration: BoxDecoration(
-                    borderRadius: BorderRadius.circular(12),
-                    gradient: LinearGradient(
-                      begin: Alignment.topLeft,
-                      end: Alignment.bottomRight,
-                      colors: gradientColors,
+                    borderRadius: BorderRadius.circular(11),
+                    color: secondary.withValues(alpha: 0.14),
+                    border: Border.all(
+                      color: secondary.withValues(alpha: 0.30),
+                      width: 0.7,
                     ),
-                    boxShadow: [
-                      BoxShadow(
-                        color: secondary.withValues(alpha: 0.32),
-                        blurRadius: 10,
-                        offset: const Offset(0, 4),
-                      ),
-                    ],
                   ),
-                  child: Icon(icon, color: Colors.white, size: 19),
+                  child: Icon(icon, color: secondary, size: 18),
                 ),
                 Icon(
                   CupertinoIcons.chevron_right,
@@ -699,7 +608,7 @@ class _BentoHeroCard extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 14.5,
-                fontWeight: FontWeight.w800,
+                fontWeight: FontWeight.w700,
                 letterSpacing: -0.2,
                 color: p.textPrimary,
               ),
@@ -711,7 +620,7 @@ class _BentoHeroCard extends StatelessWidget {
               overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontSize: 11.5,
-                fontWeight: FontWeight.w600,
+                fontWeight: FontWeight.w500,
                 color: p.textSecondary,
               ),
             ),
@@ -1602,5 +1511,17 @@ class _HabitClockPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(covariant _HabitClockPainter oldDelegate) => true;
+  bool shouldRepaint(covariant _HabitClockPainter oldDelegate) {
+    if (oldDelegate.maxCount != maxCount ||
+        oldDelegate.busiestHour != busiestHour ||
+        oldDelegate.accent != accent ||
+        oldDelegate.baseColor != baseColor ||
+        oldDelegate.hourCounts.length != hourCounts.length) {
+      return true;
+    }
+    for (int i = 0; i < hourCounts.length; i++) {
+      if (oldDelegate.hourCounts[i] != hourCounts[i]) return true;
+    }
+    return false;
+  }
 }
