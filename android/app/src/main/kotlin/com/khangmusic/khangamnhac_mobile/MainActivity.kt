@@ -18,22 +18,640 @@ import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Log
 import androidx.core.content.FileProvider
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
+import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.plugin.common.MethodChannel
 import java.io.File
 import java.io.FileOutputStream
 import java.io.IOException
+import java.lang.ref.WeakReference
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.ln
+import kotlin.math.log10
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+private object KhangAndroidDspCenter {
+    private const val TAG = "KhangDSP"
+    private val DP_CUTOFFS_HZ = floatArrayOf(
+        45f, 90f, 180f, 355f, 710f, 1400f, 2800f, 5600f, 11200f, 20000f
+    )
+    private val DESKTOP_FREQS_HZ = doubleArrayOf(
+        32.0, 64.0, 125.0, 250.0, 500.0,
+        1000.0, 2000.0, 4000.0, 8000.0, 16000.0
+    )
+
+    private data class SessionEffects(
+        var dynamicsProcessing: DynamicsProcessing? = null,
+        var equalizer: Equalizer? = null,
+        var bassBoost: BassBoost? = null,
+        var virtualizer: Virtualizer? = null,
+        var loudnessEnhancer: LoudnessEnhancer? = null,
+        var baseGainDb: Float = 0f,
+        var audio8DEnabled: Boolean = false,
+        var lastTouchedMs: Long = 0L
+    )
+
+    private val sessionMap = mutableMapOf<Int, SessionEffects>()
+    private var auxEnvReverb: EnvironmentalReverb? = null
+    private var auxPresetReverb: PresetReverb? = null
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var audio8DLfoRunnable: Runnable? = null
+    private var audio8DLfoActive = false
+    private var justAudioPluginRef: WeakReference<Any>? = null
+
+    fun bindEngine(flutterEngine: FlutterEngine) {
+        try {
+            @Suppress("UNCHECKED_CAST")
+            val pluginClass = Class.forName("com.ryanheise.just_audio.JustAudioPlugin")
+                as Class<out FlutterPlugin>
+            val plugin = flutterEngine.plugins.get(pluginClass)
+            if (plugin != null) {
+                justAudioPluginRef = WeakReference(plugin)
+            }
+        } catch (t: Throwable) {
+            Log.w(TAG, "Unable to bind JustAudioPlugin: ${t.message}")
+        }
+    }
+
+    private fun <T> runOnMainSync(action: () -> T): T? {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return action()
+        }
+        var result: T? = null
+        val latch = CountDownLatch(1)
+        mainHandler.post {
+            try {
+                result = action()
+            } finally {
+                latch.countDown()
+            }
+        }
+        try {
+            latch.await(500L, TimeUnit.MILLISECONDS)
+        } catch (_: InterruptedException) {}
+        return result
+    }
+
+    private fun getActiveExoPlayersOnMain(): List<Any> {
+        val plugin = justAudioPluginRef?.get() ?: return emptyList()
+        return try {
+            val handlerField = plugin.javaClass.getDeclaredField("methodCallHandler")
+            handlerField.isAccessible = true
+            val handler = handlerField.get(plugin) ?: return emptyList()
+
+            val playersField = handler.javaClass.getDeclaredField("players")
+            playersField.isAccessible = true
+            val playersMap = playersField.get(handler) as? Map<*, *> ?: return emptyList()
+
+            val exoPlayers = mutableListOf<Any>()
+            for (audioPlayer in playersMap.values) {
+                if (audioPlayer == null) continue
+                try {
+                    val playerField = audioPlayer.javaClass.getDeclaredField("player")
+                    playerField.isAccessible = true
+                    val exo = playerField.get(audioPlayer)
+                    if (exo != null) {
+                        exoPlayers.add(exo)
+                    }
+                } catch (_: Throwable) {}
+            }
+            exoPlayers
+        } catch (t: Throwable) {
+            Log.w(TAG, "Inspecting JustAudioPlugin players failed: ${t.message}")
+            emptyList()
+        }
+    }
+
+    private fun disableJustAudioOffload(): Boolean {
+        return runOnMainSync {
+            val exoPlayers = getActiveExoPlayersOnMain()
+            if (exoPlayers.isEmpty()) return@runOnMainSync false
+            var updated = 0
+            try {
+                val offloadBuilderClass = Class.forName(
+                    "androidx.media3.common.TrackSelectionParameters\$AudioOffloadPreferences\$Builder"
+                )
+                val offloadClass = Class.forName(
+                    "androidx.media3.common.TrackSelectionParameters\$AudioOffloadPreferences"
+                )
+                val trackSelClass = Class.forName("androidx.media3.common.TrackSelectionParameters")
+
+                for (exo in exoPlayers) {
+                    try {
+                        val currentParams = exo.javaClass.getMethod("getTrackSelectionParameters").invoke(exo) ?: continue
+                        val paramsBuilder = currentParams.javaClass.getMethod("buildUpon").invoke(currentParams) ?: continue
+                        val offloadBuilder = offloadBuilderClass.getDeclaredConstructor().newInstance()
+                        offloadBuilderClass
+                            .getMethod("setAudioOffloadMode", Int::class.javaPrimitiveType)
+                            .invoke(offloadBuilder, 0) // AUDIO_OFFLOAD_MODE_DISABLED
+                        val offloadPrefs = offloadBuilderClass.getMethod("build").invoke(offloadBuilder)
+                        paramsBuilder.javaClass
+                            .getMethod("setAudioOffloadPreferences", offloadClass)
+                            .invoke(paramsBuilder, offloadPrefs)
+                        val newParams = paramsBuilder.javaClass.getMethod("build").invoke(paramsBuilder)
+                        exo.javaClass
+                            .getMethod("setTrackSelectionParameters", trackSelClass)
+                            .invoke(exo, newParams)
+                        updated++
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "Failed to disable offload on ExoPlayer: ${t.message}")
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "AudioOffloadPreferences reflection failed: ${t.message}")
+            }
+            updated > 0
+        } ?: false
+    }
+
+    private fun applyAuxEffectToAllPlayers(effectId: Int, sendLevel: Float) {
+        runOnMainSync {
+            val exoPlayers = getActiveExoPlayersOnMain()
+            if (exoPlayers.isEmpty()) return@runOnMainSync
+            try {
+                val auxClass = Class.forName("androidx.media3.common.AuxEffectInfo")
+                val auxInfo = auxClass
+                    .getConstructor(Int::class.javaPrimitiveType, Float::class.javaPrimitiveType)
+                    .newInstance(effectId, sendLevel)
+                for (exo in exoPlayers) {
+                    try {
+                        exo.javaClass.getMethod("setAuxEffectInfo", auxClass).invoke(exo, auxInfo)
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "setAuxEffectInfo failed: ${t.message}")
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "AuxEffectInfo reflection failed: ${t.message}")
+            }
+        }
+    }
+
+    fun applyDspToSession(
+        sessionId: Int,
+        eqEnabled: Boolean,
+        eqBandsDb: List<Double>,
+        reverbEnabled: Boolean,
+        reverbMode: String,
+        bassBoostStrength: Int,
+        audio8DEnabled: Boolean,
+        loudnessGainMb: Int
+    ): Map<String, Any?> {
+        val fx = sessionMap.getOrPut(sessionId) { SessionEffects() }
+        fx.lastTouchedMs = SystemClock.elapsedRealtime()
+        if (sessionMap.size > 2) {
+            pruneOldSessions(keepSessionId = sessionId)
+        }
+
+        val errors = mutableListOf<String>()
+        val anyEffectActive = eqEnabled || reverbEnabled || bassBoostStrength > 0 ||
+            audio8DEnabled || loudnessGainMb > 0
+        val offloadDisabled = if (anyEffectActive) disableJustAudioOffload() else false
+
+        var dpActive = false
+        var eqActive = false
+        var reverbActive = false
+        var appliedReverbLevel = -9000
+        var appliedDecayTime = 0
+        var bassActive = false
+        var virtualizerActive = false
+        var loudnessActive = false
+
+        // 1. 10-band DynamicsProcessing PreEq + Bass Shelf + Limiter + 8D Panning Host (API 28+), zero postEq coloration
+        val preEqActive = eqEnabled || bassBoostStrength > 0
+        val needDp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            (preEqActive || audio8DEnabled || loudnessGainMb > 0)
+        var preEqReadback = false
+        var postEqReadback = false
+        var band0Db = 0f
+        val baseGainDb = (loudnessGainMb / 100.0f).coerceIn(0f, 12f)
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            try {
+                if (fx.dynamicsProcessing == null && needDp) {
+                    val config = DynamicsProcessing.Config.Builder(
+                        DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                        2,
+                        true,
+                        10,
+                        false,
+                        0,
+                        true,
+                        10,
+                        true
+                    ).build()
+                    fx.dynamicsProcessing = DynamicsProcessing(100, sessionId, config)
+                }
+                fx.dynamicsProcessing?.let { dp ->
+                    if (!audio8DEnabled) {
+                        dp.setInputGainAllChannelsTo(if (needDp) baseGainDb else 0f)
+                    }
+
+                    val preEq = DynamicsProcessing.Eq(true, preEqActive, 10)
+                    val bassNorm = (bassBoostStrength.coerceIn(0, 1000) / 1000.0f)
+                    for (b in 0 until 10) {
+                        val eqDb = if (eqEnabled) {
+                            eqBandsDb.getOrElse(b) { 0.0 }.toFloat().coerceIn(-12f, 12f)
+                        } else {
+                            0f
+                        }
+                        val bassShelfDb = when (b) {
+                            0 -> 10.0f * bassNorm
+                            1 -> 7.5f * bassNorm
+                            2 -> 4.0f * bassNorm
+                            else -> 0f
+                        }
+                        val totalDb = (eqDb + bassShelfDb).coerceIn(-15f, 15f)
+                        val band = preEq.getBand(b)
+                        band.isEnabled = preEqActive
+                        band.cutoffFrequency = DP_CUTOFFS_HZ[b]
+                        band.gain = totalDb
+                    }
+                    dp.setPreEqAllChannelsTo(preEq)
+
+                    // Explicitly disable postEq so there is zero unrequested contour/coloration
+                    val postEq = DynamicsProcessing.Eq(true, false, 10)
+                    for (b in 0 until 10) {
+                        val pBand = postEq.getBand(b)
+                        pBand.isEnabled = false
+                        pBand.cutoffFrequency = DP_CUTOFFS_HZ[b]
+                        pBand.gain = 0f
+                    }
+                    dp.setPostEqAllChannelsTo(postEq)
+
+                    val limiter = DynamicsProcessing.Limiter(
+                        true,
+                        true,
+                        0,
+                        1.0f,
+                        50.0f,
+                        4.0f,
+                        -1.0f,
+                        0.0f
+                    )
+                    dp.setLimiterAllChannelsTo(limiter)
+                    dp.enabled = needDp
+                    dpActive = dp.enabled
+                    try {
+                        val readEq = dp.getPreEqByChannelIndex(0)
+                        preEqReadback = readEq.isEnabled
+                        band0Db = readEq.getBand(0).gain
+                        postEqReadback = dp.getPostEqByChannelIndex(0).isEnabled
+                    } catch (_: Throwable) {}
+                }
+            } catch (e: Throwable) {
+                errors.add("DP:${e.message}")
+                Log.w(TAG, "DynamicsProcessing failed on session=$sessionId: ${e.message}")
+            }
+        }
+
+        // 2. Legacy Equalizer / BassBoost / LoudnessEnhancer ONLY when !dpActive (avoid double-applying gain/bass)
+        val hwEqActive = !dpActive && (eqEnabled || bassBoostStrength > 0)
+        try {
+            if (fx.equalizer == null && hwEqActive) {
+                fx.equalizer = Equalizer(100, sessionId)
+            }
+            fx.equalizer?.let { eq ->
+                if (hwEqActive) {
+                    val numBands = eq.numberOfBands.toInt()
+                    val range = eq.bandLevelRange
+                    val minMb = range[0].toInt()
+                    val maxMb = range[1].toInt()
+                    val bassNormEq = bassBoostStrength.coerceIn(0, 1000) / 1000.0
+                    for (b in 0 until numBands) {
+                        val centerHz = (eq.getCenterFreq(b.toShort()) / 1000.0).coerceAtLeast(20.0)
+                        val logCenter = ln(centerHz)
+                        var bestIdx = 0
+                        var bestDist = Double.MAX_VALUE
+                        for (i in DESKTOP_FREQS_HZ.indices) {
+                            val dist = abs(ln(DESKTOP_FREQS_HZ[i]) - logCenter)
+                            if (dist < bestDist) {
+                                bestDist = dist
+                                bestIdx = i
+                            }
+                        }
+                        var db = if (eqEnabled) eqBandsDb.getOrElse(bestIdx) { 0.0 }.coerceIn(-12.0, 12.0) else 0.0
+                        if (bassBoostStrength > 0 && centerHz <= 200.0) {
+                            db += (if (centerHz <= 90.0) 9.0 else 5.0) * bassNormEq
+                        }
+                        val targetMb = (db.coerceIn(-15.0, 15.0) * 100.0).roundToInt().coerceIn(minMb, maxMb)
+                        eq.setBandLevel(b.toShort(), targetMb.toShort())
+                    }
+                }
+                eq.enabled = hwEqActive
+                eqActive = eq.enabled
+            }
+        } catch (e: Throwable) {
+            errors.add("EQ:${e.message}")
+            Log.w(TAG, "Equalizer failed on session=$sessionId: ${e.message}")
+        }
+
+        val hwBassActive = !dpActive && bassBoostStrength > 0
+        try {
+            if (fx.bassBoost == null && hwBassActive) {
+                fx.bassBoost = BassBoost(100, sessionId)
+            }
+            fx.bassBoost?.let { bb ->
+                val clamped = bassBoostStrength.coerceIn(0, 1000)
+                if (hwBassActive && bb.strengthSupported) {
+                    bb.setStrength(clamped.toShort())
+                }
+                bb.enabled = hwBassActive
+                bassActive = bb.enabled
+            }
+        } catch (e: Throwable) {
+            errors.add("Bass:${e.message}")
+            Log.w(TAG, "BassBoost failed on session=$sessionId: ${e.message}")
+        }
+
+        val hwLoudnessActive = !dpActive && loudnessGainMb > 0
+        try {
+            if (fx.loudnessEnhancer == null && hwLoudnessActive) {
+                fx.loudnessEnhancer = LoudnessEnhancer(sessionId)
+            }
+            fx.loudnessEnhancer?.let { le ->
+                if (hwLoudnessActive) {
+                    le.setTargetGain(loudnessGainMb.coerceIn(0, 1200))
+                }
+                le.enabled = hwLoudnessActive
+                loudnessActive = le.enabled
+            }
+        } catch (e: Throwable) {
+            errors.add("Loud:${e.message}")
+            Log.w(TAG, "LoudnessEnhancer failed on session=$sessionId: ${e.message}")
+        }
+
+        // 3. True Auxiliary Reverb on session 0 (outside sessionMap) + AuxEffectInfo send on all active ExoPlayers
+        var auxEffectId = 0
+        val sendLevel = when (reverbMode) {
+            "hall" -> 0.58f
+            "plate" -> 0.45f
+            else -> 0.32f
+        }
+        try {
+            if (reverbEnabled) {
+                if (auxEnvReverb == null) {
+                    auxEnvReverb = EnvironmentalReverb(100, 0)
+                }
+                auxEnvReverb?.let { rev ->
+                    rev.roomLevel = (-400).toShort()
+                    when (reverbMode) {
+                        "hall" -> {
+                            rev.roomHFLevel = (-100).toShort()
+                            rev.decayTime = 3600
+                            rev.decayHFRatio = 850.toShort()
+                            rev.reflectionsLevel = (-200).toShort()
+                            rev.reflectionsDelay = 40
+                            rev.reverbLevel = 700.toShort()
+                            rev.reverbDelay = 55
+                            rev.diffusion = 1000.toShort()
+                            rev.density = 1000.toShort()
+                            appliedReverbLevel = 700
+                            appliedDecayTime = 3600
+                        }
+                        "plate" -> {
+                            rev.roomHFLevel = 0.toShort()
+                            rev.decayTime = 2400
+                            rev.decayHFRatio = 950.toShort()
+                            rev.reflectionsLevel = (-300).toShort()
+                            rev.reflectionsDelay = 14
+                            rev.reverbLevel = 450.toShort()
+                            rev.reverbDelay = 22
+                            rev.diffusion = 1000.toShort()
+                            rev.density = 1000.toShort()
+                            appliedReverbLevel = 450
+                            appliedDecayTime = 2400
+                        }
+                        else -> {
+                            rev.roomHFLevel = (-250).toShort()
+                            rev.decayTime = 1400
+                            rev.decayHFRatio = 750.toShort()
+                            rev.reflectionsLevel = (-400).toShort()
+                            rev.reflectionsDelay = 20
+                            rev.reverbLevel = 150.toShort()
+                            rev.reverbDelay = 30
+                            rev.diffusion = 900.toShort()
+                            rev.density = 900.toShort()
+                            appliedReverbLevel = 150
+                            appliedDecayTime = 1400
+                        }
+                    }
+                    rev.enabled = true
+                    if (rev.enabled) {
+                        reverbActive = true
+                        auxEffectId = rev.id
+                    }
+                }
+            } else {
+                auxEnvReverb?.let { rev ->
+                    rev.roomLevel = (-9000).toShort()
+                    rev.reverbLevel = (-9000).toShort()
+                    rev.enabled = false
+                }
+            }
+        } catch (e: Throwable) {
+            errors.add("Rev:${e.message}")
+            Log.w(TAG, "Session-0 EnvironmentalReverb failed: ${e.message}")
+        }
+
+        if (reverbEnabled && !reverbActive) {
+            try {
+                if (auxPresetReverb == null) {
+                    auxPresetReverb = PresetReverb(100, 0)
+                }
+                auxPresetReverb?.let { pr ->
+                    pr.preset = when (reverbMode) {
+                        "hall" -> PresetReverb.PRESET_LARGEHALL
+                        "plate" -> PresetReverb.PRESET_PLATE
+                        else -> PresetReverb.PRESET_MEDIUMROOM
+                    }
+                    pr.enabled = true
+                    if (pr.enabled) {
+                        reverbActive = true
+                        auxEffectId = pr.id
+                    }
+                }
+            } catch (e: Throwable) {
+                errors.add("PresetRev:${e.message}")
+            }
+        } else if (!reverbEnabled) {
+            try { auxPresetReverb?.enabled = false } catch (_: Throwable) {}
+        }
+
+        if (reverbEnabled && reverbActive && auxEffectId > 0) {
+            applyAuxEffectToAllPlayers(auxEffectId, sendLevel)
+        } else {
+            applyAuxEffectToAllPlayers(0, 0f)
+        }
+
+        // 4. 8D Spatial Panning via DynamicsProcessing (fallback to Virtualizer only when !dpActive)
+        val useLegacyVirtualizer = !dpActive && audio8DEnabled
+        try {
+            if (fx.virtualizer == null && useLegacyVirtualizer) {
+                fx.virtualizer = Virtualizer(100, sessionId)
+            }
+            fx.virtualizer?.let { virt ->
+                if (useLegacyVirtualizer && virt.strengthSupported) {
+                    virt.setStrength(1000.toShort())
+                }
+                virt.enabled = useLegacyVirtualizer
+                virtualizerActive = virt.enabled
+            }
+        } catch (e: Throwable) {
+            errors.add("Virt:${e.message}")
+            Log.w(TAG, "Virtualizer failed on session=$sessionId: ${e.message}")
+        }
+
+        fx.baseGainDb = if (dpActive) baseGainDb else 0f
+        fx.audio8DEnabled = audio8DEnabled && dpActive && fx.dynamicsProcessing != null
+        if (fx.audio8DEnabled) {
+            ensureAudio8DLfoRunning()
+        } else {
+            stopAudio8DLfoIfNoneActive()
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                try {
+                    fx.dynamicsProcessing?.setInputGainAllChannelsTo(if (dpActive) baseGainDb else 0f)
+                } catch (_: Throwable) {}
+            }
+        }
+
+        Log.i(
+            TAG,
+            "sessionId=$sessionId offloadDisabled=$offloadDisabled dpActive=$dpActive preEqEnabled=$preEqReadback postEqEnabled=$postEqReadback band0Db=$band0Db eqActive=$eqActive reverbActive=$reverbActive($reverbMode level=$appliedReverbLevel decay=$appliedDecayTime auxId=$auxEffectId) bassActive=$bassActive($bassBoostStrength) virtualizerActive=$virtualizerActive audio8DLfoActive=$audio8DLfoActive loudnessActive=$loudnessActive($loudnessGainMb) errors=$errors"
+        )
+
+        return mapOf(
+            "ok" to errors.isEmpty(),
+            "sessionId" to sessionId,
+            "offloadDisabled" to offloadDisabled,
+            "dpActive" to dpActive,
+            "preEqEnabled" to preEqReadback,
+            "postEqEnabled" to postEqReadback,
+            "band0Db" to band0Db,
+            "eqActive" to (eqActive || (preEqReadback && eqEnabled)),
+            "reverbActive" to reverbActive,
+            "reverbLevel" to appliedReverbLevel,
+            "decayTime" to appliedDecayTime,
+            "bassActive" to (bassActive || (preEqReadback && bassBoostStrength > 0)),
+            "virtualizerActive" to virtualizerActive,
+            "audio8DLfoActive" to audio8DLfoActive,
+            "loudnessActive" to (loudnessActive || (dpActive && loudnessGainMb > 0)),
+            "errors" to errors
+        )
+    }
+
+    private fun ensureAudio8DLfoRunning() {
+        if (audio8DLfoActive && audio8DLfoRunnable != null) return
+        audio8DLfoActive = true
+        var loggedSample = false
+        val runnable = object : Runnable {
+            override fun run() {
+                if (!audio8DLfoActive) return
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    val activeSessions = sessionMap.values.filter {
+                        it.audio8DEnabled && it.dynamicsProcessing?.enabled == true
+                    }
+                    if (activeSessions.isEmpty()) {
+                        stopAudio8DLfo()
+                        return
+                    }
+                    // Smooth 6.0-second 360-degree L/R equal-power panning orbit ([-16 dB, 0 dB])
+                    val elapsedSec = SystemClock.elapsedRealtime() / 1000.0
+                    val angle = (2.0 * PI * elapsedSec / 6.0) % (2.0 * PI)
+                    val pan = sin(angle) // -1.0 .. +1.0
+                    val theta = (pan + 1.0) * 0.25 * PI // 0 .. PI/2
+                    val leftAttenDb = (20.0 * log10(cos(theta).coerceAtLeast(0.158489)))
+                        .toFloat().coerceIn(-16.0f, 0.0f)
+                    val rightAttenDb = (20.0 * log10(sin(theta).coerceAtLeast(0.158489)))
+                        .toFloat().coerceIn(-16.0f, 0.0f)
+
+                    for (s in activeSessions) {
+                        val dp = s.dynamicsProcessing ?: continue
+                        try {
+                            if (dp.channelCount >= 2) {
+                                val leftGain = s.baseGainDb + leftAttenDb
+                                val rightGain = s.baseGainDb + rightAttenDb
+                                dp.setInputGainbyChannel(0, leftGain)
+                                dp.setInputGainbyChannel(1, rightGain)
+                                if (!loggedSample) {
+                                    loggedSample = true
+                                    Log.i(TAG, "8D LFO active ch0Gain=$leftGain ch1Gain=$rightGain")
+                                }
+                            } else {
+                                dp.setInputGainAllChannelsTo(s.baseGainDb)
+                            }
+                        } catch (_: Throwable) {}
+                    }
+                }
+                mainHandler.postDelayed(this, 50L)
+            }
+        }
+        audio8DLfoRunnable = runnable
+        mainHandler.post(runnable)
+    }
+
+    private fun stopAudio8DLfoIfNoneActive() {
+        val anyActive = sessionMap.values.any {
+            it.audio8DEnabled &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+                it.dynamicsProcessing?.enabled == true
+        }
+        if (!anyActive) {
+            stopAudio8DLfo()
+        }
+    }
+
+    private fun stopAudio8DLfo() {
+        audio8DLfoActive = false
+        audio8DLfoRunnable?.let { mainHandler.removeCallbacks(it) }
+        audio8DLfoRunnable = null
+    }
+
+    private fun releaseSessionEffects(fx: SessionEffects) {
+        try { fx.dynamicsProcessing?.release() } catch (_: Throwable) {}
+        try { fx.equalizer?.release() } catch (_: Throwable) {}
+        try { fx.bassBoost?.release() } catch (_: Throwable) {}
+        try { fx.virtualizer?.release() } catch (_: Throwable) {}
+        try { fx.loudnessEnhancer?.release() } catch (_: Throwable) {}
+    }
+
+    private fun pruneOldSessions(keepSessionId: Int) {
+        while (sessionMap.size > 2) {
+            val victim = sessionMap.entries
+                .filter { it.key != keepSessionId }
+                .minWithOrNull(
+                    compareBy<Map.Entry<Int, SessionEffects>>(
+                        { it.value.dynamicsProcessing?.enabled == true || it.value.audio8DEnabled },
+                        { it.value.lastTouchedMs }
+                    )
+                ) ?: break
+            sessionMap.remove(victim.key)?.let { releaseSessionEffects(it) }
+        }
+    }
+
+    fun releaseAllEffects() {
+        stopAudio8DLfo()
+        applyAuxEffectToAllPlayers(0, 0f)
+        for ((_, fx) in sessionMap) {
+            releaseSessionEffects(fx)
+        }
+        sessionMap.clear()
+        try { auxEnvReverb?.release() } catch (_: Throwable) {}
+        auxEnvReverb = null
+        try { auxPresetReverb?.release() } catch (_: Throwable) {}
+        auxPresetReverb = null
+    }
+}
 
 class MainActivity : AudioServiceActivity() {
     companion object {
@@ -42,33 +660,13 @@ class MainActivity : AudioServiceActivity() {
         private const val ROUTE_CHANNEL = "khang_music/audio_route"
         private const val PHOTO_SAVER_CHANNEL = "khang_music/photo_saver"
         private const val SHARE_CHANNEL = "khang_music/share"
-        private val DP_CUTOFFS_HZ = floatArrayOf(
-            45f, 90f, 180f, 355f, 710f, 1400f, 2800f, 5600f, 11200f, 20000f
-        )
-        private val DESKTOP_FREQS_HZ = doubleArrayOf(
-            32.0, 64.0, 125.0, 250.0, 500.0,
-            1000.0, 2000.0, 4000.0, 8000.0, 16000.0
-        )
     }
 
-    private data class SessionEffects(
-        var dynamicsProcessing: DynamicsProcessing? = null,
-        var equalizer: Equalizer? = null,
-        var bassBoost: BassBoost? = null,
-        var virtualizer: Virtualizer? = null,
-        var envReverb: EnvironmentalReverb? = null,
-        var presetReverb: PresetReverb? = null,
-        var loudnessEnhancer: LoudnessEnhancer? = null
-    )
-
-    private val sessionMap = mutableMapOf<Int, SessionEffects>()
     private val mainHandler = Handler(Looper.getMainLooper())
-    private var audio8DLfoRunnable: Runnable? = null
-    private var audio8DAngle = 0.0
-    private var audio8DLfoActive = false
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        KhangAndroidDspCenter.bindEngine(flutterEngine)
 
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, DSP_CHANNEL)
             .setMethodCallHandler { call, result ->
@@ -89,7 +687,7 @@ class MainActivity : AudioServiceActivity() {
                         val audio8DEnabled = call.argument<Boolean>("audio8DEnabled") ?: false
                         val loudnessGainMb = call.argument<Int>("loudnessGainMb") ?: 0
 
-                        val status = applyDspToSession(
+                        val status = KhangAndroidDspCenter.applyDspToSession(
                             sessionId = sessionId,
                             eqEnabled = eqEnabled,
                             eqBandsDb = eqBands,
@@ -102,7 +700,7 @@ class MainActivity : AudioServiceActivity() {
                         result.success(status)
                     }
                     "release", "releaseAll" -> {
-                        releaseAllEffects()
+                        KhangAndroidDspCenter.releaseAllEffects()
                         result.success(true)
                     }
                     else -> result.notImplemented()
@@ -241,391 +839,6 @@ class MainActivity : AudioServiceActivity() {
                 null
             )
         }
-    }
-
-    private fun applyDspToSession(
-        sessionId: Int,
-        eqEnabled: Boolean,
-        eqBandsDb: List<Double>,
-        reverbEnabled: Boolean,
-        reverbMode: String,
-        bassBoostStrength: Int,
-        audio8DEnabled: Boolean,
-        loudnessGainMb: Int
-    ): Map<String, Any?> {
-        if (!sessionMap.containsKey(sessionId) && sessionMap.size >= 2) {
-            pruneOldSessions(keepSessionId = sessionId)
-        }
-        val fx = sessionMap.getOrPut(sessionId) { SessionEffects() }
-        val errors = mutableListOf<String>()
-        var dpActive = false
-        var eqActive = false
-        var reverbActive = false
-        var appliedReverbLevel = -9000
-        var appliedDecayTime = 0
-        var bassActive = false
-        var virtualizerActive = false
-        var loudnessActive = false
-
-        // 1. True 10-band DynamicsProcessing PreEq + PostEq + Bass Shelf + Limiter + 8D Panning Host (API 28+)
-        val preEqActive = eqEnabled || bassBoostStrength > 0
-        val postEqActive = reverbEnabled || audio8DEnabled
-        val needDp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
-            (preEqActive || postEqActive || loudnessGainMb > 0)
-        var preEqReadback = false
-        var postEqReadback = false
-        var band0Db = 0f
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-            try {
-                if (fx.dynamicsProcessing == null && needDp) {
-                    val config = DynamicsProcessing.Config.Builder(
-                        DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                        2,
-                        true,
-                        10,
-                        false,
-                        0,
-                        true,
-                        10,
-                        true
-                    ).build()
-                    fx.dynamicsProcessing = DynamicsProcessing(100, sessionId, config)
-                }
-                fx.dynamicsProcessing?.let { dp ->
-                    val baseGainDb = (loudnessGainMb / 100.0f).coerceIn(0f, 12f)
-                    if (!audio8DEnabled) {
-                        dp.setInputGainAllChannelsTo(baseGainDb)
-                    }
-                    val preEq = DynamicsProcessing.Eq(true, preEqActive, 10)
-                    val bassNorm = (bassBoostStrength.coerceIn(0, 1000) / 1000.0f)
-                    for (b in 0 until 10) {
-                        val eqDb = if (eqEnabled) {
-                            eqBandsDb.getOrElse(b) { 0.0 }.toFloat().coerceIn(-12f, 12f)
-                        } else {
-                            0f
-                        }
-                        val bassShelfDb = when (b) {
-                            0 -> 10.0f * bassNorm
-                            1 -> 7.5f * bassNorm
-                            2 -> 4.0f * bassNorm
-                            else -> 0f
-                        }
-                        val totalDb = (eqDb + bassShelfDb).coerceIn(-15f, 15f)
-                        val band = preEq.getBand(b)
-                        band.isEnabled = preEqActive
-                        band.cutoffFrequency = DP_CUTOFFS_HZ[b]
-                        band.gain = totalDb
-                    }
-                    dp.setPreEqAllChannelsTo(preEq)
-
-                    val postEq = DynamicsProcessing.Eq(true, postEqActive, 10)
-                    val revContour: FloatArray = when {
-                        reverbEnabled && reverbMode == "hall" ->
-                            floatArrayOf(2.5f, 3.0f, 2.5f, 1.5f, 0.5f, -0.5f, -1.5f, -2.5f, -3.5f, -4.5f)
-                        reverbEnabled && reverbMode == "plate" ->
-                            floatArrayOf(0.5f, 1.0f, 1.5f, 2.0f, 2.5f, 3.0f, 3.0f, 2.0f, 1.0f, 0.0f)
-                        reverbEnabled ->
-                            floatArrayOf(1.5f, 2.0f, 1.5f, 1.0f, 0.5f, 0.0f, -0.8f, -1.5f, -2.2f, -3.0f)
-                        else -> FloatArray(10) { 0f }
-                    }
-                    for (b in 0 until 10) {
-                        var gain = revContour[b]
-                        if (audio8DEnabled) {
-                            gain += when (b) {
-                                7 -> -2.0f
-                                8 -> -3.0f
-                                9 -> -3.5f
-                                else -> 0f
-                            }
-                        }
-                        val pBand = postEq.getBand(b)
-                        pBand.isEnabled = postEqActive
-                        pBand.cutoffFrequency = DP_CUTOFFS_HZ[b]
-                        pBand.gain = gain.coerceIn(-15f, 15f)
-                    }
-                    dp.setPostEqAllChannelsTo(postEq)
-
-                    val limiter = DynamicsProcessing.Limiter(
-                        true,
-                        true,
-                        0,
-                        1.0f,
-                        50.0f,
-                        4.0f,
-                        -0.5f,
-                        0.0f
-                    )
-                    dp.setLimiterAllChannelsTo(limiter)
-                    dp.enabled = preEqActive || postEqActive || loudnessGainMb > 0
-                    dpActive = dp.enabled
-                    try {
-                        val readEq = dp.getPreEqByChannelIndex(0)
-                        preEqReadback = readEq.isEnabled
-                        band0Db = readEq.getBand(0).gain
-                        postEqReadback = dp.getPostEqByChannelIndex(0).isEnabled
-                    } catch (_: Throwable) {}
-                }
-            } catch (e: Throwable) {
-                errors.add("DP:${e.message}")
-                Log.w(TAG, "DynamicsProcessing failed on session=$sessionId: ${e.message}")
-            }
-        }
-
-        // Universal hardware Equalizer (fallback when DynamicsProcessing is unavailable/inactive)
-        val hwEqActive = !dpActive && (eqEnabled || bassBoostStrength > 0 || reverbEnabled)
-        try {
-            if (fx.equalizer == null && hwEqActive) {
-                fx.equalizer = Equalizer(100, sessionId)
-            }
-            fx.equalizer?.let { eq ->
-                val numBands = eq.numberOfBands.toInt()
-                val range = eq.bandLevelRange
-                val minMb = range[0].toInt()
-                val maxMb = range[1].toInt()
-                val bassNormEq = bassBoostStrength.coerceIn(0, 1000) / 1000.0
-                for (b in 0 until numBands) {
-                    val centerHz = (eq.getCenterFreq(b.toShort()) / 1000.0).coerceAtLeast(20.0)
-                    val logCenter = ln(centerHz)
-                    var bestIdx = 0
-                    var bestDist = Double.MAX_VALUE
-                    for (i in DESKTOP_FREQS_HZ.indices) {
-                        val dist = abs(ln(DESKTOP_FREQS_HZ[i]) - logCenter)
-                        if (dist < bestDist) {
-                            bestDist = dist
-                            bestIdx = i
-                        }
-                    }
-                    var db = if (eqEnabled) eqBandsDb.getOrElse(bestIdx) { 0.0 }.coerceIn(-12.0, 12.0) else 0.0
-                    if (bassBoostStrength > 0 && centerHz <= 200.0) {
-                        db += (if (centerHz <= 90.0) 9.0 else 5.0) * bassNormEq
-                    }
-                    if (reverbEnabled) {
-                        db += when (reverbMode) {
-                            "hall" -> if (centerHz <= 250.0) 2.5 else if (centerHz >= 4000.0) -2.5 else 0.0
-                            "plate" -> if (centerHz >= 1000.0 && centerHz <= 8000.0) 2.5 else 0.0
-                            else -> if (centerHz <= 250.0) 1.5 else if (centerHz >= 4000.0) -1.5 else 0.0
-                        }
-                    }
-                    val targetMb = (db.coerceIn(-15.0, 15.0) * 100.0).roundToInt().coerceIn(minMb, maxMb)
-                    eq.setBandLevel(b.toShort(), targetMb.toShort())
-                }
-                eq.enabled = hwEqActive
-                eqActive = eq.enabled
-            }
-        } catch (e: Throwable) {
-            errors.add("EQ:${e.message}")
-            Log.w(TAG, "Equalizer failed on session=$sessionId: ${e.message}")
-        }
-
-        // 2. Insert EnvironmentalReverb (with PresetReverb fallback for devices without EnvironmentalReverb)
-        val effectiveReverbEnabled = reverbEnabled || audio8DEnabled
-        val effectiveReverbMode = if (reverbEnabled) reverbMode else "room"
-        try {
-            if (fx.envReverb == null && effectiveReverbEnabled) {
-                fx.envReverb = EnvironmentalReverb(100, sessionId)
-            }
-            fx.envReverb?.let { rev ->
-                if (effectiveReverbEnabled) {
-                    when (effectiveReverbMode) {
-                        "hall" -> {
-                            rev.roomLevel = 0.toShort()
-                            rev.roomHFLevel = (-100).toShort()
-                            rev.decayTime = 4200
-                            rev.decayHFRatio = 900.toShort()
-                            rev.reflectionsLevel = 900.toShort()
-                            rev.reflectionsDelay = 45
-                            rev.reverbLevel = 2000.toShort()
-                            rev.reverbDelay = 65
-                            rev.diffusion = 1000.toShort()
-                            rev.density = 1000.toShort()
-                            appliedReverbLevel = 2000
-                            appliedDecayTime = 4200
-                        }
-                        "plate" -> {
-                            rev.roomLevel = 0.toShort()
-                            rev.roomHFLevel = 0.toShort()
-                            rev.decayTime = 2800
-                            rev.decayHFRatio = 1000.toShort()
-                            rev.reflectionsLevel = 700.toShort()
-                            rev.reflectionsDelay = 14
-                            rev.reverbLevel = 1700.toShort()
-                            rev.reverbDelay = 24
-                            rev.diffusion = 1000.toShort()
-                            rev.density = 1000.toShort()
-                            appliedReverbLevel = 1700
-                            appliedDecayTime = 2800
-                        }
-                        else -> {
-                            rev.roomLevel = 0.toShort()
-                            rev.roomHFLevel = (-250).toShort()
-                            rev.decayTime = 1800
-                            rev.decayHFRatio = 750.toShort()
-                            rev.reflectionsLevel = 500.toShort()
-                            rev.reflectionsDelay = 22
-                            rev.reverbLevel = if (reverbEnabled) 1300.toShort() else 650.toShort()
-                            rev.reverbDelay = 32
-                            rev.diffusion = 900.toShort()
-                            rev.density = 900.toShort()
-                            appliedReverbLevel = if (reverbEnabled) 1300 else 650
-                            appliedDecayTime = 1800
-                        }
-                    }
-                    rev.enabled = true
-                    reverbActive = rev.enabled
-                } else {
-                    rev.roomLevel = (-9000).toShort()
-                    rev.reverbLevel = (-9000).toShort()
-                    rev.enabled = false
-                }
-            }
-        } catch (e: Throwable) {
-            errors.add("Rev:${e.message}")
-            Log.w(TAG, "EnvironmentalReverb failed on session=$sessionId: ${e.message}")
-        }
-
-        if (effectiveReverbEnabled && !reverbActive) {
-            try {
-                if (fx.presetReverb == null) {
-                    fx.presetReverb = PresetReverb(100, sessionId)
-                }
-                fx.presetReverb?.let { pr ->
-                    pr.preset = when (effectiveReverbMode) {
-                        "hall" -> PresetReverb.PRESET_LARGEHALL
-                        "plate" -> PresetReverb.PRESET_PLATE
-                        else -> PresetReverb.PRESET_MEDIUMROOM
-                    }
-                    pr.enabled = true
-                    reverbActive = pr.enabled
-                }
-            } catch (e: Throwable) {
-                errors.add("PresetRev:${e.message}")
-            }
-        } else if (!effectiveReverbEnabled) {
-            try { fx.presetReverb?.enabled = false } catch (_: Throwable) {}
-        }
-
-        // 3. BassBoost (0..1000)
-        try {
-            if (fx.bassBoost == null && bassBoostStrength > 0) {
-                fx.bassBoost = BassBoost(100, sessionId)
-            }
-            fx.bassBoost?.let { bb ->
-                val clamped = bassBoostStrength.coerceIn(0, 1000)
-                if (bb.strengthSupported) {
-                    bb.setStrength(clamped.toShort())
-                }
-                bb.enabled = clamped > 0
-                bassActive = bb.enabled
-            }
-        } catch (e: Throwable) {
-            errors.add("Bass:${e.message}")
-            Log.w(TAG, "BassBoost failed on session=$sessionId: ${e.message}")
-        }
-
-        // 4. Virtualizer (8D / Spatial Audio) + Real Stereo Auto-Pan LFO via DynamicsProcessing
-        try {
-            if (fx.virtualizer == null && audio8DEnabled) {
-                fx.virtualizer = Virtualizer(100, sessionId)
-            }
-            fx.virtualizer?.let { virt ->
-                if (virt.strengthSupported) {
-                    virt.setStrength(if (audio8DEnabled) 1000.toShort() else 0.toShort())
-                }
-                virt.enabled = audio8DEnabled
-                virtualizerActive = virt.enabled
-            }
-        } catch (e: Throwable) {
-            errors.add("Virt:${e.message}")
-            Log.w(TAG, "Virtualizer failed on session=$sessionId: ${e.message}")
-        }
-
-        val baseGainDb = (loudnessGainMb / 100.0f).coerceIn(0f, 12f)
-        if (audio8DEnabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && fx.dynamicsProcessing != null) {
-            startAudio8DLfo(sessionId, baseGainDb)
-        } else {
-            stopAudio8DLfo()
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                try {
-                    fx.dynamicsProcessing?.setInputGainAllChannelsTo(baseGainDb)
-                } catch (_: Throwable) {}
-            }
-        }
-
-        // 5. LoudnessEnhancer (0..1200 mB)
-        try {
-            if (fx.loudnessEnhancer == null && loudnessGainMb > 0) {
-                fx.loudnessEnhancer = LoudnessEnhancer(sessionId)
-            }
-            fx.loudnessEnhancer?.let { le ->
-                le.setTargetGain(loudnessGainMb.coerceIn(0, 1200))
-                le.enabled = loudnessGainMb > 0
-                loudnessActive = le.enabled
-            }
-        } catch (e: Throwable) {
-            errors.add("Loud:${e.message}")
-            Log.w(TAG, "LoudnessEnhancer failed on session=$sessionId: ${e.message}")
-        }
-
-        Log.i(
-            TAG,
-            "sessionId=$sessionId dpActive=$dpActive preEqEnabled=$preEqReadback postEqEnabled=$postEqReadback band0Db=$band0Db eqActive=$eqActive reverbActive=$reverbActive($effectiveReverbMode level=$appliedReverbLevel decay=$appliedDecayTime) bassActive=$bassActive($bassBoostStrength) virtualizerActive=$virtualizerActive audio8DLfoActive=$audio8DLfoActive loudnessActive=$loudnessActive($loudnessGainMb) errors=$errors"
-        )
-
-        return mapOf(
-            "ok" to errors.isEmpty(),
-            "sessionId" to sessionId,
-            "dpActive" to dpActive,
-            "preEqEnabled" to preEqReadback,
-            "postEqEnabled" to postEqReadback,
-            "band0Db" to band0Db,
-            "eqActive" to (eqActive || preEqReadback),
-            "reverbActive" to (reverbActive || (postEqReadback && reverbEnabled)),
-            "reverbLevel" to appliedReverbLevel,
-            "decayTime" to appliedDecayTime,
-            "bassActive" to (bassActive || (preEqReadback && bassBoostStrength > 0)),
-            "virtualizerActive" to virtualizerActive,
-            "audio8DLfoActive" to audio8DLfoActive,
-            "loudnessActive" to loudnessActive,
-            "errors" to errors
-        )
-    }
-
-    private fun startAudio8DLfo(sessionId: Int, baseGainDb: Float) {
-        stopAudio8DLfo()
-        audio8DLfoActive = true
-        var loggedSample = false
-        val runnable = object : Runnable {
-            override fun run() {
-                if (!audio8DLfoActive) return
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    val dp = sessionMap[sessionId]?.dynamicsProcessing
-                    if (dp != null && dp.enabled) {
-                        // Smooth 6.0-second 360-degree L/R equal-power panning orbit (-24 dB sweep)
-                        audio8DAngle = (audio8DAngle + (2.0 * PI * 0.05 / 6.0)) % (2.0 * PI)
-                        val pan = sin(audio8DAngle).toFloat() // -1.0 (left) .. +1.0 (right)
-                        val leftGain = baseGainDb - ((pan + 1.0f) * 0.5f) * 24.0f
-                        val rightGain = baseGainDb - ((1.0f - pan) * 0.5f) * 24.0f
-                        try {
-                            dp.setInputGainbyChannel(0, leftGain)
-                            dp.setInputGainbyChannel(1, rightGain)
-                            if (!loggedSample) {
-                                loggedSample = true
-                                Log.i(TAG, "8D LFO active session=$sessionId ch0Gain=$leftGain ch1Gain=$rightGain")
-                            }
-                        } catch (_: Throwable) {}
-                    }
-                }
-                mainHandler.postDelayed(this, 50L)
-            }
-        }
-        audio8DLfoRunnable = runnable
-        mainHandler.post(runnable)
-    }
-
-    private fun stopAudio8DLfo() {
-        audio8DLfoActive = false
-        audio8DLfoRunnable?.let { mainHandler.removeCallbacks(it) }
-        audio8DLfoRunnable = null
     }
 
     private fun getCurrentAudioRouteInfo(): Map<String, Any?> {
@@ -772,34 +985,8 @@ class MainActivity : AudioServiceActivity() {
         } catch (_: Throwable) {}
     }
 
-    private fun releaseSessionEffects(fx: SessionEffects) {
-        try { fx.dynamicsProcessing?.release() } catch (_: Throwable) {}
-        try { fx.equalizer?.release() } catch (_: Throwable) {}
-        try { fx.bassBoost?.release() } catch (_: Throwable) {}
-        try { fx.virtualizer?.release() } catch (_: Throwable) {}
-        try { fx.envReverb?.release() } catch (_: Throwable) {}
-        try { fx.presetReverb?.release() } catch (_: Throwable) {}
-        try { fx.loudnessEnhancer?.release() } catch (_: Throwable) {}
-    }
-
-    private fun pruneOldSessions(keepSessionId: Int) {
-        stopAudio8DLfo()
-        val staleIds = sessionMap.keys.filter { it != keepSessionId }
-        for (id in staleIds) {
-            sessionMap.remove(id)?.let { releaseSessionEffects(it) }
-        }
-    }
-
-    private fun releaseAllEffects() {
-        stopAudio8DLfo()
-        for ((_, fx) in sessionMap) {
-            releaseSessionEffects(fx)
-        }
-        sessionMap.clear()
-    }
-
     override fun onDestroy() {
-        releaseAllEffects()
+        // Keep KhangAndroidDspCenter active for background AudioService playback
         super.onDestroy()
     }
 }

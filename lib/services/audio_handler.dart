@@ -62,6 +62,9 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   Timer? _expectingPlayTimer;
   Timer? _crossfadeTimer;
   Timer? _sleepFadeTimer;
+  int _sleepFadeGen = 0;
+  bool _sleepFadeActive = false;
+  double _sleepFadeRestoreVol = 1.0;
   Track? _activeTrack;
   String? _preloadedSignaledTrackId;
   String? _prematureEofRecoveredKey;
@@ -72,6 +75,8 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   bool _isBuffering = false;
   bool _isPlaying = false;
   bool _expectingPlay = false;
+  bool _transitioningToNextTrack = false;
+  bool _completedDispatched = false;
   int _openGeneration = 0;
   int _failedGeneration = -1;
   int _recoveredActiveGen = -1;
@@ -274,13 +279,23 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     String? audioUrl,
     Map<String, String>? headers,
   }) async {
-    if (_disposed || !_allowHardwareQueue) return false;
+    if (_disposed ||
+        !_allowHardwareQueue ||
+        _crossfadeInProgress ||
+        isStandbyReadyFor(track.id)) {
+      return false;
+    }
     final hasLocal = localFilePath != null && File(localFilePath).existsSync();
     final hasRemote =
         proxyUri != null || (audioUrl != null && audioUrl.isNotEmpty);
     if (!hasLocal && !hasRemote) return false;
     return _runSerialized(() async {
-      if (_disposed || !_allowHardwareQueue) return false;
+      if (_disposed ||
+          !_allowHardwareQueue ||
+          _crossfadeInProgress ||
+          isStandbyReadyFor(track.id)) {
+        return false;
+      }
       final playlist = _activePlaylist;
       final tracks = _activePlaylistTracks;
       if (playlist == null ||
@@ -485,6 +500,8 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
       _cancelStallWatchdog();
       _cancelMidTrackStallTimer();
       _cancelExpectingPlayTimer();
+      _transitioningToNextTrack = false;
+      _completedDispatched = false;
       _expectingPlay = false;
       _emitBuffering(false);
       _emitPlaying(false);
@@ -534,6 +551,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
           _cancelStallWatchdog();
           _cancelMidTrackStallTimer();
           _cancelExpectingPlayTimer();
+          _transitioningToNextTrack = false;
           _expectingPlay = false;
           _emitBuffering(false);
           _emitPlaying(false);
@@ -574,7 +592,10 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
 
         final proc = state.processingState;
         if (proc == ProcessingState.completed) {
-          if (_crossfadeInProgress) {
+          if (_crossfadeInProgress ||
+              _transitioningToNextTrack ||
+              _completedDispatched ||
+              _pausedDuringOpen) {
             return;
           }
           _cancelStallWatchdog();
@@ -605,6 +626,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
               return;
             }
           }
+          _completedDispatched = true;
           _expectingPlay = false;
           beginBackgroundTransition();
           final int genBefore = _openGeneration;
@@ -615,10 +637,13 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
           }
           return;
         }
+        if (proc != ProcessingState.idle) {
+          _completedDispatched = false;
+        }
 
         final buffering = proc == ProcessingState.loading ||
             proc == ProcessingState.buffering;
-        _emitBuffering(buffering);
+        _emitBuffering(buffering || _transitioningToNextTrack);
         if (buffering && (_isPlaying || _expectingPlay) && _position > Duration.zero) {
           final active = _activeTrack;
           if (active != null) {
@@ -638,6 +663,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
 
         if (state.playing) {
           _cancelExpectingPlayTimer();
+          _transitioningToNextTrack = false;
           _expectingPlay = false;
           _emitPlaying(true);
           _broadcastState();
@@ -645,10 +671,11 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
         }
 
         final sinceOpen = DateTime.now().difference(_lastOpenAt).inMilliseconds;
-        if (_expectingPlay &&
-            (sinceOpen < 1200 ||
-                proc == ProcessingState.loading ||
-                proc == ProcessingState.buffering)) {
+        if (_transitioningToNextTrack ||
+            (_expectingPlay &&
+                (sinceOpen < 1200 ||
+                    proc == ProcessingState.loading ||
+                    proc == ProcessingState.buffering))) {
           return;
         }
         _cancelExpectingPlayTimer();
@@ -668,6 +695,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
 
         final int advanceGen = ++_openGeneration;
         _pausedDuringOpen = false;
+        _completedDispatched = false;
         _loggedFirstFrame = false;
         _lastOpenAt = DateTime.now();
         _lastNativeAdvanceAt = _lastOpenAt;
@@ -803,6 +831,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
       if (_disposed || gen != _openGeneration || _pausedDuringOpen) return;
       if (_activeTrack?.id == track.id && _position == anchor) {
         _cancelExpectingPlayTimer();
+        _transitioningToNextTrack = false;
         _expectingPlay = false;
         _emitBuffering(false);
         _emitPlaying(false);
@@ -835,7 +864,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     _expectingPlayTimer = Timer(const Duration(milliseconds: 1500), () {
       _expectingPlayTimer = null;
       if (_disposed) return;
-      if (_expectingPlay && !_activePlayer.playing) {
+      if (_expectingPlay && !_transitioningToNextTrack && !_activePlayer.playing) {
         _expectingPlay = false;
         _emitPlaying(false);
         _broadcastState();
@@ -1118,6 +1147,19 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     }
   }
 
+  void markTransitioningToNextTrack() {
+    if (_disposed) return;
+    _transitioningToNextTrack = true;
+    _pausedDuringOpen = false;
+    _expectingPlay = true;
+    _lastOpenAt = DateTime.now();
+    _cancelExpectingPlayTimer();
+    _emitBuffering(true);
+    _emitPlaying(true);
+    _broadcastState();
+    beginBackgroundTransition();
+  }
+
   Future<void> stopForSwitch({
     bool preserveForCrossfade = false,
     bool preserveStandbyForTrackId = false,
@@ -1130,6 +1172,9 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     _cancelStallWatchdog();
     _cancelMidTrackStallTimer();
     _cancelExpectingPlayTimer();
+    if (!keepPlayingState) {
+      _transitioningToNextTrack = false;
+    }
     if (!(preserveForCrossfade && _activeDeckHasActiveAudio())) {
       _expectingPlay = false;
       final keepStandbyEarly = preserveStandbyForTrackId &&
@@ -1281,11 +1326,17 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
       final incoming = _standbyPlayer;
 
       try {
+        _transitioningToNextTrack = false;
         _crossfadeInProgress = true;
         _crossfadeIncomingTrack = track;
         _onCrossfadeFailed = null;
         _fadingOutPlayer = outgoing;
         _fadingInPlayer = incoming;
+        if (Platform.isAndroid && incoming.androidAudioSessionId != null) {
+          unawaited(
+            DspService.instance.attachToSession(incoming.androidAudioSessionId),
+          );
+        }
         await _withControlTimeout(incoming.setVolume(0.0));
         if (!_crossfadeInProgress || openGen != _openGeneration || _disposed) {
           await _cancelActiveCrossfade(restoreActiveVolume: targetVolume);
@@ -1341,6 +1392,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
             _activeSourceLabel = _standbySourceLabel;
             _preloadedSignaledTrackId = null;
             _pausedDuringOpen = false;
+            _completedDispatched = false;
             _cancelExpectingPlayTimer();
             _expectingPlay = true;
             _startExpectingPlayTimer();
@@ -1406,6 +1458,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
       if (_disposed || openGen != _openGeneration) return;
       _wasPlayingBeforeInterruption = false;
       _pausedDuringOpen = false;
+      _completedDispatched = false;
       _crossfadeEnabled = crossfadeEnabled && crossfadeSeconds > 0;
       final targetVolume = normalizeVolume ? 0.85 : 1.0;
       await _cancelActiveCrossfade(restoreActiveVolume: targetVolume);
@@ -1484,6 +1537,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
           if (openGen != _openGeneration || _disposed) return;
           _attachDspNow();
           _lastOpenAt = DateTime.now();
+          _transitioningToNextTrack = false;
           _expectingPlay = true;
           _emitPlaying(true);
           _startExpectingPlayTimer();
@@ -1492,6 +1546,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
               if (openGen == _openGeneration && !_disposed) {
                 _cancelStallWatchdog();
                 _cancelExpectingPlayTimer();
+                _transitioningToNextTrack = false;
                 _expectingPlay = false;
                 _emitBuffering(false);
                 _emitPlaying(false);
@@ -1523,6 +1578,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
             _cancelStallWatchdog();
             _cancelMidTrackStallTimer();
             _cancelExpectingPlayTimer();
+            _transitioningToNextTrack = false;
             _expectingPlay = false;
             _emitBuffering(false);
             _emitPlaying(false);
@@ -1560,6 +1616,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
       if (!isLocal && proxyUri == null && (audioUrl == null || audioUrl.isEmpty)) {
         _cancelStallWatchdog();
         _cancelExpectingPlayTimer();
+        _transitioningToNextTrack = false;
         _expectingPlay = false;
         _emitBuffering(false);
         _emitPlaying(false);
@@ -1612,6 +1669,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
         if (openGen != _openGeneration || _disposed) return;
         _attachDspNow();
         _lastOpenAt = DateTime.now();
+        _transitioningToNextTrack = false;
         _expectingPlay = true;
         _emitPlaying(true);
         _startExpectingPlayTimer();
@@ -1620,6 +1678,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
             if (openGen == _openGeneration && !_disposed) {
               _cancelStallWatchdog();
               _cancelExpectingPlayTimer();
+              _transitioningToNextTrack = false;
               _expectingPlay = false;
               _emitBuffering(false);
               _emitPlaying(false);
@@ -1651,6 +1710,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
           _cancelStallWatchdog();
           _cancelMidTrackStallTimer();
           _cancelExpectingPlayTimer();
+          _transitioningToNextTrack = false;
           _expectingPlay = false;
           _emitBuffering(false);
           _emitPlaying(false);
@@ -1666,6 +1726,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
           _cancelStallWatchdog();
           _cancelMidTrackStallTimer();
           _cancelExpectingPlayTimer();
+          _transitioningToNextTrack = false;
           _expectingPlay = false;
           _emitBuffering(false);
           _emitPlaying(false);
@@ -1729,10 +1790,16 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   }
 
   void cancelSleepFade({double restoreVolume = 1.0}) {
+    _sleepFadeGen++;
     _sleepFadeTimer?.cancel();
     _sleepFadeTimer = null;
-    if (!_disposed) {
+    final wasActive = _sleepFadeActive;
+    _sleepFadeActive = false;
+    if (!_disposed && wasActive) {
       unawaited(_activePlayer.setVolume(restoreVolume));
+      if (_standbyPlayer.playing) {
+        unawaited(_standbyPlayer.setVolume(restoreVolume));
+      }
     }
   }
 
@@ -1741,40 +1808,72 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     double restoreVolume = 1.0,
     void Function()? onCompleted,
   }) async {
+    final int fadeGen = ++_sleepFadeGen;
     _sleepFadeTimer?.cancel();
     _sleepFadeTimer = null;
     if (_disposed) return;
 
-    const tickMs = 50;
-    final totalSteps = max(1, (duration.inMilliseconds / tickMs).round());
-    final startVol = _activePlayer.volume > 0 ? _activePlayer.volume : restoreVolume;
-    int step = 0;
+    _sleepFadeActive = true;
+    _sleepFadeRestoreVol = restoreVolume;
+
+    // Abort crossfade timer without abruptly stopping audible decks so both fade out gently.
+    if (_crossfadeInProgress || _crossfadeTimer != null) {
+      _crossfadeTimer?.cancel();
+      _crossfadeTimer = null;
+      _crossfadeInProgress = false;
+      _crossfadeIncomingTrack = null;
+      _onCrossfadeFailed = null;
+      _fadingOutPlayer = null;
+      _fadingInPlayer = null;
+    }
+
+    final totalMs = max(1, duration.inMilliseconds);
+    final fadeStandby = _standbyPlayer.playing && !identical(_standbyPlayer, _activePlayer);
+    final startVolActive = _activePlayer.volume > 0
+        ? _activePlayer.volume
+        : (fadeStandby ? 0.0 : restoreVolume);
+    final startVolStandby = fadeStandby
+        ? (_standbyPlayer.volume > 0 ? _standbyPlayer.volume : restoreVolume)
+        : 0.0;
+    final sw = Stopwatch()..start();
 
     final completer = Completer<void>();
     _sleepFadeTimer = Timer.periodic(
-      const Duration(milliseconds: tickMs),
+      const Duration(milliseconds: 50),
       (timer) {
-        if (_disposed) {
+        if (_disposed || fadeGen != _sleepFadeGen) {
           timer.cancel();
+          sw.stop();
           if (!completer.isCompleted) completer.complete();
           return;
         }
-        step++;
-        final t = (step / totalSteps).clamp(0.0, 1.0);
+        final t = (sw.elapsedMilliseconds / totalMs).clamp(0.0, 1.0);
         final eased = Curves.easeOut.transform(t);
-        final vol = (startVol * (1.0 - eased)).clamp(0.0, 1.0);
-        unawaited(_activePlayer.setVolume(vol));
+        final volActive = (startVolActive * (1.0 - eased)).clamp(0.0, 1.0);
+        unawaited(_activePlayer.setVolume(volActive));
+        if (fadeStandby) {
+          final volStandby = (startVolStandby * (1.0 - eased)).clamp(0.0, 1.0);
+          unawaited(_standbyPlayer.setVolume(volStandby));
+        }
 
-        if (step >= totalSteps) {
+        if (t >= 1.0) {
           timer.cancel();
+          sw.stop();
           _sleepFadeTimer = null;
-          unawaited(
-            pause().then((_) async {
+          _sleepFadeActive = false;
+          unawaited(() async {
+            try {
+              await _pauseImpl(manual: false);
               await _activePlayer.setVolume(restoreVolume);
+              if (fadeStandby) {
+                await _standbyPlayer.setVolume(restoreVolume);
+              }
+            } catch (_) {}
+            if (fadeGen == _sleepFadeGen) {
               onCompleted?.call();
-              if (!completer.isCompleted) completer.complete();
-            }),
-          );
+            }
+            if (!completer.isCompleted) completer.complete();
+          }());
         }
       },
     );
@@ -1848,7 +1947,10 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
 
   @override
   Future<void> play() async {
+    cancelSleepFade(restoreVolume: _sleepFadeRestoreVol);
     _pausedDuringOpen = false;
+    _transitioningToNextTrack = false;
+    _completedDispatched = false;
     _expectingPlay = true;
     _startExpectingPlayTimer();
     _emitPlaying(true);
@@ -1871,6 +1973,8 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
       _cancelStallWatchdog();
       _cancelMidTrackStallTimer();
       _cancelExpectingPlayTimer();
+      _transitioningToNextTrack = false;
+      _completedDispatched = false;
       _expectingPlay = false;
       _emitBuffering(false);
       _emitPlaying(false);
@@ -1896,6 +2000,13 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   Future<void> _pauseImpl({required bool manual}) async {
     if (manual) _wasPlayingBeforeInterruption = false;
     _pausedDuringOpen = true;
+    _transitioningToNextTrack = false;
+    if (_sleepFadeTimer != null || _sleepFadeActive) {
+      _sleepFadeGen++;
+      _sleepFadeTimer?.cancel();
+      _sleepFadeTimer = null;
+      _sleepFadeActive = false;
+    }
     _cancelStallWatchdog();
     _cancelMidTrackStallTimer();
     _cancelExpectingPlayTimer();
@@ -1905,20 +2016,33 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     try {
       await _withControlTimeout(_activePlayer.pause());
     } catch (_) {}
+    if (_standbyPlayer.playing) {
+      try {
+        await _withControlTimeout(_standbyPlayer.pause());
+      } catch (_) {}
+    }
   }
 
   @override
   Future<void> pause() => _pauseImpl(manual: true);
 
   @override
-  Future<void> seek(Duration position) =>
-      _withControlTimeout(_activePlayer.seek(position));
+  Future<void> seek(Duration position) {
+    _completedDispatched = false;
+    return _withControlTimeout(_activePlayer.seek(position));
+  }
 
   @override
   Future<void> stop() {
     final int gen = ++_openGeneration;
     _wasPlayingBeforeInterruption = false;
     _pausedDuringOpen = false;
+    _transitioningToNextTrack = false;
+    _completedDispatched = false;
+    _sleepFadeGen++;
+    _sleepFadeTimer?.cancel();
+    _sleepFadeTimer = null;
+    _sleepFadeActive = false;
     _cancelStallWatchdog();
     _cancelMidTrackStallTimer();
     _cancelExpectingPlayTimer();

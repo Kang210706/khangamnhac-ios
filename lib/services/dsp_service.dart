@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -151,13 +152,27 @@ class DspService {
 
   DspConfig _config = const DspConfig();
   int? _activeSessionId;
+  final List<int> _knownSessionIds = <int>[];
   Map<String, dynamic>? _lastStatus;
   int? _lastAppliedSessionId;
   DspConfig? _lastAppliedConfig;
 
+  bool? _debugIsAndroid;
+  bool? _debugIsIos;
+
   DspConfig get config => _config;
   int? get activeSessionId => _activeSessionId;
+  List<int> get knownSessionIds => List.unmodifiable(_knownSessionIds);
   Map<String, dynamic>? get lastStatus => _lastStatus;
+
+  bool get _isAndroid => _debugIsAndroid ?? Platform.isAndroid;
+  bool get _isIos => _debugIsIos ?? Platform.isIOS;
+
+  @visibleForTesting
+  void setPlatformForTest({bool? isAndroid, bool? isIos}) {
+    _debugIsAndroid = isAndroid;
+    _debugIsIos = isIos;
+  }
 
   Future<void> loadSavedConfig() async {
     try {
@@ -184,13 +199,20 @@ class DspService {
   Future<void> attachToSession(int? sessionId) async {
     if (sessionId == null || sessionId <= 0) return;
     _activeSessionId = sessionId;
+    _knownSessionIds.remove(sessionId);
+    _knownSessionIds.add(sessionId);
+    while (_knownSessionIds.length > 2) {
+      _knownSessionIds.removeAt(0);
+    }
     await applyToCurrentSession();
   }
 
   Future<void> applyToCurrentSession({bool force = false}) async {
-    if (!Platform.isAndroid && !Platform.isIOS) return;
-    if (!_config.hasAnyActive && _lastStatus == null) return;
-    final sid = Platform.isIOS ? 1 : _activeSessionId;
+    if (!_isAndroid && !_isIos) return;
+    final wasActive =
+        _lastStatus != null || (_lastAppliedConfig?.hasAnyActive ?? false);
+    if (!_config.hasAnyActive && !wasActive) return;
+    final sid = _isIos ? 1 : _activeSessionId;
     if (sid == null || sid <= 0) return;
     if (!force &&
         sid == _lastAppliedSessionId &&
@@ -225,10 +247,11 @@ class DspService {
 
   Future<void> releaseAll() async {
     _activeSessionId = null;
+    _knownSessionIds.clear();
     _lastStatus = null;
     _lastAppliedSessionId = null;
     _lastAppliedConfig = null;
-    if (!Platform.isAndroid && !Platform.isIOS) return;
+    if (!_isAndroid && !_isIos) return;
     try {
       await _channel.invokeMethod<dynamic>('releaseAll');
     } catch (_) {}

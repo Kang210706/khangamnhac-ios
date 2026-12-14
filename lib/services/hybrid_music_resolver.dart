@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:io';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import '../models/music_models.dart';
 import 'backup_stream_service.dart';
+import 'dsp_service.dart';
 import 'encrypted_smart_cache_service.dart';
 import 'head_cache_service.dart';
 import 'local_hybrid_audio_proxy.dart';
@@ -39,6 +41,20 @@ class HybridResolvedSource {
 }
 
 class HybridMusicResolver {
+  @visibleForTesting
+  static bool? debugIsIosOverride;
+
+  @visibleForTesting
+  static bool shouldPreferProgressiveOverHls({
+    bool? isIosOverride,
+    bool? dspActiveOverride,
+  }) {
+    final isIos = isIosOverride ?? debugIsIosOverride ?? Platform.isIOS;
+    final dspActive =
+        dspActiveOverride ?? DspService.instance.config.hasAnyActive;
+    return isIos && dspActive;
+  }
+
   static bool shouldProxyOnAndroid(String url) {
     final trimmed = url.trim();
     if (trimmed.isEmpty) return false;
@@ -217,14 +233,28 @@ class HybridMusicResolver {
     }
 
     // Always resolve exact YouTube videoId first (never hijack onto random SoundCloud tracks)
-    final entry = await YoutubeStreamService.instance.resolveStreamEntry(
+    final preferProgressiveIosDsp = shouldPreferProgressiveOverHls();
+    var rawEntry = await YoutubeStreamService.instance.resolveStreamEntry(
       track,
       forceRefresh: forceRefresh,
       preferMuxed: preferMuxed,
       allowExplodeFallback: allowExplodeFallback,
-      countForCircuit: countForCircuit,
+      countForCircuit: preferProgressiveIosDsp ? false : countForCircuit,
+      requiredContainer: preferProgressiveIosDsp ? 'mp4' : null,
     );
     if (cancelToken?.isCancelled ?? false) return null;
+    if (preferProgressiveIosDsp && (rawEntry == null || rawEntry.url.isEmpty)) {
+      rawEntry = await YoutubeStreamService.instance.resolveStreamEntry(
+        track,
+        forceRefresh: forceRefresh,
+        preferMuxed: preferMuxed,
+        allowExplodeFallback: allowExplodeFallback,
+        countForCircuit: countForCircuit,
+        requiredContainer: null,
+      );
+      if (cancelToken?.isCancelled ?? false) return null;
+    }
+    final entry = rawEntry;
 
     if (entry == null || entry.url.isEmpty) {
       final backup = await BackupStreamService.resolveBackupStream(
@@ -262,7 +292,8 @@ class HybridMusicResolver {
       return null;
     }
 
-    if (Platform.isAndroid || Platform.isIOS) {
+    final isIos = debugIsIosOverride ?? Platform.isIOS;
+    if (Platform.isAndroid || isIos) {
       sw.stop();
       final knownDur = YoutubeStreamService.instance.getCachedDurationSecondsSync(
         vid ?? streamKey,
@@ -273,6 +304,26 @@ class HybridMusicResolver {
       final isHls =
           entry.container == 'm3u8' || entry.url.contains('.m3u8');
       if (isHls) {
+        if (preferProgressiveIosDsp) {
+          final backup = await BackupStreamService.resolveBackupStream(
+            track,
+            videoId: vid,
+          );
+          if (cancelToken?.isCancelled ?? false) return null;
+          if (backup != null &&
+              backup.proxyUri == null &&
+              backup.url.isNotEmpty &&
+              !backup.url.toLowerCase().contains('.m3u8')) {
+            sw.stop();
+            return HybridResolvedSource(
+              url: backup.url,
+              headers: backup.headers,
+              source: 'BACKUP_${backup.source}',
+              resolvedMs: sw.elapsedMilliseconds,
+              durationSeconds: knownDur,
+            );
+          }
+        }
         return HybridResolvedSource(
           url: entry.url,
           source: clientTag == 'IOS'
@@ -310,7 +361,7 @@ class HybridMusicResolver {
           ? 'audio/webm'
           : 'audio/mp4';
 
-      if (Platform.isIOS) {
+      if (isIos) {
         if (cancelToken?.isCancelled ?? false) return null;
         final proxyUri = await LocalHybridAudioProxy.instance.buildStreamUri(
           streamKey: streamKey,

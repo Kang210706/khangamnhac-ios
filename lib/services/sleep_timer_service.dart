@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
 
 enum SleepTimerMode { off, countdown, endOfTrack }
 
@@ -30,6 +31,7 @@ class SleepTimerService {
   DateTime? _endTime;
   SleepTimerState _state = const SleepTimerState();
   bool _fadeTriggered = false;
+  bool _fadeMayBeRunning = false;
 
   void Function(SleepTimerState state)? onStateChanged;
   void Function()? onStartGentleFadeOut;
@@ -37,6 +39,11 @@ class SleepTimerService {
   void Function()? onTimerCompleted;
 
   SleepTimerState get state => _state;
+
+  @visibleForTesting
+  void setEndTimeForTest(DateTime? endTime) {
+    _endTime = endTime;
+  }
 
   void _emit(SleepTimerState next) {
     _state = next;
@@ -46,8 +53,9 @@ class SleepTimerService {
   void startMinutes(int minutes) {
     final clamped = minutes.clamp(1, 180);
     _tickTimer?.cancel();
-    if (_fadeTriggered) {
+    if (_fadeTriggered || _fadeMayBeRunning) {
       _fadeTriggered = false;
+      _fadeMayBeRunning = false;
       onCancelGentleFadeOut?.call();
     }
     _endTime = DateTime.now().add(Duration(minutes: clamped));
@@ -63,8 +71,9 @@ class SleepTimerService {
   void startEndOfTrack() {
     _tickTimer?.cancel();
     _endTime = null;
-    if (_fadeTriggered) {
+    if (_fadeTriggered || _fadeMayBeRunning) {
       _fadeTriggered = false;
+      _fadeMayBeRunning = false;
       onCancelGentleFadeOut?.call();
     }
     _emit(
@@ -80,8 +89,9 @@ class SleepTimerService {
       startMinutes(extraMinutes);
       return;
     }
-    if (_fadeTriggered) {
+    if (_fadeTriggered || _fadeMayBeRunning) {
       _fadeTriggered = false;
+      _fadeMayBeRunning = false;
       onCancelGentleFadeOut?.call();
     }
     _endTime = _endTime!.add(Duration(minutes: extraMinutes));
@@ -99,6 +109,7 @@ class SleepTimerService {
     _tickTimer?.cancel();
     _endTime = null;
     _fadeTriggered = false;
+    _fadeMayBeRunning = false;
     _emit(const SleepTimerState());
     onTimerCompleted?.call();
     return true;
@@ -108,49 +119,55 @@ class SleepTimerService {
     _tickTimer?.cancel();
     _tickTimer = null;
     _endTime = null;
-    if (_fadeTriggered) {
+    if (_fadeTriggered || _fadeMayBeRunning) {
       _fadeTriggered = false;
+      _fadeMayBeRunning = false;
       onCancelGentleFadeOut?.call();
     }
     _emit(const SleepTimerState());
   }
 
+  void checkCountdown() {
+    final end = _endTime;
+    if (end == null || _state.mode != SleepTimerMode.countdown) {
+      _tickTimer?.cancel();
+      _tickTimer = null;
+      return;
+    }
+    final rem = end.difference(DateTime.now());
+    if (rem <= Duration.zero) {
+      _tickTimer?.cancel();
+      _tickTimer = null;
+      _endTime = null;
+      final hadFade = _fadeTriggered;
+      _fadeTriggered = false;
+      _emit(const SleepTimerState());
+      if (!hadFade ||
+          onStartGentleFadeOut == null ||
+          rem <= const Duration(seconds: -1)) {
+        _fadeMayBeRunning = false;
+        onTimerCompleted?.call();
+      }
+      return;
+    }
+    if (rem <= const Duration(seconds: 5) && !_fadeTriggered) {
+      _fadeTriggered = true;
+      _fadeMayBeRunning = true;
+      onStartGentleFadeOut?.call();
+    }
+    _emit(
+      SleepTimerState(
+        mode: SleepTimerMode.countdown,
+        remaining: rem,
+        isFadingOut: _fadeTriggered,
+      ),
+    );
+  }
+
   void _startTicker() {
     _tickTimer?.cancel();
     _tickTimer = Timer.periodic(const Duration(seconds: 1), (_) {
-      final end = _endTime;
-      if (end == null || _state.mode != SleepTimerMode.countdown) {
-        _tickTimer?.cancel();
-        return;
-      }
-      final rem = end.difference(DateTime.now());
-      if (rem <= Duration.zero) {
-        _tickTimer?.cancel();
-        _tickTimer = null;
-        _endTime = null;
-        if (!_fadeTriggered) {
-          _fadeTriggered = true;
-          onStartGentleFadeOut?.call();
-        }
-        _emit(const SleepTimerState());
-        Future<void>.delayed(const Duration(seconds: 5), () {
-          if (_state.mode == SleepTimerMode.off) {
-            onTimerCompleted?.call();
-          }
-        });
-        return;
-      }
-      if (rem.inSeconds <= 5 && !_fadeTriggered) {
-        _fadeTriggered = true;
-        onStartGentleFadeOut?.call();
-      }
-      _emit(
-        SleepTimerState(
-          mode: SleepTimerMode.countdown,
-          remaining: rem,
-          isFadingOut: _fadeTriggered,
-        ),
-      );
+      checkCountdown();
     });
   }
 

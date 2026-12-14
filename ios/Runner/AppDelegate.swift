@@ -75,17 +75,87 @@ private struct KhangDspSnapshot {
   }
 }
 
+private func khangIsHlsItem(_ item: AVPlayerItem) -> Bool {
+  guard let urlAsset = item.asset as? AVURLAsset else { return false }
+  let url = urlAsset.url
+  let ext = url.pathExtension.lowercased()
+  let path = url.path.lowercased()
+  return ext == "m3u8" || path.contains("/hls") || url.absoluteString.lowercased().contains(".m3u8")
+}
+
 private final class KhangIosDspCenter {
   static let shared = KhangIosDspCenter()
   private var lock = os_unfair_lock_s()
   private var snapshotState = KhangDspSnapshot()
   private var tapActiveCount: Int = 0
   private var processedFrames: Int64 = 0
-  weak var currentItem: AVPlayerItem?
-  weak var currentPlayer: AVPlayer?
-  weak var standbyCandidatePlayer: AVPlayer?
+  private var hlsSkipped: Bool = false
+  private weak var currentItem: AVPlayerItem?
+  private weak var currentPlayer: AVPlayer?
+  private weak var standbyCandidatePlayer: AVPlayer?
 
   private init() {}
+
+  func setActivePlayer(_ player: AVPlayer, item: AVPlayerItem?) {
+    os_unfair_lock_lock(&lock)
+    currentPlayer = player
+    if let item = item {
+      currentItem = item
+    } else if let live = player.currentItem {
+      currentItem = live
+    }
+    if standbyCandidatePlayer === player {
+      standbyCandidatePlayer = nil
+    }
+    os_unfair_lock_unlock(&lock)
+  }
+
+  func setStandbyPlayer(_ player: AVPlayer, item: AVPlayerItem?) {
+    os_unfair_lock_lock(&lock)
+    if item != nil {
+      standbyCandidatePlayer = player
+    } else if standbyCandidatePlayer === player {
+      standbyCandidatePlayer = nil
+    }
+    os_unfair_lock_unlock(&lock)
+  }
+
+  func setCurrentItem(_ item: AVPlayerItem?) {
+    os_unfair_lock_lock(&lock)
+    currentItem = item
+    os_unfair_lock_unlock(&lock)
+  }
+
+  func setCurrentItemIfActive(_ item: AVPlayerItem?, player: AVPlayer) {
+    os_unfair_lock_lock(&lock)
+    if currentPlayer == nil || currentPlayer === player {
+      currentPlayer = player
+      currentItem = item
+    }
+    os_unfair_lock_unlock(&lock)
+  }
+
+  func shouldTreatAsMutedStandby(_ player: AVPlayer) -> Bool {
+    os_unfair_lock_lock(&lock)
+    let isStandby = player.volume == 0.0 &&
+      currentPlayer != nil &&
+      currentPlayer !== player
+    os_unfair_lock_unlock(&lock)
+    return isStandby
+  }
+
+  func currentPlayerSnapshot() -> AVPlayer? {
+    os_unfair_lock_lock(&lock)
+    let player = currentPlayer
+    os_unfair_lock_unlock(&lock)
+    return player
+  }
+
+  func setHlsSkipped(_ skipped: Bool) {
+    os_unfair_lock_lock(&lock)
+    hlsSkipped = skipped
+    os_unfair_lock_unlock(&lock)
+  }
 
   func update(
     eqEnabled: Bool,
@@ -117,6 +187,8 @@ private final class KhangIosDspCenter {
     } else if let player = currentPlayer, let liveItem = player.currentItem {
       currentItem = liveItem
     }
+    let isHls = currentItem.map { khangIsHlsItem($0) } ?? false
+    hlsSkipped = isHls
     snapshotState.b0 = clampBand(0)
     snapshotState.b1 = clampBand(1)
     snapshotState.b2 = clampBand(2)
@@ -135,9 +207,9 @@ private final class KhangIosDspCenter {
     snapshotState.preampLinear = Float(pow(10.0, (Double(clampedLoud) / 100.0) / 20.0))
     snapshotState.hasAnyActive = activeNow
     snapshotState.generation &+= 1
-    let attached = tapActiveCount > 0
+    let attached = !isHls && tapActiveCount > 0
     let frames = processedFrames
-    let itemToAttach = activeNow ? currentItem : nil
+    let itemToAttach = (activeNow && !isHls) ? currentItem : nil
     os_unfair_lock_unlock(&lock)
 
     if let item = itemToAttach {
@@ -149,9 +221,10 @@ private final class KhangIosDspCenter {
     return [
       "ok": true,
       "attached": attached,
+      "hlsSkipped": isHls,
       "tapFrames": frames,
       "eqActive": eqEnabled,
-      "reverbActive": reverbEnabled || audio8DEnabled,
+      "reverbActive": reverbEnabled,
       "bassActive": clampedBass > 0,
       "loudnessActive": clampedLoud > 0,
       "audio8DLfoActive": audio8DEnabled,
@@ -320,6 +393,7 @@ private final class KhangIosDspProcessor {
   var channels: Int = 2
   var isFloat: Bool = true
   var isSignedInt16: Bool = false
+  var isSignedInt32: Bool = false
   var isNonInterleaved: Bool = true
 
   private var eqLeft: [BiquadFilter] = Array(repeating: BiquadFilter(), count: 10)
@@ -336,11 +410,19 @@ private final class KhangIosDspProcessor {
   private var cachedSnapshot = KhangDspSnapshot()
   private var lfoPhase: Double = 0.0
 
-  func prepare(sampleRate: Double, channels: Int, isFloat: Bool, isSignedInt16: Bool, isNonInterleaved: Bool) {
+  func prepare(
+    sampleRate: Double,
+    channels: Int,
+    isFloat: Bool,
+    isSignedInt16: Bool,
+    isSignedInt32: Bool,
+    isNonInterleaved: Bool
+  ) {
     self.sampleRate = max(8000.0, sampleRate)
     self.channels = max(1, channels)
     self.isFloat = isFloat
     self.isSignedInt16 = isSignedInt16
+    self.isSignedInt32 = isSignedInt32
     self.isNonInterleaved = isNonInterleaved
 
     let scale = self.sampleRate / 44100.0
@@ -354,6 +436,15 @@ private final class KhangIosDspProcessor {
     allpassesL = apTuningL.map { AllpassFilter(size: Int(Double($0) * scale)) }
     allpassesR = apTuningR.map { AllpassFilter(size: Int(Double($0) * scale)) }
     lastGeneration = -1
+  }
+
+  @inline(__always)
+  private func softLimit(_ x: Float) -> Float {
+    let ax = abs(x)
+    if ax <= 0.95 { return x }
+    let excess = ax - 0.95
+    let limited = 0.95 + (0.05 * excess) / (0.05 + excess)
+    return x < 0 ? -limited : limited
   }
 
   @inline(__always)
@@ -382,7 +473,7 @@ private final class KhangIosDspProcessor {
       feedback = 0.84
       damp = 0.08
     default: // room
-      feedback = p.reverbEnabled ? 0.78 : 0.62
+      feedback = 0.78
       damp = 0.24
     }
     for c in combsL {
@@ -427,34 +518,66 @@ private final class KhangIosDspProcessor {
     var fr = Float(r) * preamp
 
     if useReverb && combsL.count == 4 && allpassesL.count == 2 {
-      let monoIn = (fl + fr) * 0.25
+      let monoIn = (fl + fr) * 0.08
       var revL: Float = 0.0
       var revR: Float = 0.0
       for idx in 0..<4 {
         revL += combsL[idx].process(monoIn)
         revR += combsR[idx].process(monoIn)
       }
-      revL = allpassesL[1].process(allpassesL[0].process(revL))
-      revR = allpassesR[1].process(allpassesR[0].process(revR))
+      revL = allpassesL[1].process(allpassesL[0].process(revL * 0.25))
+      revR = allpassesR[1].process(allpassesR[0].process(revR * 0.25))
       fl = fl * dryMix + revL * wetMix
       fr = fr * dryMix + revR * wetMix
     }
 
     if p.audio8DEnabled {
-      let pan = 0.5 + 0.48 * sin(lfoPhase)
-      let gainL = Float(cos(pan * Double.pi * 0.5) * 1.32)
-      let gainR = Float(sin(pan * Double.pi * 0.5) * 1.32)
+      let pan = 0.5 + 0.42 * sin(lfoPhase)
+      let gainL = Float(cos(pan * Double.pi * 0.5))
+      let gainR = Float(sin(pan * Double.pi * 0.5))
       fl *= gainL
       fr *= gainR
       lfoPhase += lfoStep
       if lfoPhase >= 2.0 * Double.pi { lfoPhase -= 2.0 * Double.pi }
     }
 
-    return (tanhf(fl), tanhf(fr))
+    return (softLimit(fl), softLimit(fr))
+  }
+
+  @inline(__always)
+  private func processMonoSample(
+    _ monoInSample: Double,
+    p: KhangDspSnapshot,
+    preamp: Float,
+    useReverb: Bool,
+    wetMix: Float,
+    dryMix: Float,
+    hasBass: Bool
+  ) -> Float {
+    var m = monoInSample
+    if p.eqEnabled {
+      for b in 0..<10 {
+        m = eqLeft[b].process(m)
+      }
+    }
+    if hasBass {
+      m = bassLeft.process(m)
+    }
+    var fm = Float(m) * preamp
+    if useReverb && combsL.count == 4 && allpassesL.count == 2 {
+      let monoIn = fm * 0.16
+      var rev: Float = 0.0
+      for idx in 0..<4 {
+        rev += combsL[idx].process(monoIn)
+      }
+      rev = allpassesL[1].process(allpassesL[0].process(rev * 0.25))
+      fm = fm * dryMix + rev * wetMix
+    }
+    return softLimit(fm)
   }
 
   func processBufferList(_ bufferList: UnsafeMutablePointer<AudioBufferList>, frameCount: Int) {
-    if (!isFloat && !isSignedInt16) || frameCount <= 0 { return }
+    if (!isFloat && !isSignedInt16 && !isSignedInt32) || frameCount <= 0 { return }
     let p = KhangIosDspCenter.shared.trySnapshot(fallback: cachedSnapshot)
     syncIfNeeded(p)
     if !p.hasAnyActive { return }
@@ -464,20 +587,18 @@ private final class KhangIosDspProcessor {
     KhangIosDspCenter.shared.recordProcessedFrames(frameCount)
 
     let preamp = p.preampLinear
-    let useReverb = p.reverbEnabled || p.audio8DEnabled
+    let useReverb = p.reverbEnabled
     let wetMix: Float
     if p.reverbEnabled {
       switch p.reverbModeCode {
-      case 1: wetMix = 0.68
-      case 2: wetMix = 0.56
-      default: wetMix = 0.42
+      case 1: wetMix = 0.40
+      case 2: wetMix = 0.32
+      default: wetMix = 0.24
       }
-    } else if p.audio8DEnabled {
-      wetMix = 0.24
     } else {
       wetMix = 0.0
     }
-    let dryMix: Float = 1.0 - wetMix * 0.40
+    let dryMix: Float = 1.0 - wetMix * 0.25
     let lfoStep = (2.0 * Double.pi * 0.16) / sampleRate
     let hasBass = p.bassBoostNorm > 0.001
 
@@ -507,20 +628,53 @@ private final class KhangIosDspProcessor {
         }
       } else if let ptr = abl[0].mData?.assumingMemoryBound(to: Float.self) {
         for i in 0..<frameCount {
-          var m = Double(ptr[i])
-          if p.eqEnabled {
-            for b in 0..<10 { m = eqLeft[b].process(m) }
-          }
-          if hasBass { m = bassLeft.process(m) }
-          var fm = Float(m) * preamp
-          if useReverb && combsL.count == 4 && allpassesL.count == 2 {
-            let monoIn = fm * 0.25
-            var rev: Float = 0.0
-            for idx in 0..<4 { rev += combsL[idx].process(monoIn) }
-            rev = allpassesL[1].process(allpassesL[0].process(rev))
-            fm = fm * dryMix + rev * wetMix
-          }
-          ptr[i] = tanhf(fm)
+          ptr[i] = processMonoSample(
+            Double(ptr[i]),
+            p: p, preamp: preamp, useReverb: useReverb, wetMix: wetMix, dryMix: dryMix, hasBass: hasBass
+          )
+        }
+      }
+      return
+    }
+
+    if isSignedInt32 {
+      let invScale32 = 1.0 / 2147483648.0
+      @inline(__always) func toInt32(_ v: Float) -> Int32 {
+        let clamped = Double(max(-1.0, min(1.0, v)))
+        return Int32((clamped * 2147483647.0).rounded())
+      }
+
+      if isNonInterleaved && abl.count >= 2,
+         let ptrL = abl[0].mData?.assumingMemoryBound(to: Int32.self),
+         let ptrR = abl[1].mData?.assumingMemoryBound(to: Int32.self) {
+        for i in 0..<frameCount {
+          let (outL, outR) = processStereoSample(
+            Double(ptrL[i]) * invScale32, Double(ptrR[i]) * invScale32,
+            p: p, preamp: preamp, useReverb: useReverb, wetMix: wetMix, dryMix: dryMix, lfoStep: lfoStep, hasBass: hasBass
+          )
+          ptrL[i] = toInt32(outL)
+          ptrR[i] = toInt32(outR)
+        }
+      } else if !isNonInterleaved && abl.count == 1 && channels >= 2,
+                let ptr = abl[0].mData?.assumingMemoryBound(to: Int32.self) {
+        let stride = channels
+        for i in 0..<frameCount {
+          let base = i * stride
+          let (outL, outR) = processStereoSample(
+            Double(ptr[base]) * invScale32, Double(ptr[base + 1]) * invScale32,
+            p: p, preamp: preamp, useReverb: useReverb, wetMix: wetMix, dryMix: dryMix, lfoStep: lfoStep, hasBass: hasBass
+          )
+          ptr[base] = toInt32(outL)
+          ptr[base + 1] = toInt32(outR)
+        }
+      } else if let ptr = abl[0].mData?.assumingMemoryBound(to: Int32.self) {
+        for i in 0..<frameCount {
+          ptr[i] = toInt32(
+            processMonoSample(
+              Double(ptr[i]) * invScale32,
+              p: p, preamp: preamp, useReverb: useReverb, wetMix: wetMix, dryMix: dryMix, hasBass: hasBass
+            )
+          )
         }
       }
       return
@@ -557,20 +711,12 @@ private final class KhangIosDspProcessor {
       }
     } else if let ptr = abl[0].mData?.assumingMemoryBound(to: Int16.self) {
       for i in 0..<frameCount {
-        var m = Double(ptr[i]) * invScale
-        if p.eqEnabled {
-          for b in 0..<10 { m = eqLeft[b].process(m) }
-        }
-        if hasBass { m = bassLeft.process(m) }
-        var fm = Float(m) * preamp
-        if useReverb && combsL.count == 4 && allpassesL.count == 2 {
-          let monoIn = fm * 0.25
-          var rev: Float = 0.0
-          for idx in 0..<4 { rev += combsL[idx].process(monoIn) }
-          rev = allpassesL[1].process(allpassesL[0].process(rev))
-          fm = fm * dryMix + rev * wetMix
-        }
-        ptr[i] = toInt16(tanhf(fm))
+        ptr[i] = toInt16(
+          processMonoSample(
+            Double(ptr[i]) * invScale,
+            p: p, preamp: preamp, useReverb: useReverb, wetMix: wetMix, dryMix: dryMix, hasBass: hasBass
+          )
+        )
       }
     }
   }
@@ -595,15 +741,16 @@ private let khangTapPrepare: MTAudioProcessingTapPrepareCallback = { tap, _, pro
   let ctx = Unmanaged<KhangTapContext>.fromOpaque(MTAudioProcessingTapGetStorage(tap)).takeUnretainedValue()
   let asbd = processingFormat.pointee
   let isFloat = (asbd.mFormatFlags & kAudioFormatFlagIsFloat) != 0
-  let isSignedInt16 = !isFloat &&
-    (asbd.mFormatFlags & kAudioFormatFlagIsSignedInteger) != 0 &&
-    asbd.mBitsPerChannel == 16
+  let isSignedInt = !isFloat && (asbd.mFormatFlags & kAudioFormatFlagIsSignedInteger) != 0
+  let isSignedInt16 = isSignedInt && asbd.mBitsPerChannel == 16
+  let isSignedInt32 = isSignedInt && asbd.mBitsPerChannel == 32
   let isNonInterleaved = (asbd.mFormatFlags & kAudioFormatFlagIsNonInterleaved) != 0
   ctx.processor.prepare(
     sampleRate: asbd.mSampleRate,
     channels: Int(asbd.mChannelsPerFrame),
     isFloat: isFloat,
     isSignedInt16: isSignedInt16,
+    isSignedInt32: isSignedInt32,
     isNonInterleaved: isNonInterleaved
   )
 }
@@ -626,13 +773,17 @@ private let khangTapProcess: MTAudioProcessingTapProcessCallback = {
   ctx.processor.processBufferList(bufferListInOut, frameCount: Int(numberFramesOut.pointee))
 }
 
+private var khangAssocLock = os_unfair_lock_s()
 private var khangPlayerObserverKey: UInt8 = 0
+private var khangPlayerItemObsKey: UInt8 = 0
 private var khangSwizzledOnce: Bool = false
 
 private final class KhangItemTapInstaller: NSObject {
+  private var lock = os_unfair_lock_s()
   private var statusObs: NSKeyValueObservation?
   private var tracksObs: NSKeyValueObservation?
   private var attached = false
+  private var isLoadingTracks = false
 
   init(item: AVPlayerItem) {
     super.init()
@@ -645,15 +796,64 @@ private final class KhangItemTapInstaller: NSObject {
   }
 
   func tryInstallTap(on item: AVPlayerItem) {
-    guard KhangIosDspCenter.shared.isAnyEffectActive() else { return }
-    guard !attached, item.audioMix == nil else { return }
+    if !Thread.isMainThread {
+      DispatchQueue.main.async { [weak self, weak item] in
+        guard let self = self, let item = item else { return }
+        self.tryInstallTap(on: item)
+      }
+      return
+    }
+    if khangIsHlsItem(item) {
+      KhangIosDspCenter.shared.setHlsSkipped(true)
+      return
+    }
+    KhangIosDspCenter.shared.setHlsSkipped(false)
     guard item.status == .readyToPlay else { return }
-    guard let audioTrack = item.tracks
+    guard item.audioMix == nil else { return }
+
+    os_unfair_lock_lock(&lock)
+    if attached || isLoadingTracks {
+      os_unfair_lock_unlock(&lock)
+      return
+    }
+    if let audioTrack = item.tracks
       .compactMap({ $0.assetTrack })
-      .first(where: { $0.mediaType == .audio })
-      ?? item.asset.tracks(withMediaType: .audio).first else { return }
-    attached = true
-    installTap(on: item, track: audioTrack)
+      .first(where: { $0.mediaType == .audio }) {
+      attached = true
+      os_unfair_lock_unlock(&lock)
+      installTap(on: item, track: audioTrack)
+      return
+    }
+    if #available(iOS 15.0, *) {
+      isLoadingTracks = true
+      os_unfair_lock_unlock(&lock)
+      item.asset.loadTracks(withMediaType: .audio) { [weak self, weak item] tracks, _ in
+        DispatchQueue.main.async {
+          guard let self = self, let item = item else { return }
+          os_unfair_lock_lock(&self.lock)
+          self.isLoadingTracks = false
+          if self.attached || item.audioMix != nil || khangIsHlsItem(item) {
+            os_unfair_lock_unlock(&self.lock)
+            return
+          }
+          guard let audioTrack = tracks?.first else {
+            os_unfair_lock_unlock(&self.lock)
+            return
+          }
+          self.attached = true
+          os_unfair_lock_unlock(&self.lock)
+          self.installTap(on: item, track: audioTrack)
+        }
+      }
+    } else {
+      guard let audioTrack = item.asset.tracks(withMediaType: .audio).first else {
+        os_unfair_lock_unlock(&lock)
+        return
+      }
+      attached = true
+      os_unfair_lock_unlock(&lock)
+      installTap(on: item, track: audioTrack)
+    }
   }
 
   private func installTap(on item: AVPlayerItem, track: AVAssetTrack) {
@@ -685,24 +885,70 @@ private final class KhangItemTapInstaller: NSObject {
     let mix = AVMutableAudioMix()
     mix.inputParameters = [params]
 
-    if let player = KhangIosDspCenter.shared.currentPlayer,
-       player.currentItem === item,
-       player.rate > 0 {
-      let savedRate = player.rate
-      let now = player.currentTime()
-      player.pause()
-      item.audioMix = mix
-      if now.isValid && !now.isIndefinite {
-        player.seek(to: now, toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+    let applyMix = {
+      guard !khangIsHlsItem(item), item.audioMix == nil else { return }
+      if let player = KhangIosDspCenter.shared.currentPlayerSnapshot(),
+         player.currentItem === item,
+         player.rate > 0,
+         KhangIosDspCenter.shared.isAnyEffectActive() {
+        let savedRate = player.rate
+        let now = player.currentTime()
+        player.pause()
+        item.audioMix = mix
+        if now.isValid && !now.isIndefinite {
+          player.seek(to: now, toleranceBefore: .zero, toleranceAfter: .zero) { finished in
+            if finished {
+              player.rate = savedRate
+            }
+          }
+        } else {
           player.rate = savedRate
         }
       } else {
-        player.rate = savedRate
+        item.audioMix = mix
       }
+    }
+    if Thread.isMainThread {
+      applyMix()
     } else {
-      item.audioMix = mix
+      DispatchQueue.main.async(execute: applyMix)
     }
   }
+}
+
+private final class KhangPlayerItemObserver: NSObject {
+  private var currentItemObs: NSKeyValueObservation?
+
+  init(player: AVPlayer) {
+    super.init()
+    currentItemObs = player.observe(\.currentItem, options: [.initial, .new]) { [weak player] _, change in
+      guard let player = player else { return }
+      let newItem = change.newValue ?? nil
+      let isStandby = KhangIosDspCenter.shared.shouldTreatAsMutedStandby(player)
+      if !isStandby {
+        KhangIosDspCenter.shared.setCurrentItemIfActive(newItem, player: player)
+      }
+      khangAttachItemTapObserver(newItem, updateCurrentItem: !isStandby)
+    }
+  }
+}
+
+private func khangEnsurePlayerObserver(_ player: AVPlayer) {
+  os_unfair_lock_lock(&khangAssocLock)
+  let existing = objc_getAssociatedObject(player, &khangPlayerItemObsKey) as? KhangPlayerItemObserver
+  os_unfair_lock_unlock(&khangAssocLock)
+  if existing != nil { return }
+  let obs = KhangPlayerItemObserver(player: player)
+  os_unfair_lock_lock(&khangAssocLock)
+  if objc_getAssociatedObject(player, &khangPlayerItemObsKey) == nil {
+    objc_setAssociatedObject(
+      player,
+      &khangPlayerItemObsKey,
+      obs,
+      .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+    )
+  }
+  os_unfair_lock_unlock(&khangAssocLock)
 }
 
 private func khangAttachItemTapObserver(
@@ -712,78 +958,71 @@ private func khangAttachItemTapObserver(
 ) {
   guard let item = item else { return }
   if updateCurrentItem {
-    KhangIosDspCenter.shared.currentItem = item
+    KhangIosDspCenter.shared.setCurrentItem(item)
   }
-  if let existing = objc_getAssociatedObject(item, &khangPlayerObserverKey) as? KhangItemTapInstaller {
-    if forceInstallNow {
-      existing.tryInstallTap(on: item)
+  os_unfair_lock_lock(&khangAssocLock)
+  var installer = objc_getAssociatedObject(item, &khangPlayerObserverKey) as? KhangItemTapInstaller
+  os_unfair_lock_unlock(&khangAssocLock)
+  if installer == nil {
+    let created = KhangItemTapInstaller(item: item)
+    os_unfair_lock_lock(&khangAssocLock)
+    if let raced = objc_getAssociatedObject(item, &khangPlayerObserverKey) as? KhangItemTapInstaller {
+      installer = raced
+    } else {
+      objc_setAssociatedObject(
+        item,
+        &khangPlayerObserverKey,
+        created,
+        .OBJC_ASSOCIATION_RETAIN_NONATOMIC
+      )
+      installer = created
     }
-    return
+    os_unfair_lock_unlock(&khangAssocLock)
   }
-  let installer = KhangItemTapInstaller(item: item)
-  objc_setAssociatedObject(
-    item,
-    &khangPlayerObserverKey,
-    installer,
-    .OBJC_ASSOCIATION_RETAIN_NONATOMIC
-  )
+
   if forceInstallNow {
-    installer.tryInstallTap(on: item)
+    installer?.tryInstallTap(on: item)
   }
 }
 
 extension AVPlayer {
   @objc dynamic func khang_replaceCurrentItem(with item: AVPlayerItem?) {
-    let isMutedStandby = self.volume == 0.0 &&
-      KhangIosDspCenter.shared.currentPlayer != nil &&
-      KhangIosDspCenter.shared.currentPlayer !== self
+    khangEnsurePlayerObserver(self)
+    let isMutedStandby = KhangIosDspCenter.shared.shouldTreatAsMutedStandby(self)
     if isMutedStandby {
-      if item != nil {
-        KhangIosDspCenter.shared.standbyCandidatePlayer = self
-      } else if KhangIosDspCenter.shared.standbyCandidatePlayer === self {
-        KhangIosDspCenter.shared.standbyCandidatePlayer = nil
-      }
+      KhangIosDspCenter.shared.setStandbyPlayer(self, item: item)
       khangAttachItemTapObserver(item, updateCurrentItem: false)
     } else {
-      KhangIosDspCenter.shared.currentPlayer = self
-      if KhangIosDspCenter.shared.standbyCandidatePlayer === self {
-        KhangIosDspCenter.shared.standbyCandidatePlayer = nil
-      }
+      KhangIosDspCenter.shared.setActivePlayer(self, item: item)
       khangAttachItemTapObserver(item, updateCurrentItem: true)
     }
     khang_replaceCurrentItem(with: item)
   }
 
   @objc dynamic func khang_play() {
-    let isMutedStandby = self.volume == 0.0 &&
-      KhangIosDspCenter.shared.currentPlayer != nil &&
-      KhangIosDspCenter.shared.currentPlayer !== self
+    khangEnsurePlayerObserver(self)
+    let isMutedStandby = KhangIosDspCenter.shared.shouldTreatAsMutedStandby(self)
     if isMutedStandby {
-      if self.currentItem != nil {
-        KhangIosDspCenter.shared.standbyCandidatePlayer = self
-      }
+      KhangIosDspCenter.shared.setStandbyPlayer(self, item: self.currentItem)
       khangAttachItemTapObserver(self.currentItem, updateCurrentItem: false)
     } else {
-      KhangIosDspCenter.shared.currentPlayer = self
-      if KhangIosDspCenter.shared.standbyCandidatePlayer === self {
-        KhangIosDspCenter.shared.standbyCandidatePlayer = nil
-      }
+      KhangIosDspCenter.shared.setActivePlayer(self, item: self.currentItem)
       khangAttachItemTapObserver(self.currentItem, updateCurrentItem: true)
     }
     khang_play()
   }
 
   @objc dynamic func khang_setRate(_ rate: Float) {
+    khangEnsurePlayerObserver(self)
     if rate > 0.0 && self.volume > 0.0 {
-      KhangIosDspCenter.shared.currentPlayer = self
-      if KhangIosDspCenter.shared.standbyCandidatePlayer === self {
-        KhangIosDspCenter.shared.standbyCandidatePlayer = nil
-      }
+      KhangIosDspCenter.shared.setActivePlayer(self, item: self.currentItem)
       khangAttachItemTapObserver(
         self.currentItem,
         forceInstallNow: KhangIosDspCenter.shared.isAnyEffectActive(),
         updateCurrentItem: true
       )
+    } else if rate > 0.0 {
+      khangAttachItemTapObserver(self.currentItem, updateCurrentItem: false)
     }
     khang_setRate(rate)
   }
@@ -791,17 +1030,13 @@ extension AVPlayer {
 
 extension AVQueuePlayer {
   @objc dynamic func khang_insertItem(_ item: AVPlayerItem, after afterItem: AVPlayerItem?) {
-    let isMutedStandby = self.volume == 0.0 &&
-      KhangIosDspCenter.shared.currentPlayer != nil &&
-      KhangIosDspCenter.shared.currentPlayer !== self
+    khangEnsurePlayerObserver(self)
+    let isMutedStandby = KhangIosDspCenter.shared.shouldTreatAsMutedStandby(self)
     if isMutedStandby {
-      KhangIosDspCenter.shared.standbyCandidatePlayer = self
+      KhangIosDspCenter.shared.setStandbyPlayer(self, item: item)
       khangAttachItemTapObserver(item, updateCurrentItem: false)
     } else {
-      KhangIosDspCenter.shared.currentPlayer = self
-      if KhangIosDspCenter.shared.standbyCandidatePlayer === self {
-        KhangIosDspCenter.shared.standbyCandidatePlayer = nil
-      }
+      KhangIosDspCenter.shared.setActivePlayer(self, item: item)
       khangAttachItemTapObserver(item, updateCurrentItem: true)
     }
     khang_insertItem(item, after: afterItem)
@@ -838,6 +1073,8 @@ private func installKhangPlayerDspSwizzling() {
 @main
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private var activePhotoSaver: PhotoSaveHandler?
+  private var bgTaskLock = os_unfair_lock_s()
+  private var bgTaskRefCount: Int = 0
   private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
   private var audioRouteChannel: FlutterMethodChannel?
   private var routeObserver: NSObjectProtocol?
@@ -893,16 +1130,52 @@ private func installKhangPlayerDspSwizzling() {
   }
 
   private func beginBgTransitionTask() {
-    endBgTransitionTask()
-    bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "KhangMusicTrackTransition") { [weak self] in
-      self?.endBgTransitionTask()
+    os_unfair_lock_lock(&bgTaskLock)
+    bgTaskRefCount += 1
+    let shouldStart = bgTaskId == .invalid
+    os_unfair_lock_unlock(&bgTaskLock)
+    guard shouldStart else { return }
+
+    let newId = UIApplication.shared.beginBackgroundTask(withName: "KhangMusicTrackTransition") { [weak self] in
+      self?.forceEndBgTransitionTask()
+    }
+    os_unfair_lock_lock(&bgTaskLock)
+    if bgTaskRefCount > 0 && bgTaskId == .invalid {
+      bgTaskId = newId
+      os_unfair_lock_unlock(&bgTaskLock)
+    } else {
+      os_unfair_lock_unlock(&bgTaskLock)
+      if newId != .invalid {
+        UIApplication.shared.endBackgroundTask(newId)
+      }
     }
   }
 
   private func endBgTransitionTask() {
-    if bgTaskId != .invalid {
-      UIApplication.shared.endBackgroundTask(bgTaskId)
-      bgTaskId = .invalid
+    os_unfair_lock_lock(&bgTaskLock)
+    if bgTaskRefCount > 0 {
+      bgTaskRefCount -= 1
+    }
+    if bgTaskRefCount > 0 {
+      os_unfair_lock_unlock(&bgTaskLock)
+      return
+    }
+    let idToEnd = bgTaskId
+    bgTaskId = .invalid
+    os_unfair_lock_unlock(&bgTaskLock)
+    if idToEnd != .invalid {
+      UIApplication.shared.endBackgroundTask(idToEnd)
+    }
+  }
+
+  private func forceEndBgTransitionTask() {
+    os_unfair_lock_lock(&bgTaskLock)
+    bgTaskRefCount = 0
+    let idToEnd = bgTaskId
+    bgTaskId = .invalid
+    os_unfair_lock_unlock(&bgTaskLock)
+    if idToEnd != .invalid {
+      UIApplication.shared.endBackgroundTask(idToEnd)
     }
   }
 

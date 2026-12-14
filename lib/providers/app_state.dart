@@ -235,6 +235,7 @@ class AppState extends ChangeNotifier {
   int _resolvedStreamDurationSec = 0;
   bool _isShuffle = false;
   RepeatMode _repeatMode = RepeatMode.off;
+  String? _queuedShuffleNextId;
 
   LyricsResult _currentLyrics = const LyricsResult();
   bool _isLoadingLyrics = false;
@@ -255,6 +256,7 @@ class AppState extends ChangeNotifier {
   bool _autoCrossfadeTriggered = false;
   bool _prebufferTriggeredForCurrentTrack = false;
   String? _standbyPreloadingTrackId;
+  Future<bool>? _standbyPreloadFuture;
   String? _hardwareQueuePrefetchKey;
   bool _applyingRemote = false;
   bool _isLoadingRadioQueue = false;
@@ -369,8 +371,33 @@ class AppState extends ChangeNotifier {
   Color get dominantArtworkColor => _meshColors.first;
   String? get statusNotice => _statusNotice;
 
+  Track? _resolveShuffleNextTrack() {
+    if (!_isShuffle || _queue.length <= 1 || _currentTrack == null) {
+      _queuedShuffleNextId = null;
+      return null;
+    }
+    final curId = _currentTrack!.id;
+    if (_queuedShuffleNextId != null && _queuedShuffleNextId != curId) {
+      final existingIdx = _queue.indexWhere((t) => t.id == _queuedShuffleNextId);
+      if (existingIdx >= 0) {
+        return _queue[existingIdx];
+      }
+    }
+    final candidates = _queue.where((t) => t.id != curId).toList();
+    if (candidates.isEmpty) {
+      _queuedShuffleNextId = null;
+      return null;
+    }
+    final picked = candidates[Random().nextInt(candidates.length)];
+    _queuedShuffleNextId = picked.id;
+    return picked;
+  }
+
   Track? get nextTrack {
     if (_queue.isEmpty || _currentTrack == null) return null;
+    if (_isShuffle && _queue.length > 1) {
+      return _resolveShuffleNextTrack();
+    }
     final idx = _queue.indexWhere((t) => t.id == _currentTrack!.id);
     if (idx >= 0 && idx + 1 < _queue.length) {
       return _queue[idx + 1];
@@ -404,6 +431,7 @@ class AppState extends ChangeNotifier {
           duration: const Duration(seconds: 5),
           restoreVolume: _normalizeVolume ? 0.85 : 1.0,
           onCompleted: () {
+            unawaited(audioHandler.setNativeLoopMode(_repeatMode));
             showNotice('Đã tạm dừng nhạc theo hẹn giờ đi ngủ');
           },
         ),
@@ -415,7 +443,14 @@ class AppState extends ChangeNotifier {
       );
     };
     _sleepTimer.onTimerCompleted = () {
-      unawaited(audioHandler.pause());
+      unawaited(
+        audioHandler.pause().then((_) {
+          audioHandler.cancelSleepFade(
+            restoreVolume: _normalizeVolume ? 0.85 : 1.0,
+          );
+        }),
+      );
+      unawaited(audioHandler.setNativeLoopMode(_repeatMode));
       showNotice('Đã tạm dừng nhạc theo hẹn giờ đi ngủ');
     };
   }
@@ -423,12 +458,14 @@ class AppState extends ChangeNotifier {
   void startSleepTimerMinutes(int minutes) {
     HapticFeedback.lightImpact();
     _sleepTimer.startMinutes(minutes);
+    unawaited(audioHandler.setNativeLoopMode(_repeatMode));
     showNotice('Đã đặt hẹn giờ đi ngủ: $minutes phút');
   }
 
   void startSleepTimerEndOfTrack() {
     HapticFeedback.lightImpact();
     _sleepTimer.startEndOfTrack();
+    unawaited(audioHandler.setNativeLoopMode(RepeatMode.off));
     showNotice('Sẽ dừng nhạc khi hết bài hát hiện tại');
   }
 
@@ -441,6 +478,7 @@ class AppState extends ChangeNotifier {
   void cancelSleepTimer() {
     HapticFeedback.lightImpact();
     _sleepTimer.cancel();
+    unawaited(audioHandler.setNativeLoopMode(_repeatMode));
     showNotice('Đã hủy hẹn giờ đi ngủ');
   }
 
@@ -489,6 +527,7 @@ class AppState extends ChangeNotifier {
 
     _playerSubs.add(
       audioHandler.positionStream.listen((pos) {
+        _sleepTimer.checkCountdown();
         _position = pos;
         if (pos > Duration.zero) {
           bool changed = false;
@@ -1680,6 +1719,24 @@ class AppState extends ChangeNotifier {
 
   List<Track> _collectUpcomingTracks({int count = 3}) {
     if (_queue.isEmpty || _currentTrack == null) return const [];
+    if (_isShuffle && _queue.length > 1) {
+      final first = _resolveShuffleNextTrack();
+      if (first == null) return const [];
+      final result = <Track>[first];
+      if (count > 1) {
+        final firstIdx = _queue.indexWhere((t) => t.id == first.id);
+        for (int offset = 1;
+            offset < _queue.length && result.length < count;
+            offset++) {
+          final cand = _queue[(firstIdx + offset) % _queue.length];
+          if (cand.id != _currentTrack!.id &&
+              !result.any((t) => t.id == cand.id)) {
+            result.add(cand);
+          }
+        }
+      }
+      return result;
+    }
     final idx = _queue.indexWhere((t) => t.id == _currentTrack!.id);
     if (idx < 0) return const [];
     final result = <Track>[];
@@ -1717,6 +1774,8 @@ class AppState extends ChangeNotifier {
   }) async {
     final int currentRequestId = ++_playRequestId;
     final int currentSession = ++_playbackSessionId;
+    ++_hardwareQueuePrefetchGen;
+    _queuedShuffleNextId = null;
     _rapidSwitchDebounce?.cancel();
     _rapidSwitchDebounce = null;
     _completePendingRapidSwitch();
@@ -1878,7 +1937,11 @@ class AppState extends ChangeNotifier {
         // Prevent unhandled error if this request is superseded before awaiting.
         concurrentResolveFuture.ignore();
       }
-      if (!effectiveStandbyHit) {
+      final bool delayStopUntilResolved = !effectiveStandbyHit &&
+          localPath == null &&
+          !isManualSwitch &&
+          _isAppInBackground;
+      if (!effectiveStandbyHit && !delayStopUntilResolved) {
         await audioHandler.stopForSwitch(
           preserveForCrossfade: false,
           preserveStandbyForTrackId: false,
@@ -1960,6 +2023,20 @@ class AppState extends ChangeNotifier {
           }
           showNotice('Không tìm thấy luồng phát cho "${track.title}".');
           return;
+        }
+        if (delayStopUntilResolved) {
+          await audioHandler.stopForSwitch(
+            preserveForCrossfade: false,
+            preserveStandbyForTrackId: false,
+            quickFadeOut: quickFadeOut,
+            keepPlayingState: true,
+            nextTrackId: track.id,
+            restoreVolume: _normalizeVolume ? 0.85 : 1.0,
+          );
+          if (currentRequestId != _playRequestId ||
+              currentSession != _playbackSessionId) {
+            return;
+          }
         }
         if (resolved.durationSeconds > 0) {
           _resolvedStreamDurationSec = resolved.durationSeconds;
@@ -2070,13 +2147,25 @@ class AppState extends ChangeNotifier {
       }
     }
 
-    if (nextTrack != null && !_prebufferTriggeredForCurrentTrack) {
+    final upcomingNext = nextTrack;
+    if (upcomingNext != null && !_prebufferTriggeredForCurrentTrack) {
       final remainingSec = _duration.inSeconds > 0
           ? (_duration - pos).inMilliseconds / 1000.0
           : 999.0;
       if (pos.inSeconds >= 5 || remainingSec <= 35.0) {
         _prebufferTriggeredForCurrentTrack = true;
-        if (_isAppInBackground) {
+        if (_crossfadeEnabled && _crossfadeDuration > 0) {
+          unawaited(
+            _preloadNextIntoStandby().then((ready) {
+              if (!ready &&
+                  _isAppInBackground &&
+                  _currentTrack?.id == track.id &&
+                  !_autoCrossfadeTriggered) {
+                unawaited(_prebufferNextThreeIntoHardwareQueue());
+              }
+            }),
+          );
+        } else if (_isAppInBackground) {
           unawaited(_prebufferNextThreeIntoHardwareQueue());
         } else {
           unawaited(_preloadNextIntoStandby());
@@ -2095,20 +2184,21 @@ class AppState extends ChangeNotifier {
       }
     }
 
-    if (!_isAppInBackground &&
-        _crossfadeEnabled &&
+    if (_crossfadeEnabled &&
         _crossfadeDuration > 0 &&
         _repeatMode != RepeatMode.one &&
         _sleepTimer.state.mode != SleepTimerMode.endOfTrack &&
-        nextTrack != null &&
+        !_sleepTimer.state.isFadingOut &&
+        upcomingNext != null &&
         _duration.inSeconds > _crossfadeDuration + 4 &&
         pos.inSeconds >= 2) {
       final remainingSec = (_duration - pos).inMilliseconds / 1000.0;
-      if (!_bannerTransitionTriggered &&
+      if (!_isAppInBackground &&
+          !_bannerTransitionTriggered &&
           remainingSec <= _crossfadeDuration + 2 &&
           remainingSec > 0.4) {
         _bannerTransitionTriggered = true;
-        _bannerTargetTrack = nextTrack;
+        _bannerTargetTrack = upcomingNext;
         _bannerTransitionDurationMs = (_crossfadeDuration + 2) * 1000;
         notifyListeners();
       }
@@ -2116,36 +2206,89 @@ class AppState extends ChangeNotifier {
           remainingSec <= _crossfadeDuration &&
           remainingSec > 0.4) {
         _autoCrossfadeTriggered = true;
-        unawaited(_executeTrueCrossfade(nextTrack!, isManual: false));
+        unawaited(_executeTrueCrossfade(upcomingNext, isManual: false));
+      } else if (!_autoCrossfadeTriggered &&
+          remainingSec <= 0.4 &&
+          audioHandler.isStandbyReadyFor(upcomingNext.id)) {
+        _autoCrossfadeTriggered = true;
+        unawaited(
+          playTrack(
+            upcomingNext,
+            contextQueue: _queue,
+            isManualSwitch: false,
+            transitionDirection: 1,
+          ),
+        );
       }
     }
   }
 
-  Future<void> _preloadNextIntoStandby() async {
+  Future<bool> _preloadNextIntoStandby() {
     final next = nextTrack;
-    if (next == null ||
-        _standbyPreloadingTrackId == next.id ||
-        audioHandler.isStandbyReadyFor(next.id)) {
-      return;
+    if (next == null) return Future.value(false);
+    if (audioHandler.isStandbyReadyFor(next.id)) return Future.value(true);
+    if (_standbyPreloadingTrackId == next.id && _standbyPreloadFuture != null) {
+      return _standbyPreloadFuture!;
     }
     _standbyPreloadingTrackId = next.id;
-    try {
-      final file =
-          await ProgressiveAudioCacheService.instance.prefetchTrack(next);
-      if (file == null || !file.existsSync()) return;
-      if (nextTrack?.id != next.id) return;
-      final knownDur =
-          YoutubeStreamService.instance.getDurationSecondsForTrackSync(next);
-      await audioHandler.preloadStandby(
-        track: next,
-        localFilePath: file.path,
-        expectedDurationSeconds: knownDur > 0 ? knownDur : next.duration,
-      );
-    } finally {
-      if (_standbyPreloadingTrackId == next.id) {
-        _standbyPreloadingTrackId = null;
+    final future = () async {
+      try {
+        final offlinePath = OfflineDownloadService.getLocalPathIfExists(next.id);
+        if (offlinePath != null && File(offlinePath).existsSync()) {
+          if (nextTrack?.id != next.id) return false;
+          final knownDur =
+              YoutubeStreamService.instance.getDurationSecondsForTrackSync(next);
+          return await audioHandler.preloadStandby(
+            track: next,
+            localFilePath: offlinePath,
+            expectedDurationSeconds: knownDur > 0 ? knownDur : next.duration,
+          );
+        }
+
+        final file =
+            await ProgressiveAudioCacheService.instance.prefetchTrack(next);
+        if (nextTrack?.id != next.id) return false;
+        if (file != null && file.existsSync()) {
+          final knownDur =
+              YoutubeStreamService.instance.getDurationSecondsForTrackSync(next);
+          return await audioHandler.preloadStandby(
+            track: next,
+            localFilePath: file.path,
+            expectedDurationSeconds: knownDur > 0 ? knownDur : next.duration,
+          );
+        }
+
+        final resolved = await HybridMusicResolver.resolve(
+          track: next,
+          countForCircuit: false,
+        );
+        if (nextTrack?.id != next.id ||
+            resolved == null ||
+            !resolved.isValid) {
+          return false;
+        }
+        final knownDur = resolved.durationSeconds > 0
+            ? resolved.durationSeconds
+            : YoutubeStreamService.instance.getDurationSecondsForTrackSync(next);
+        return await audioHandler.preloadStandby(
+          track: next,
+          localFilePath: resolved.localFilePath,
+          proxyUri: resolved.proxyUri,
+          audioUrl: resolved.url,
+          headers: resolved.headers,
+          expectedDurationSeconds: knownDur > 0 ? knownDur : next.duration,
+        );
+      } catch (_) {
+        return false;
+      } finally {
+        if (_standbyPreloadingTrackId == next.id) {
+          _standbyPreloadingTrackId = null;
+          _standbyPreloadFuture = null;
+        }
       }
-    }
+    }();
+    _standbyPreloadFuture = future;
+    return future;
   }
 
   Future<void> _executeTrueCrossfade(
@@ -2154,6 +2297,7 @@ class AppState extends ChangeNotifier {
   }) async {
     final int currentRequestId = ++_playRequestId;
     final int currentSession = ++_playbackSessionId;
+    ++_hardwareQueuePrefetchGen;
     if (_activeResolveCancelToken != null &&
         !_activeResolveCancelToken!.isCancelled) {
       _activeResolveCancelToken!.cancel('crossfade_started');
@@ -2166,13 +2310,15 @@ class AppState extends ChangeNotifier {
       YoutubeStreamService.instance.resetCircuitForManualPlay();
     }
 
+    audioHandler.beginBackgroundTransition();
     try {
       final resolved = await HybridMusicResolver.resolve(
         track: next,
         cancelToken: cancelToken,
       );
       if (currentRequestId != _playRequestId ||
-          currentSession != _playbackSessionId) {
+          currentSession != _playbackSessionId ||
+          _sleepTimer.state.isFadingOut) {
         return;
       }
       if (resolved == null || !resolved.isValid) {
@@ -2210,6 +2356,7 @@ class AppState extends ChangeNotifier {
                   : 1150;
           _bannerTransitionTriggered = false;
           _bannerTargetTrack = null;
+          _queuedShuffleNextId = null;
           _currentTrack = next;
           _position = Duration.zero;
           _resolvedStreamDurationSec = resolved.durationSeconds;
@@ -2270,6 +2417,8 @@ class AppState extends ChangeNotifier {
           transitionDirection: 1,
         );
       }
+    } finally {
+      audioHandler.endBackgroundTransition();
     }
   }
 
@@ -2481,6 +2630,8 @@ class AppState extends ChangeNotifier {
     }
     ++_playRequestId;
     ++_playbackSessionId;
+    ++_hardwareQueuePrefetchGen;
+    _queuedShuffleNextId = null;
     if (_activeResolveCancelToken != null &&
         !_activeResolveCancelToken!.isCancelled) {
       _activeResolveCancelToken!.cancel('native_queue_advanced');
@@ -2509,7 +2660,28 @@ class AppState extends ChangeNotifier {
     _recordHistory(track);
     unawaited(_loadLyricsForTrack(track));
     unawaited(_extractMeshColors(track));
-    if (_autoplayRadioEnabled && _collectUpcomingTracks(count: 3).length < 3) {
+    if (_isAppInBackground) {
+      audioHandler.beginBackgroundTransition();
+      unawaited(() async {
+        try {
+          if (_autoplayRadioEnabled && _collectUpcomingTracks(count: 3).length < 3) {
+            await _ensureInfiniteQueue(track);
+          }
+          if (_crossfadeEnabled && _crossfadeDuration > 0) {
+            final standbyOk = await _preloadNextIntoStandby();
+            if (!standbyOk &&
+                _isAppInBackground &&
+                _currentTrack?.id == track.id) {
+              await _prebufferNextThreeIntoHardwareQueue();
+            }
+          } else {
+            await _prebufferNextThreeIntoHardwareQueue();
+          }
+        } finally {
+          audioHandler.endBackgroundTransition();
+        }
+      }());
+    } else if (_autoplayRadioEnabled && _collectUpcomingTracks(count: 3).length < 3) {
       unawaited(
         _ensureInfiniteQueue(track).then((_) {
           unawaited(_prebufferNextThreeIntoHardwareQueue());
@@ -2523,11 +2695,13 @@ class AppState extends ChangeNotifier {
   void onAppLifecycleResumed() {
     _isAppInBackground = false;
     audioHandler.setBackgroundMode(false);
+    _sleepTimer.checkCountdown();
     audioHandler.syncLockScreenState();
     notifyListeners();
   }
 
   void onAppLifecyclePaused() {
+    if (_isAppInBackground) return;
     _isAppInBackground = true;
     audioHandler.setBackgroundMode(true);
     if (_isPlaying && _currentTrack != null) {
@@ -2538,7 +2712,16 @@ class AppState extends ChangeNotifier {
           if (_autoplayRadioEnabled && _collectUpcomingTracks(count: 3).length < 3) {
             await _ensureInfiniteQueue(seed);
           }
-          await _prebufferNextThreeIntoHardwareQueue();
+          if (_crossfadeEnabled && _crossfadeDuration > 0) {
+            final standbyOk = await _preloadNextIntoStandby();
+            if (!standbyOk &&
+                _isAppInBackground &&
+                _currentTrack?.id == seed.id) {
+              await _prebufferNextThreeIntoHardwareQueue();
+            }
+          } else {
+            await _prebufferNextThreeIntoHardwareQueue();
+          }
         } finally {
           audioHandler.endBackgroundTransition();
         }
@@ -2765,6 +2948,7 @@ class AppState extends ChangeNotifier {
   void toggleShuffle() {
     HapticFeedback.lightImpact();
     _isShuffle = !_isShuffle;
+    _queuedShuffleNextId = null;
     notifyListeners();
   }
 
@@ -2784,7 +2968,10 @@ class AppState extends ChangeNotifier {
         showNotice('Đã tắt lặp lại');
         break;
     }
-    unawaited(audioHandler.setNativeLoopMode(_repeatMode));
+    final nativeMode = _sleepTimer.state.mode == SleepTimerMode.endOfTrack
+        ? RepeatMode.off
+        : _repeatMode;
+    unawaited(audioHandler.setNativeLoopMode(nativeMode));
     notifyListeners();
   }
 
@@ -2797,12 +2984,16 @@ class AppState extends ChangeNotifier {
   }
 
   void removeFromQueue(String trackId) {
+    if (_queuedShuffleNextId == trackId) {
+      _queuedShuffleNextId = null;
+    }
     _queue = _queue.where((t) => t.id != trackId).toList();
     notifyListeners();
   }
 
   void clearUpcomingQueue() {
     HapticFeedback.lightImpact();
+    _queuedShuffleNextId = null;
     if (_currentTrack != null) {
       _queue = [_currentTrack!];
     } else {
@@ -2815,24 +3006,14 @@ class AppState extends ChangeNotifier {
   Future<void> skipNext({bool isManual = true}) async {
     if (isManual) HapticFeedback.lightImpact();
     if (_queue.isEmpty || _currentTrack == null) return;
-    final idx = _queue.indexWhere((t) => t.id == _currentTrack!.id);
-    Track? target;
-    if (_isShuffle && _queue.length > 1) {
-      final rng = Random();
-      int nextIdx = idx;
-      while (nextIdx == idx) {
-        nextIdx = rng.nextInt(_queue.length);
-      }
-      target = _queue[nextIdx];
-    } else if (idx + 1 < _queue.length) {
-      target = _queue[idx + 1];
-    } else if (_repeatMode == RepeatMode.all) {
-      target = _queue.first;
-    }
+    final Track? target = (_isShuffle && _queue.length > 1)
+        ? _resolveShuffleNextTrack()
+        : nextTrack;
 
     if (target == null) return;
-    if (!_isAppInBackground &&
-        _isPlaying &&
+    if (_isPlaying &&
+        _crossfadeEnabled &&
+        _crossfadeDuration > 0 &&
         audioHandler.isStandbyReadyFor(target.id)) {
       await _executeTrueCrossfade(target, isManual: isManual);
       return;
@@ -2867,18 +3048,52 @@ class AppState extends ChangeNotifier {
 
   void _handleTrackCompleted() {
     if (_sleepTimer.handleTrackCompleted()) {
+      unawaited(audioHandler.pause());
       return;
     }
+    final bool shouldContinue =
+        (_repeatMode == RepeatMode.one && _currentTrack != null) ||
+            nextTrack != null ||
+            (_autoplayRadioEnabled && _currentTrack != null);
+    if (shouldContinue) {
+      audioHandler.markTransitioningToNextTrack();
+    }
     if (_repeatMode == RepeatMode.one && _currentTrack != null) {
-      unawaited(seekTo(Duration.zero).then((_) => audioHandler.play()));
+      unawaited(() async {
+        try {
+          await seekTo(Duration.zero);
+          await audioHandler.play();
+        } catch (_) {
+          try {
+            await audioHandler.stop();
+          } catch (_) {}
+        }
+      }());
     } else if (nextTrack == null &&
         _autoplayRadioEnabled &&
         _currentTrack != null) {
+      unawaited(() async {
+        try {
+          await _ensureInfiniteQueue(_currentTrack!);
+          if (nextTrack != null) {
+            await skipNext(isManual: false);
+          } else {
+            await audioHandler.stop();
+          }
+        } catch (_) {
+          try {
+            await audioHandler.stop();
+          } catch (_) {}
+        }
+      }());
+    } else if (nextTrack != null) {
       unawaited(
-        _ensureInfiniteQueue(_currentTrack!).then((_) => skipNext(isManual: false)),
+        skipNext(isManual: false).catchError((_) async {
+          try {
+            await audioHandler.stop();
+          } catch (_) {}
+        }),
       );
-    } else {
-      unawaited(skipNext(isManual: false));
     }
   }
 

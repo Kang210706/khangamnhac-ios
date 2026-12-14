@@ -128,6 +128,7 @@ class _MainShellState extends ConsumerState<MainShell>
   final ValueNotifier<bool> _hideHomeLogoNotifier = ValueNotifier<bool>(true);
   final GlobalKey _homeBrandLogoKey = GlobalKey();
   bool _showLaunchMorph = true;
+  bool _lastLifecycleBg = false;
   late final List<Widget> _pages;
 
   @override
@@ -152,8 +153,11 @@ class _MainShellState extends ConsumerState<MainShell>
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.inactive) {
+      if (_lastLifecycleBg) return;
+      _lastLifecycleBg = true;
       ref.read(appStateProvider).onAppLifecyclePaused();
     } else if (state == AppLifecycleState.resumed) {
+      _lastLifecycleBg = false;
       ref.read(appStateProvider).onAppLifecycleResumed();
     }
   }

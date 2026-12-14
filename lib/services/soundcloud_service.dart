@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:io';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart';
 import '../models/music_models.dart';
 import '../utils/high_res_artwork.dart';
+import 'dsp_service.dart';
 import 'local_hybrid_audio_proxy.dart';
 
 class SoundCloudResolvedStream {
@@ -199,6 +202,51 @@ class SoundCloudService {
     _resolvedStreamCache.remove(trackId);
   }
 
+  @visibleForTesting
+  static List<Map<dynamic, dynamic>> prioritizeTranscodings(
+    List<Map<dynamic, dynamic>> transcodings, {
+    bool? isIosOverride,
+    bool? dspActiveOverride,
+  }) {
+    final isIos = isIosOverride ?? Platform.isIOS;
+    final dspActive =
+        dspActiveOverride ?? DspService.instance.config.hasAnyActive;
+    final valid = transcodings
+        .where((t) =>
+            t['snipped'] != true &&
+            t['url'] is String &&
+            (t['url'] as String).isNotEmpty)
+        .toList();
+
+    int score(Map<dynamic, dynamic> t) {
+      final proto = (t['format']?['protocol'] ?? '').toString().toLowerCase();
+      final mime = (t['format']?['mime_type'] ?? '').toString().toLowerCase();
+      final isProg = proto == 'progressive';
+      final isHls = proto == 'hls';
+      final isMp3 = mime.contains('mpeg') || mime.contains('mp3');
+      final isMp4 = mime.contains('mp4') || mime.contains('aac');
+      final isOgg = mime.contains('ogg') || mime.contains('opus');
+
+      if (isIos && isOgg) return -1; // AVPlayer cannot decode Ogg Opus natively
+      if (isProg) {
+        final base = (isIos && dspActive) ? 200 : 100;
+        if (isMp3) return base + 30;
+        if (isMp4) return base + 20;
+        return base + 10;
+      }
+      if (isHls) {
+        if (isMp3) return 30;
+        if (isMp4) return 20;
+        return 10;
+      }
+      return 0;
+    }
+
+    final filtered = valid.where((t) => score(t) >= 0).toList();
+    filtered.sort((a, b) => score(b).compareTo(score(a)));
+    return filtered;
+  }
+
   static Future<({int status, SoundCloudResolvedStream? stream})>
       _resolveByNumericIdWithClient(
     String scNumericId,
@@ -220,16 +268,15 @@ class SoundCloudService {
     }
 
     final trackAuth = data['track_authorization']?.toString();
-    final transcodings = ((data['media']?['transcodings'] as List?) ?? const [])
-        .whereType<Map>()
-        .where((t) => t['snipped'] != true)
-        .toList();
+    final rawTranscodings =
+        ((data['media']?['transcodings'] as List?) ?? const [])
+            .whereType<Map>()
+            .toList();
+    final ordered = prioritizeTranscodings(rawTranscodings);
 
-    // 1. Prefer progressive direct stream (MP3/Opus)
-    for (final tr in transcodings) {
-      if (tr['format']?['protocol'] == 'progressive' &&
-          tr['url'] is String &&
-          (tr['url'] as String).isNotEmpty) {
+    // 1. Prefer progressive direct stream (MP3/M4A) — required on iOS for MTAudioProcessingTap DSP
+    for (final tr in ordered) {
+      if (tr['format']?['protocol'] == 'progressive') {
         final transUrl = tr['url'] as String;
         final sep = transUrl.contains('?') ? '&' : '?';
         final authParam = trackAuth != null && trackAuth.isNotEmpty
@@ -241,13 +288,17 @@ class SoundCloudService {
         if (metaRes.statusCode == 200 &&
             metaRes.data is Map &&
             (metaRes.data['url'] ?? '').toString().isNotEmpty) {
-          final mime = (tr['format']?['mime_type'] ?? '').toString();
+          final mime =
+              (tr['format']?['mime_type'] ?? '').toString().toLowerCase();
+          final resolvedMime = mime.contains('mp4')
+              ? 'audio/mp4'
+              : (mime.contains('ogg') ? 'audio/ogg' : 'audio/mpeg');
           return (
             status: 200,
             stream: SoundCloudResolvedStream(
               url: metaRes.data['url'].toString(),
               headers: const {'User-Agent': _scUa},
-              mimeType: mime.contains('ogg') ? 'audio/ogg' : 'audio/mpeg',
+              mimeType: resolvedMime,
               expiresAt: DateTime.now().add(const Duration(minutes: 50)),
             ),
           );
@@ -255,22 +306,10 @@ class SoundCloudService {
       }
     }
 
-    // 2. Native HLS (.m3u8) served via LocalHybridAudioProxy so ExoPlayer parses full duration & seeks natively
-    final hlsCandidates = [
-      ...transcodings.where((t) =>
-          t['format']?['protocol'] == 'hls' &&
-          t['url'] is String &&
-          (t['format']?['mime_type'] ?? '').toString().contains('mpeg')),
-      ...transcodings.where((t) =>
-          t['format']?['protocol'] == 'hls' &&
-          t['url'] is String &&
-          (t['format']?['mime_type'] ?? '').toString().contains('audio/mp4')),
-      ...transcodings.where((t) =>
-          t['format']?['protocol'] == 'hls' &&
-          t['url'] is String &&
-          !(t['format']?['mime_type'] ?? '').toString().contains('mpeg') &&
-          !(t['format']?['mime_type'] ?? '').toString().contains('audio/mp4')),
-    ];
+    // 2. Fallback to HLS (.m3u8) served via LocalHybridAudioProxy when no progressive candidate exists
+    final hlsCandidates = ordered
+        .where((t) => t['format']?['protocol'] == 'hls')
+        .toList();
 
     for (final tr in hlsCandidates) {
       try {
