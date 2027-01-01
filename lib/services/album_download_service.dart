@@ -6,7 +6,6 @@ import 'package:path_provider/path_provider.dart';
 import '../models/music_models.dart';
 import 'hive_cache_service.dart';
 import 'offline_download_service.dart';
-import 'youtube_stream_service.dart';
 
 class AlbumDownloadManager {
   static const int maxConcurrency = 3;
@@ -48,7 +47,6 @@ class AlbumDownloadManager {
       await _artDio.download(
         album.artworkUrl,
         artPath,
-        options: Options(headers: YoutubeStreamService.iosPlaybackHeaders),
       );
       return File(artPath).existsSync() ? artPath : null;
     } catch (_) {

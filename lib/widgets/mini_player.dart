@@ -1,7 +1,9 @@
 import 'dart:async';
+import 'dart:ui';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/app_state.dart';
@@ -9,7 +11,6 @@ import '../screens/now_playing_screen.dart';
 import '../theme/app_theme.dart';
 import '../utils/high_res_artwork.dart';
 import 'glass_components.dart';
-import 'scifi_cover_transition.dart';
 import 'track_widgets.dart';
 
 class MiniPlayer extends ConsumerStatefulWidget {
@@ -26,28 +27,77 @@ class MiniPlayer extends ConsumerStatefulWidget {
   ConsumerState<MiniPlayer> createState() => _MiniPlayerState();
 }
 
-class _MiniPlayerState extends ConsumerState<MiniPlayer> {
-  bool _hovered = false;
+class _MiniPlayerState extends ConsumerState<MiniPlayer>
+    with SingleTickerProviderStateMixin {
   bool _pressed = false;
   double _dragDx = 0.0;
+  double _dragDy = 0.0;
   String? _lastPrecachedNextId;
+  late final AnimationController _snapCtrl;
+  double _snapStartDx = 0.0;
+
+  @override
+  void initState() {
+    super.initState();
+    _snapCtrl = AnimationController.unbounded(vsync: this)
+      ..addListener(() {
+        if (!mounted) return;
+        setState(() {
+          _dragDx = _snapStartDx * (1.0 - _snapCtrl.value.clamp(0.0, 1.0));
+        });
+      });
+  }
+
+  @override
+  void dispose() {
+    _snapCtrl.dispose();
+    super.dispose();
+  }
+
+  void _animateSnapBack() {
+    _snapStartDx = _dragDx;
+    if (_snapStartDx.abs() < 0.5) {
+      setState(() => _dragDx = 0.0);
+      return;
+    }
+    _snapCtrl.value = 0.0;
+    final spring = const SpringDescription(mass: 1, stiffness: 380, damping: 28);
+    _snapCtrl.animateWith(SpringSimulation(spring, 0.0, 1.0, 0.0));
+  }
 
   void _onHorizontalDragUpdate(DragUpdateDetails details) {
+    if (_snapCtrl.isAnimating) _snapCtrl.stop();
     setState(() {
-      _dragDx = (_dragDx + (details.primaryDelta ?? 0)).clamp(-42.0, 42.0);
+      _dragDx = (_dragDx + (details.primaryDelta ?? 0)).clamp(-64.0, 64.0);
     });
   }
 
   void _onHorizontalDragEnd(DragEndDetails details) {
     final velocity = details.primaryVelocity ?? 0;
-    if (velocity < -260 || _dragDx < -32) {
+    if (velocity < -260 || _dragDx < -36) {
       HapticFeedback.lightImpact();
       ref.read(appStateProvider).skipNext();
-    } else if (velocity > 260 || _dragDx > 32) {
+    } else if (velocity > 260 || _dragDx > 36) {
       HapticFeedback.lightImpact();
       ref.read(appStateProvider).skipPrevious();
     }
-    setState(() => _dragDx = 0.0);
+    _animateSnapBack();
+  }
+
+  void _onVerticalDragUpdate(DragUpdateDetails details) {
+    final delta = details.primaryDelta ?? 0;
+    if (delta < 0 || _dragDy < 0) {
+      _dragDy = (_dragDy + delta).clamp(-60.0, 0.0);
+    }
+  }
+
+  void _onVerticalDragEnd(DragEndDetails details) {
+    final velocity = details.primaryVelocity ?? 0;
+    if (velocity < -260 || _dragDy < -24) {
+      HapticFeedback.lightImpact();
+      openNowPlayingSheet(context);
+    }
+    _dragDy = 0.0;
   }
 
   @override
@@ -65,13 +115,9 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
     final upcoming = ref.watch(
       appStateProvider.select((s) => s.nextTrack),
     );
-    final transitionDirection = ref.watch(
-      appStateProvider.select((s) => s.trackTransitionDirection),
-    );
     final lowEndMode = ref.watch(
       appStateProvider.select((s) => s.lowEndMode),
     );
-    final isNext = transitionDirection >= 0;
 
     if (!lowEndMode &&
         upcoming != null &&
@@ -81,7 +127,7 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
         if (!mounted) return;
         final upgraded = HighResArtworkHelper.upgrade(
           upcoming.artworkUrl,
-          size: 1200,
+          size: 1000,
         );
         unawaited(
           precacheImage(
@@ -96,222 +142,157 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
       });
     }
 
-    final isCompact = widget.compact;
-    final radius = BorderRadius.circular(isCompact ? 28 : 30);
-    final pill = MouseRegion(
-      cursor: SystemMouseCursors.click,
-      onEnter: (_) => setState(() => _hovered = true),
-      onExit: (_) => setState(() => _hovered = false),
-      child: GestureDetector(
-        onTap: () {
-          HapticFeedback.lightImpact();
-          openNowPlayingSheet(context);
-        },
-        onHorizontalDragUpdate: _onHorizontalDragUpdate,
-        onHorizontalDragEnd: _onHorizontalDragEnd,
-        onHorizontalDragCancel: () => setState(() => _dragDx = 0.0),
-        onTapDown: (_) => setState(() => _pressed = true),
-        onTapUp: (_) => setState(() => _pressed = false),
-        onTapCancel: () => setState(() => _pressed = false),
-        child: AnimatedContainer(
-          duration: Duration(milliseconds: _dragDx == 0 ? 180 : 0),
-          curve: Curves.easeOutCubic,
-          transform: Matrix4.translationValues(_dragDx * 0.45, 0, 0),
-          child: AnimatedScale(
-            scale: _pressed ? 0.96 : (_hovered ? 1.008 : 1.0),
-            duration: Duration(milliseconds: _pressed ? 90 : 140),
-            curve: _pressed ? Curves.easeOut : Curves.easeOutCubic,
-            child: RepaintBoundary(
-              child: ClipRRect(
-                borderRadius: radius,
-                child: Container(
-                  height: widget.embedded ? double.infinity : (isCompact ? 52 : 58),
-                  decoration: BoxDecoration(
-                    borderRadius: radius,
-                    color: p.glassSurface,
-                    border: Border.all(
-                      color: _hovered ? p.borderGlow : p.border,
-                      width: 0.8,
-                    ),
-                    boxShadow: lowEndMode
-                        ? null
-                        : [
-                            BoxShadow(
-                              color: Colors.black
-                                  .withValues(alpha: p.isLight ? 0.08 : 0.28),
-                              blurRadius: 12,
-                              offset: const Offset(0, 4),
-                            ),
-                          ],
+    const radius = BorderRadius.all(Radius.circular(14));
+    final content = GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: () {
+        HapticFeedback.lightImpact();
+        openNowPlayingSheet(context);
+      },
+      onHorizontalDragUpdate: _onHorizontalDragUpdate,
+      onHorizontalDragEnd: _onHorizontalDragEnd,
+      onHorizontalDragCancel: _animateSnapBack,
+      onVerticalDragUpdate: _onVerticalDragUpdate,
+      onVerticalDragEnd: _onVerticalDragEnd,
+      onVerticalDragCancel: () => _dragDy = 0.0,
+      onTapDown: (_) => setState(() => _pressed = true),
+      onTapUp: (_) => setState(() => _pressed = false),
+      onTapCancel: () => setState(() => _pressed = false),
+      child: AnimatedScale(
+        scale: _pressed ? 0.98 : 1.0,
+        duration: kMicroDuration,
+        curve: kMicroCurve,
+        child: Transform.translate(
+          offset: Offset(_dragDx * 0.42, 0),
+          child: ClipRRect(
+            borderRadius: radius,
+            child: _MiniGlassWrapper(
+              blur: !lowEndMode,
+              color: p.isLight
+                  ? const Color(0xECF9F9FB)
+                  : const Color(0xE81C1C1E),
+              child: Container(
+                height: 58,
+                decoration: BoxDecoration(
+                  borderRadius: radius,
+                  border: Border.all(
+                    color: p.border,
+                    width: 0.5,
                   ),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Expanded(
-                        child: Padding(
-                          padding: EdgeInsets.fromLTRB(
-                            isCompact ? 7 : 10,
-                            0,
-                            isCompact ? 6 : 8,
-                            0,
-                          ),
-                          child: Row(
-                            children: [
-                            RepaintBoundary(
-                              child: ClipRRect(
-                                borderRadius: BorderRadius.circular(
-                                  isCompact ? 19 : 12,
-                                ),
-                                child: SciFiCoverTransition(
-                                  url: track.artworkUrl,
-                                  trackKey: track.id,
-                                  size: isCompact ? 38 : 42,
-                                  borderRadius: isCompact ? 19 : 12,
-                                  highQuality: false,
-                                  compact: true,
-                                  lowEndMode: lowEndMode,
-                                  direction: transitionDirection,
-                                  accentColor: p.accent,
-                                  transitionDuration: Duration(
-                                    milliseconds: lowEndMode ? 450 : 850,
-                                  ),
-                                ),
-                              ),
+                ),
+                child: Column(
+                  children: [
+                    Expanded(
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 10),
+                        child: Row(
+                          children: [
+                            ArtworkImage(
+                              url: track.artworkUrl,
+                              size: 42,
+                              borderRadius: 8,
+                              memCacheSize: 128,
                             ),
-                            SizedBox(width: isCompact ? 9 : 11),
+                            const SizedBox(width: 11),
                             Expanded(
-                              child: AnimatedSwitcher(
-                                duration: const Duration(milliseconds: 250),
-                                switchInCurve: Curves.easeOutQuart,
-                                switchOutCurve: Curves.easeInCubic,
-                                layoutBuilder:
-                                    (currentChild, previousChildren) {
-                                  return Stack(
-                                    alignment: Alignment.centerLeft,
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.center,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Row(
                                     children: [
-                                      ...previousChildren,
-                                      if (currentChild != null) currentChild,
-                                    ],
-                                  );
-                                },
-                                transitionBuilder: (child, animation) {
-                                  final isIncoming = child.key ==
-                                      ValueKey<String>('mini_meta_${track.id}');
-                                  final slideAnim = Tween<Offset>(
-                                    begin: Offset(
-                                      isIncoming
-                                          ? (isNext ? 0.06 : -0.06)
-                                          : (isNext ? -0.04 : 0.04),
-                                      0.0,
-                                    ),
-                                    end: Offset.zero,
-                                  ).animate(animation);
-                                  return FadeTransition(
-                                    opacity: animation,
-                                    child: SlideTransition(
-                                      position: slideAnim,
-                                      child: child,
-                                    ),
-                                  );
-                                },
-                                child: Column(
-                                  key: ValueKey<String>(
-                                      'mini_meta_${track.id}'),
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  mainAxisSize: MainAxisSize.min,
-                                  children: [
-                                    Row(
-                                      children: [
-                                        if (isPlaying && !isCompact) ...[
-                                          MiniEqualizer(
-                                            color: p.accent,
-                                            height: 11,
-                                          ),
-                                          const SizedBox(width: 6),
-                                        ],
-                                        Expanded(
-                                          child: _MarqueeText(
-                                            text: track.title,
-                                            active: isPlaying,
-                                            style: TextStyle(
-                                              fontSize: isCompact ? 13 : 13.5,
-                                              letterSpacing: -0.2,
-                                              fontWeight: FontWeight.w700,
-                                              color: p.textPrimary,
-                                            ),
+                                      if (isPlaying) ...[
+                                        MiniEqualizer(
+                                          color: p.accent,
+                                          height: 11,
+                                        ),
+                                        const SizedBox(width: 6),
+                                      ],
+                                      Expanded(
+                                        child: Text(
+                                          track.title,
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            fontSize: 14,
+                                            letterSpacing: -0.2,
+                                            fontWeight: FontWeight.w600,
+                                            color: p.textPrimary,
                                           ),
                                         ),
-                                        if (track.source == 'soundcloud' ||
-                                            track.id.startsWith('sc-')) ...[
-                                          const SizedBox(width: 6),
-                                          const SoundCloudBadge(
-                                            showLabel: false,
-                                            iconSize: 12,
-                                          ),
-                                        ],
-                                      ],
-                                    ),
-                                    const SizedBox(height: 1),
-                                    Text(
-                                      track.artist,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: isCompact ? 11 : 11.5,
-                                        color: p.textSecondary,
                                       ),
+                                      if (track.source == 'soundcloud' ||
+                                          track.id.startsWith('sc-')) ...[
+                                        const SizedBox(width: 6),
+                                        const SoundCloudBadge(
+                                          showLabel: false,
+                                          iconSize: 12,
+                                        ),
+                                      ],
+                                    ],
+                                  ),
+                                  const SizedBox(height: 1),
+                                  Text(
+                                    track.artist,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color: p.textSecondary,
                                     ),
-                                  ],
-                                ),
+                                  ),
+                                ],
                               ),
                             ),
                             const SizedBox(width: 4),
-                            showSpinner
-                                ? SizedBox(
-                                    width: 34,
-                                    height: 34,
-                                    child: Center(
-                                      child: SizedBox(
-                                        width: 16,
-                                        height: 16,
-                                        child: CircularProgressIndicator(
-                                          strokeWidth: 2,
-                                          color: p.accent,
-                                        ),
-                                      ),
+                            if (showSpinner)
+                              SizedBox(
+                                width: 38,
+                                height: 38,
+                                child: Center(
+                                  child: SizedBox(
+                                    width: 16,
+                                    height: 16,
+                                    child: CircularProgressIndicator(
+                                      strokeWidth: 2,
+                                      color: p.accent,
                                     ),
-                                  )
-                                : GlowPlayCircle(
-                                    isPlaying: isPlaying,
-                                    size: isCompact ? 32 : 34,
-                                    onTap: () => ref
-                                        .read(appStateProvider)
-                                        .togglePlayPause(),
                                   ),
-                            if (!isCompact)
+                                ),
+                              )
+                            else
                               IconButton(
-                                onPressed: () =>
-                                    ref.read(appStateProvider).skipNext(),
-                                iconSize: 19,
+                                onPressed: () {
+                                  HapticFeedback.lightImpact();
+                                  ref.read(appStateProvider).togglePlayPause();
+                                },
+                                iconSize: 25,
                                 visualDensity: VisualDensity.compact,
                                 icon: Icon(
-                                  CupertinoIcons.forward_end_fill,
+                                  isPlaying
+                                      ? CupertinoIcons.pause_fill
+                                      : CupertinoIcons.play_fill,
                                   color: p.textPrimary,
                                 ),
                               ),
-                            ],
-                          ),
+                            IconButton(
+                              onPressed: () {
+                                HapticFeedback.lightImpact();
+                                ref.read(appStateProvider).skipNext();
+                              },
+                              iconSize: 22,
+                              visualDensity: VisualDensity.compact,
+                              icon: Icon(
+                                CupertinoIcons.forward_fill,
+                                color: p.textPrimary,
+                              ),
+                            ),
+                          ],
                         ),
                       ),
-                      if (!isCompact)
-                        const Padding(
-                          padding: EdgeInsets.symmetric(horizontal: 16),
-                          child: RepaintBoundary(
-                            child: _MiniPlayerProgressBar(),
-                          ),
-                        ),
-                    ],
-                  ),
+                    ),
+                    const _MiniPlayerProgressBar(),
+                  ],
                 ),
               ),
             ),
@@ -320,15 +301,36 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer> {
       ),
     );
 
-    if (isCompact || widget.embedded) {
-      return pill;
-    }
+    if (widget.embedded) return content;
 
     return ResponsiveCenter(
       child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 0, 12, 0),
-        child: pill,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        child: content,
       ),
+    );
+  }
+}
+
+class _MiniGlassWrapper extends StatelessWidget {
+  final bool blur;
+  final Color color;
+  final Widget child;
+
+  const _MiniGlassWrapper({
+    required this.blur,
+    required this.color,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (!blur) {
+      return ColoredBox(color: color, child: child);
+    }
+    return BackdropFilter(
+      filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+      child: ColoredBox(color: color, child: child),
     );
   }
 }
@@ -349,93 +351,10 @@ class _MiniPlayerProgressBar extends ConsumerWidget {
     return LinearProgressIndicator(
       value: progress,
       minHeight: 2.0,
-      backgroundColor: Colors.white.withValues(alpha: 0.08),
+      backgroundColor: p.isLight
+          ? Colors.black.withValues(alpha: 0.06)
+          : Colors.white.withValues(alpha: 0.08),
       valueColor: AlwaysStoppedAnimation<Color>(p.accent),
-    );
-  }
-}
-
-class _MarqueeText extends StatefulWidget {
-  final String text;
-  final bool active;
-  final TextStyle style;
-
-  const _MarqueeText({
-    required this.text,
-    required this.active,
-    required this.style,
-  });
-
-  @override
-  State<_MarqueeText> createState() => _MarqueeTextState();
-}
-
-class _MarqueeTextState extends State<_MarqueeText> {
-  final ScrollController _scrollController = ScrollController();
-  Timer? _timer;
-  bool _scrollingForward = true;
-
-  @override
-  void initState() {
-    super.initState();
-    if (widget.active) _startLoop();
-  }
-
-  @override
-  void didUpdateWidget(covariant _MarqueeText oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.text != widget.text) {
-      if (_scrollController.hasClients) {
-        _scrollController.jumpTo(0);
-      }
-      _scrollingForward = true;
-    }
-    if (oldWidget.active != widget.active) {
-      if (widget.active) {
-        _startLoop();
-      } else {
-        _timer?.cancel();
-        _timer = null;
-      }
-    }
-  }
-
-  void _startLoop() {
-    _timer?.cancel();
-    _timer = Timer.periodic(const Duration(seconds: 3), (_) {
-      if (!mounted || !widget.active || !_scrollController.hasClients) return;
-      final maxExtent = _scrollController.position.maxScrollExtent;
-      if (maxExtent <= 4) return;
-      final target = _scrollingForward ? maxExtent : 0.0;
-      _scrollingForward = !_scrollingForward;
-      _scrollController.animateTo(
-        target,
-        duration: Duration(
-          milliseconds: (maxExtent * 28).round().clamp(1400, 4800),
-        ),
-        curve: Curves.easeInOut,
-      );
-    });
-  }
-
-  @override
-  void dispose() {
-    _timer?.cancel();
-    _scrollController.dispose();
-    super.dispose();
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return SingleChildScrollView(
-      controller: _scrollController,
-      scrollDirection: Axis.horizontal,
-      physics: const NeverScrollableScrollPhysics(),
-      child: Text(
-        widget.text,
-        maxLines: 1,
-        style: widget.style,
-      ),
     );
   }
 }

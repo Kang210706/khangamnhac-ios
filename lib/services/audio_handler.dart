@@ -9,8 +9,6 @@ import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
 import '../models/music_models.dart';
 import 'dsp_service.dart';
-import 'local_hybrid_audio_proxy.dart';
-import 'youtube_stream_service.dart';
 
 typedef AudioPlayerFactory = AudioPlayer Function();
 
@@ -314,7 +312,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
                 ? AudioSource.uri(proxyUri, tag: tag)
                 : AudioSource.uri(
                     Uri.parse(audioUrl!),
-                    headers: headers ?? YoutubeStreamService.iosPlaybackHeaders,
+                    headers: headers,
                     tag: tag,
                   ));
         tracks.add(track);
@@ -434,20 +432,6 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
         expectedGeneration != null &&
         _recoveredActiveGen == expectedGeneration) {
       return;
-    }
-
-    if (recoverActive) {
-      final activeId = _activeTrack?.id;
-      if (activeId != null && activeId.isNotEmpty) {
-        LocalHybridAudioProxy.instance.invalidateStream(activeId);
-      }
-    } else {
-      final standbyId = _standbyTrackId;
-      if (standbyId != null &&
-          standbyId.isNotEmpty &&
-          standbyId != _activeTrack?.id) {
-        LocalHybridAudioProxy.instance.invalidateStream(standbyId);
-      }
     }
 
     final bool targetIsA = recoverActive ? _isPlayerAActive : !_isPlayerAActive;
@@ -1009,7 +993,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     }
     return AudioSource.uri(
       Uri.parse(audioUrl!),
-      headers: headers ?? YoutubeStreamService.iosPlaybackHeaders,
+      headers: headers,
     );
   }
 
@@ -1177,12 +1161,6 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     }
     if (!(preserveForCrossfade && _activeDeckHasActiveAudio())) {
       _expectingPlay = false;
-      final keepStandbyEarly = preserveStandbyForTrackId &&
-          nextTrackId != null &&
-          isStandbyReadyFor(nextTrackId);
-      LocalHybridAudioProxy.instance.cancelAllExcept(
-        keepStandbyEarly ? nextTrackId : null,
-      );
     }
     return _runSerialized(() async {
       if (_disposed || gen != _openGeneration) return;
@@ -1200,14 +1178,6 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
         _emitPlaying(false);
       }
       _broadcastState();
-      final keepStandby = preserveStandbyForTrackId &&
-          nextTrackId != null &&
-          isStandbyReadyFor(nextTrackId);
-
-      LocalHybridAudioProxy.instance.cancelAllExcept(
-        keepStandby ? nextTrackId : null,
-      );
-
       if (quickFadeOut && _activeDeckHasActiveAudio()) {
         final startVol =
             _activePlayer.volume > 0 ? _activePlayer.volume : restoreVolume;
@@ -1220,6 +1190,10 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
         }
       }
 
+      final keepStandby = preserveStandbyForTrackId &&
+          nextTrackId != null &&
+          _standbyTrackId == nextTrackId &&
+          _standbyReady;
       if (!keepStandby) {
         _standbyTrackId = null;
         _standbyReady = false;
@@ -1511,7 +1485,6 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
 
       if (standbyHit &&
           _standbyPlayer.processingState == ProcessingState.ready) {
-        LocalHybridAudioProxy.instance.cancelAllExcept(track.id);
         final outgoing = _activePlayer;
         _isPlayerAActive = !_isPlayerAActive;
         _standbyTrackId = null;
@@ -2047,7 +2020,6 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     _cancelMidTrackStallTimer();
     _cancelExpectingPlayTimer();
     _expectingPlay = false;
-    LocalHybridAudioProxy.instance.cancelAllExcept(null);
     return _runSerialized(() async {
       if (_disposed || gen != _openGeneration) return;
       await _cancelActiveCrossfade();

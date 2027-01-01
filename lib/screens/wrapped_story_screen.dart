@@ -52,11 +52,11 @@ const List<_SlideThemeSpec> _kSlideThemes = [
   _SlideThemeSpec(
     baseBg: Color(0xFF0E1117),
     accent: Color(0xFF1ED760),
-    secondary: Color(0xFF38BDF8),
+    secondary: Color(0xFFFA2D48),
     stickerBg: Color(0xFFCDF564),
     stickerText: Color(0xFF0E1117),
     glowTopRight: Color(0x3D1ED760),
-    glowBottomLeft: Color(0x3338BDF8),
+    glowBottomLeft: Color(0x33FA2D48),
   ),
   _SlideThemeSpec(
     baseBg: Color(0xFF120E16),
@@ -79,19 +79,19 @@ const List<_SlideThemeSpec> _kSlideThemes = [
   _SlideThemeSpec(
     baseBg: Color(0xFF131116),
     accent: Color(0xFFFF5500),
-    secondary: Color(0xFF38BDF8),
+    secondary: Color(0xFFFA2D48),
     stickerBg: Color(0xFFFF5500),
     stickerText: Color(0xFFFFFFFF),
     glowTopRight: Color(0x40FF5500),
-    glowBottomLeft: Color(0x3838BDF8),
+    glowBottomLeft: Color(0x38FA2D48),
   ),
   _SlideThemeSpec(
     baseBg: Color(0xFF0E1117),
-    accent: Color(0xFF38BDF8),
+    accent: Color(0xFFFA2D48),
     secondary: Color(0xFF1ED760),
     stickerBg: Color(0xFFCDF564),
     stickerText: Color(0xFF0E1117),
-    glowTopRight: Color(0x3D38BDF8),
+    glowTopRight: Color(0x3DFA2D48),
     glowBottomLeft: Color(0x385B2EFF),
   ),
 ];
@@ -1419,7 +1419,7 @@ class _RhythmPersonaCard extends StatelessWidget {
             Flexible(
               child: _TagChip(
                 text: summary.topGenre,
-                fg: const Color(0xFF38BDF8),
+                fg: const Color(0xFFFA2D48),
               ),
             ),
           ],
@@ -1541,7 +1541,7 @@ class _RhythmPersonaCard extends StatelessWidget {
                 style: const TextStyle(
                   fontSize: 11,
                   fontWeight: FontWeight.w700,
-                  color: Color(0xFF38BDF8),
+                  color: Color(0xFFFA2D48),
                 ),
               ),
             ),
@@ -1568,7 +1568,7 @@ class _RhythmPersonaCard extends StatelessWidget {
                         color: isPeak
                             ? const Color(0xFFFF5500)
                             : (sec > 0
-                                ? const Color(0x7338BDF8)
+                                ? const Color(0x73FA2D48)
                                 : Colors.white.withValues(alpha: 0.14)),
                         borderRadius: const BorderRadius.vertical(
                           top: Radius.circular(4),
@@ -1671,7 +1671,7 @@ class _ShareSummaryCard extends StatelessWidget {
                   style: const TextStyle(
                     fontSize: 10.5,
                     fontWeight: FontWeight.w700,
-                    color: Color(0xFF38BDF8),
+                    color: Color(0xFFFA2D48),
                   ),
                 ),
               ],

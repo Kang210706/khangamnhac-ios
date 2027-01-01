@@ -1,7 +1,8 @@
 import '../models/music_models.dart';
+import '../utils/queue_cycle.dart';
 import 'music_api_service.dart';
+import 'rust_music_engine.dart';
 import 'supabase_sync_service.dart';
-import 'youtube_stream_service.dart';
 
 class RecommendationService {
   static final RegExp _vnRegex = RegExp(
@@ -172,8 +173,8 @@ class RecommendationService {
 
     final relatedBatches = await Future.wait(
       seedTracks.map(
-        (seed) => YoutubeStreamService.instance
-            .getRelatedTracks(seed, limit: 8)
+        (seed) => RustMusicEngine.instance
+            .getRelatedQueue(seed, targetSize: 8)
             .catchError((_) => const <Track>[]),
       ),
     );
@@ -373,8 +374,13 @@ class RecommendationService {
     }
 
     if (topTrack != null) {
-      final similar = await YoutubeStreamService.instance
-          .getRelatedTracks(topTrack, limit: 15)
+      final similar = await RustMusicEngine.instance
+          .getRelatedQueue(
+            topTrack,
+            excludeIds: likedSongs.map((t) => t.id).toList(),
+            excludeTitles: likedSongs.map((t) => normalizeQueueTitle(t.title)).toList(),
+            targetSize: 15,
+          )
           .catchError((_) => const <Track>[]);
       if (similar.isNotEmpty) {
         shelves.add(

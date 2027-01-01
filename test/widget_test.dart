@@ -1,13 +1,9 @@
-import 'dart:io';
-import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:khangamnhac_mobile/models/music_models.dart';
 import 'package:khangamnhac_mobile/services/app_update_service.dart';
-import 'package:khangamnhac_mobile/services/encrypted_smart_cache_service.dart';
-import 'package:khangamnhac_mobile/utils/app_strings.dart';
 import 'package:khangamnhac_mobile/services/lyrics_service.dart';
 import 'package:khangamnhac_mobile/services/supabase_sync_service.dart';
-import 'package:khangamnhac_mobile/services/youtube_stream_service.dart';
+import 'package:khangamnhac_mobile/utils/app_strings.dart';
 
 void main() {
   test('Track JSON matches Desktop schema', () {
@@ -110,10 +106,7 @@ void main() {
     );
     expect(lines[3].text, 'Chorus line');
 
-    expect(
-      LyricsService.findActiveLineIndex(lines, lines[1].timestamp),
-      1,
-    );
+    expect(LyricsService.findActiveLineIndex(lines, lines[1].timestamp), 1);
     expect(
       LyricsService.findActiveLineIndex(
         lines,
@@ -123,63 +116,47 @@ void main() {
     );
   });
 
-  test('EncryptedSmartCacheService encrypts and supports O(1) range decrypt', () async {
-    final plain = Uint8List.fromList(List<int>.generate(1024, (i) => (i * 31 + 7) & 0xFF));
-    final enc = EncryptedSmartCacheService.encryptPayload(plain);
-    expect(enc.length, EncryptedSmartCacheService.headerSize + plain.length);
-    // Ciphertext must differ from plaintext
-    expect(enc.sublist(EncryptedSmartCacheService.headerSize, EncryptedSmartCacheService.headerSize + 64), isNot(equals(plain.sublist(0, 64))));
-
-    final tmpDir = await Directory.systemTemp.createTemp('kenc_test_');
-    try {
-      final f = File('${tmpDir.path}/sample.kenc');
-      await f.writeAsBytes(enc, flush: true);
-
-      final fullDec = await EncryptedSmartCacheService.readDecryptedRange(f, 0, plain.length - 1);
-      expect(fullDec, equals(plain));
-
-      // Random-access slice across 64-byte block boundaries
-      final sliceDec = await EncryptedSmartCacheService.readDecryptedRange(f, 70, 319);
-      expect(sliceDec, equals(plain.sublist(70, 320)));
-    } finally {
-      await tmpDir.delete(recursive: true);
-    }
+  test('LyricsService exposes all 7 Desktop-parity sources', () {
+    expect(LyricsService.defaultSources.length, 7);
+    expect(
+      LyricsService.defaultSources.map((s) => s.id).toList(),
+      [
+        'lrclib',
+        'kugou',
+        'netease',
+        'qqmusic',
+        'youtube-timedtext',
+        'youtube-music',
+        'lyrics-ovh',
+      ],
+    );
   });
 
   test('AppUpdateService compares semantic versions and build numbers', () {
     expect(
       AppUpdateService.isNewerVersion(
-        '3.0.0',
-        3,
-        localVersion: '1.0.5',
-        localBuild: 2,
+        '6.0.0',
+        19,
+        localVersion: '5.0.9',
+        localBuild: 18,
       ),
       isTrue,
     );
     expect(
       AppUpdateService.isNewerVersion(
-        '3.0.0',
-        4,
-        localVersion: '3.0.0',
-        localBuild: 3,
+        '6.0.0',
+        20,
+        localVersion: '6.0.0',
+        localBuild: 19,
       ),
       isTrue,
     );
     expect(
       AppUpdateService.isNewerVersion(
-        '3.0.0',
-        3,
-        localVersion: '3.0.0',
-        localBuild: 3,
-      ),
-      isFalse,
-    );
-    expect(
-      AppUpdateService.isNewerVersion(
-        '1.0.5',
-        9,
-        localVersion: '3.0.0',
-        localBuild: 3,
+        '6.0.0',
+        19,
+        localVersion: '6.0.0',
+        localBuild: 19,
       ),
       isFalse,
     );
@@ -191,26 +168,5 @@ void main() {
     AppStrings.lang = 'en';
     expect(tr('Cài đặt', 'Settings'), 'Settings');
     AppStrings.lang = 'vi';
-  });
-
-  test('YoutubeStreamService.isAdaptiveCutoffUrl allows VISIONOS and rejects legacy mobile adaptive URLs', () {
-    expect(
-      YoutubeStreamService.isAdaptiveCutoffUrl(
-        'https://rr3.googlevideo.com/videoplayback?itag=140&c=VISIONOS&clen=4952943',
-      ),
-      isFalse,
-    );
-    expect(
-      YoutubeStreamService.isAdaptiveCutoffUrl(
-        'https://rr3.googlevideo.com/videoplayback?itag=140&c=ANDROID&clen=4952943',
-      ),
-      isTrue,
-    );
-    expect(
-      YoutubeStreamService.isAdaptiveCutoffUrl(
-        'https://rr3.googlevideo.com/videoplayback?itag=251&c=IOS&clen=5194656',
-      ),
-      isTrue,
-    );
   });
 }

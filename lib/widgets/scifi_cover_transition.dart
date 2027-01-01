@@ -27,7 +27,7 @@ class SciFiCoverTransition extends StatefulWidget {
     this.highQuality = true,
     this.laserHeight = 2.5,
     this.direction = 1,
-    this.accentColor = const Color(0xFF38BDF8),
+    this.accentColor = const Color(0xFFFA2D48),
     this.transitionDuration = const Duration(milliseconds: 1300),
     this.compact = false,
     this.lowEndMode,

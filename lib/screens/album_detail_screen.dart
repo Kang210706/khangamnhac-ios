@@ -48,7 +48,7 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
   AlbumSummary? _loadedAlbum;
   bool _isLoading = false;
   Color _dominantColor = const Color(0xFF1D4E6B);
-  Color _vibrantColor = const Color(0xFF38BDF8);
+  Color _vibrantColor = const Color(0xFFFA2D48);
 
   String get _albumId =>
       widget.album?.id ?? widget.offlineAlbum?.albumId ?? '';

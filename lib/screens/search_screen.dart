@@ -121,62 +121,46 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                           ),
                         ),
                         const SizedBox(height: 12),
-                        Container(
-                          padding: const EdgeInsets.all(4),
-                          decoration: BoxDecoration(
-                            color: p.panel,
-                            borderRadius: BorderRadius.circular(14),
-                            border: Border.all(color: p.border, width: 0.8),
-                          ),
-                          child: Row(
-                            children: [
-                              for (final entry in [
-                                ('music', tr('Âm nhạc', 'Music')),
-                                ('podcast', 'Podcast'),
-                              ])
-                                Expanded(
-                                  child: GestureDetector(
-                                    onTap: () {
-                                      HapticFeedback.selectionClick();
-                                      state.setSearchCategory(entry.$1);
-                                    },
-                                    child: AnimatedContainer(
-                                      duration: kMicroDuration,
-                                      curve: kMicroCurve,
-                                      padding: const EdgeInsets.symmetric(
-                                        vertical: 8,
-                                      ),
-                                      decoration: BoxDecoration(
-                                        color: state.searchCategory == entry.$1
-                                            ? p.accent.withValues(alpha: 0.16)
-                                            : Colors.transparent,
-                                        borderRadius: BorderRadius.circular(10),
-                                        border: Border.all(
-                                          color: state.searchCategory == entry.$1
-                                              ? p.accent.withValues(alpha: 0.42)
-                                              : Colors.transparent,
-                                          width: 0.8,
-                                        ),
-                                      ),
-                                      child: Center(
-                                        child: Text(
-                                          entry.$2,
-                                          style: TextStyle(
-                                            fontSize: 13,
-                                            fontWeight:
-                                                state.searchCategory == entry.$1
-                                                    ? FontWeight.w700
-                                                    : FontWeight.w500,
-                                            color: state.searchCategory == entry.$1
-                                                ? p.accent
-                                                : p.textSecondary,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
+                        SizedBox(
+                          width: double.infinity,
+                          child: CupertinoSlidingSegmentedControl<String>(
+                            groupValue: state.searchCategory,
+                            backgroundColor: p.panel,
+                            thumbColor: p.cardHover,
+                            children: {
+                              'music': Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 6),
+                                child: Text(
+                                  tr('Âm nhạc', 'Music'),
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: state.searchCategory == 'music'
+                                        ? FontWeight.w600
+                                        : FontWeight.w500,
+                                    color: p.textPrimary,
                                   ),
                                 ),
-                            ],
+                              ),
+                              'podcast': Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 6),
+                                child: Text(
+                                  'Podcast',
+                                  style: TextStyle(
+                                    fontSize: 13.5,
+                                    fontWeight: state.searchCategory == 'podcast'
+                                        ? FontWeight.w600
+                                        : FontWeight.w500,
+                                    color: p.textPrimary,
+                                  ),
+                                ),
+                              ),
+                            },
+                            onValueChanged: (v) {
+                              if (v != null) {
+                                HapticFeedback.selectionClick();
+                                state.setSearchCategory(v);
+                              }
+                            },
                           ),
                         ),
                         if (state.searchCategory == 'music' &&

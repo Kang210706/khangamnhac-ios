@@ -7,18 +7,18 @@ class AppleTypography {
 
   static TextStyle largeTitle(Color color) => TextStyle(
         fontFamily: displayFont,
-        fontSize: 30,
+        fontSize: 32,
         fontWeight: FontWeight.w800,
-        letterSpacing: -0.7,
-        height: 1.12,
+        letterSpacing: -0.8,
+        height: 1.1,
         color: color,
       );
 
   static TextStyle sectionTitle(Color color) => TextStyle(
         fontFamily: displayFont,
-        fontSize: 19.5,
+        fontSize: 20,
         fontWeight: FontWeight.w700,
-        letterSpacing: -0.4,
+        letterSpacing: -0.45,
         color: color,
       );
 
@@ -43,7 +43,7 @@ class AppleTypography {
         fontSize: 17,
         fontWeight: FontWeight.w500,
         letterSpacing: -0.2,
-        color: Colors.white.withValues(alpha: 0.65),
+        color: Colors.white.withValues(alpha: 0.68),
       );
 
   static TextStyle tabularTime(Color color) => TextStyle(
@@ -91,54 +91,56 @@ class KhangPalette extends ThemeExtension<KhangPalette> {
     required this.chipInactiveBg,
   });
 
+  /// Apple Music Obsidian (OLED True Black + #FA2D48).
   static final KhangPalette dark = KhangPalette(
     isLight: false,
-    canvas: const Color(0xFF07080C),
-    panel: const Color(0xFF10131B),
-    card: const Color(0xFF151923),
-    cardHover: const Color(0xFF1B202C),
-    glassSurface: const Color(0xF210131B),
-    border: Colors.white.withValues(alpha: 0.08),
-    borderGlow: const Color(0xFF38BDF8).withValues(alpha: 0.42),
-    textPrimary: const Color(0xFFF5F6FA),
-    textSecondary: const Color(0xFF939BAE),
-    accent: const Color(0xFF38BDF8),
-    accentContrast: const Color(0xFF05080D),
-    chipActiveBg: const Color(0xFFF5F6FA),
-    chipActiveFg: const Color(0xFF07080C),
-    chipInactiveBg: const Color(0xFF151923),
+    canvas: const Color(0xFF000000),
+    panel: const Color(0xFF1C1C1E),
+    card: const Color(0xFF1C1C1E),
+    cardHover: const Color(0xFF2C2C2E),
+    glassSurface: const Color(0xEB1C1C1E),
+    border: Colors.white.withValues(alpha: 0.09),
+    borderGlow: const Color(0xFFFA2D48).withValues(alpha: 0.38),
+    textPrimary: const Color(0xFFFFFFFF),
+    textSecondary: const Color(0xFF8E8E93),
+    accent: const Color(0xFFFA2D48),
+    accentContrast: const Color(0xFFFFFFFF),
+    chipActiveBg: const Color(0xFFFA2D48),
+    chipActiveFg: const Color(0xFFFFFFFF),
+    chipInactiveBg: const Color(0xFF1C1C1E),
   );
 
+  /// Apple Music Light (Clean White + #F2F2F7 + #FA2D48).
   static final KhangPalette light = KhangPalette(
     isLight: true,
-    canvas: const Color(0xFFF4F5F8),
-    panel: const Color(0xFFFFFFFF),
-    card: const Color(0xFFECEEF3),
-    cardHover: const Color(0xFFE2E6EE),
-    glassSurface: const Color(0xF5FFFFFF),
-    border: Colors.black.withValues(alpha: 0.075),
-    borderGlow: const Color(0xFF0284C7).withValues(alpha: 0.45),
-    textPrimary: const Color(0xFF0F141E),
-    textSecondary: const Color(0xFF60697A),
-    accent: const Color(0xFF0284C7),
+    canvas: const Color(0xFFFFFFFF),
+    panel: const Color(0xFFF2F2F7),
+    card: const Color(0xFFF2F2F7),
+    cardHover: const Color(0xFFE5E5EA),
+    glassSurface: const Color(0xF0F9F9FB),
+    border: Colors.black.withValues(alpha: 0.08),
+    borderGlow: const Color(0xFFFA2D48).withValues(alpha: 0.38),
+    textPrimary: const Color(0xFF000000),
+    textSecondary: const Color(0xFF6C6C70),
+    accent: const Color(0xFFFA2D48),
     accentContrast: const Color(0xFFFFFFFF),
-    chipActiveBg: const Color(0xFF0F141E),
+    chipActiveBg: const Color(0xFFFA2D48),
     chipActiveFg: const Color(0xFFFFFFFF),
-    chipInactiveBg: const Color(0xFFE6E9F0),
+    chipInactiveBg: const Color(0xFFF2F2F7),
   );
 
   List<BoxShadow> get softCardShadows => isLight
       ? [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.04),
+            color: Colors.black.withValues(alpha: 0.05),
             blurRadius: 10,
             offset: const Offset(0, 3),
           ),
         ]
       : [
           BoxShadow(
-            color: Colors.black.withValues(alpha: 0.22),
-            blurRadius: 10,
+            color: Colors.black.withValues(alpha: 0.28),
+            blurRadius: 12,
             offset: const Offset(0, 4),
           ),
         ];
@@ -147,9 +149,9 @@ class KhangPalette extends ThemeExtension<KhangPalette> {
 
   List<BoxShadow> get accentGlowShadows => [
         BoxShadow(
-          color: Colors.black.withValues(alpha: isLight ? 0.08 : 0.22),
-          blurRadius: 8,
-          offset: const Offset(0, 2),
+          color: accent.withValues(alpha: isLight ? 0.22 : 0.28),
+          blurRadius: 10,
+          offset: const Offset(0, 3),
         ),
       ];
 
@@ -157,16 +159,16 @@ class KhangPalette extends ThemeExtension<KhangPalette> {
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
         colors: isLight
-            ? const [Color(0xFFFFFFFF), Color(0xFFF7F9FC)]
-            : const [Color(0xFF151923), Color(0xFF10131B)],
+            ? const [Color(0xFFF2F2F7), Color(0xFFF2F2F7)]
+            : const [Color(0xFF1C1C1E), Color(0xFF1C1C1E)],
       );
 
   LinearGradient get hoverCardGradient => LinearGradient(
         begin: Alignment.topLeft,
         end: Alignment.bottomRight,
         colors: isLight
-            ? const [Color(0xFFFFFFFF), Color(0xFFEFF5FC)]
-            : const [Color(0xFF1C2230), Color(0xFF141824)],
+            ? const [Color(0xFFE5E5EA), Color(0xFFE5E5EA)]
+            : const [Color(0xFF2C2C2E), Color(0xFF2C2C2E)],
       );
 
   @override
@@ -244,10 +246,17 @@ class AppTheme {
       brightness: brightness,
       fontFamily: AppleTypography.textFont,
       scaffoldBackgroundColor: p.canvas,
+      pageTransitionsTheme: const PageTransitionsTheme(
+        builders: {
+          TargetPlatform.iOS: CupertinoPageTransitionsBuilder(),
+          TargetPlatform.android: CupertinoPageTransitionsBuilder(),
+        },
+      ),
       cupertinoOverrideTheme: CupertinoThemeData(
         brightness: brightness,
         primaryColor: p.accent,
         scaffoldBackgroundColor: p.canvas,
+        barBackgroundColor: p.glassSurface,
         textTheme: CupertinoTextThemeData(
           textStyle: TextStyle(
             fontFamily: AppleTypography.textFont,
@@ -261,7 +270,7 @@ class AppTheme {
         onPrimary: p.accentContrast,
         secondary: p.accent,
         onSecondary: p.accentContrast,
-        error: const Color(0xFFEF4444),
+        error: const Color(0xFFFF453A),
         onError: Colors.white,
         surface: p.panel,
         onSurface: p.textPrimary,

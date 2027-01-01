@@ -14,27 +14,22 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/music_models.dart';
 import '../services/album_download_service.dart';
 import '../services/audio_handler.dart';
-import '../services/auto_radio_service.dart';
-import '../services/backup_stream_service.dart';
 import '../services/dsp_service.dart';
-import '../services/encrypted_smart_cache_service.dart';
-import '../services/head_cache_service.dart';
 import '../services/hive_cache_service.dart';
-import '../services/hybrid_music_resolver.dart';
-import '../services/local_hybrid_audio_proxy.dart';
 import '../services/lyrics_service.dart';
 import '../services/music_api_service.dart';
 import '../services/offline_download_service.dart';
 import '../services/playlist_import_service.dart';
-import '../services/progressive_audio_cache_service.dart';
 import '../services/recommendation_service.dart';
+import '../services/rust_core_bridge.dart';
+import '../services/rust_music_engine.dart';
 import '../services/sleep_timer_service.dart';
 import '../utils/app_strings.dart';
 import '../services/soundcloud_service.dart';
 import '../services/sponsorblock_service.dart';
 import '../services/supabase_sync_service.dart';
-import '../services/youtube_stream_service.dart';
 import '../utils/privacy_legal_texts.dart';
+import '../utils/queue_cycle.dart';
 import '../utils/search_matcher.dart';
 
 final appStateProvider = ChangeNotifierProvider<AppState>((ref) {
@@ -262,6 +257,12 @@ class AppState extends ChangeNotifier {
   bool _isLoadingRadioQueue = false;
   bool _disposed = false;
   final Set<String> _sessionPlayedIds = {};
+  final Set<String> _currentCycleIds = {};
+  final Set<String> _currentCycleTitles = {};
+  final Set<String> _dismissedTrackIds = {};
+  final Set<String> _dismissedTitles = {};
+  List<LyricsSourceConfig> _lyricsSources =
+      List<LyricsSourceConfig>.from(LyricsService.defaultSources);
   final SleepTimerService _sleepTimer = SleepTimerService();
 
   AppState({required this.audioHandler}) {
@@ -287,6 +288,7 @@ class AppState extends ChangeNotifier {
   bool get backupStreamEnabled => _backupStreamEnabled;
   bool get lowEndMode => _lowEndMode;
   DspConfig get dspConfig => DspService.instance.config;
+  List<LyricsSourceConfig> get lyricsSources => List.unmodifiable(_lyricsSources);
   String? get userAvatarPath => _userAvatarPath;
   String get searchCategory => _searchCategory;
   List<Track> get searchPodcasts => _searchPodcasts;
@@ -585,13 +587,14 @@ class AppState extends ChangeNotifier {
   Future<void> _loadLocalState() async {
     await DspService.instance.loadSavedConfig();
     unawaited(DspService.instance.applyToCurrentSession());
-    await Future.wait([
-      EncryptedSmartCacheService.instance.init(),
-      ProgressiveAudioCacheService.instance.init(),
-      HeadCacheService.init(),
-    ]);
-    unawaited(YoutubeStreamService.instance.warmCdnConnections());
-    unawaited(SoundCloudService.getClientId());
+    _lyricsSources = await LyricsService.loadSources();
+    unawaited(RustCoreBridge.instance.ensureStarted().then((ok) {
+      if (ok) {
+        unawaited(
+          RustMusicEngine.instance.setBackupStreamEnabled(_backupStreamEnabled),
+        );
+      }
+    }));
     final prefs = await SharedPreferences.getInstance();
     _isLightTheme = prefs.getString(_kThemeKey) == 'light';
     final savedLang = prefs.getString(_kLanguageCodeKey);
@@ -607,7 +610,6 @@ class AppState extends ChangeNotifier {
     _autoplayRadioEnabled = prefs.getBool(_kAutoplayRadioKey) ?? true;
     _dynamicPlayerBgEnabled = prefs.getBool(_kDynamicPlayerBgKey) ?? true;
     _backupStreamEnabled = prefs.getBool(_kBackupStreamKey) ?? true;
-    BackupStreamService.enabled = _backupStreamEnabled;
     _lowEndMode = prefs.getBool(_kLowEndModeKey) ?? false;
     _applyLowEndTuning(_lowEndMode);
     _settingsUpdatedAt = prefs.getInt(_kSettingsUpdatedAtKey) ?? 0;
@@ -1169,7 +1171,6 @@ class AppState extends ChangeNotifier {
   }
 
   void _applyLowEndTuning(bool enabled) {
-    YoutubeStreamService.lowEndMode = enabled;
     try {
       PaintingBinding.instance.imageCache.maximumSize = enabled ? 40 : 100;
       PaintingBinding.instance.imageCache.maximumSizeBytes =
@@ -1192,12 +1193,7 @@ class AppState extends ChangeNotifier {
         ..._homeShelves.first.tracks.take(1),
     ];
     for (final track in candidates.take(1)) {
-      try {
-        await HybridMusicResolver.resolve(
-          track: track,
-          countForCircuit: false,
-        );
-      } catch (_) {}
+      unawaited(RustMusicEngine.instance.preload(track));
     }
   }
 
@@ -1440,7 +1436,7 @@ class AppState extends ChangeNotifier {
     }
     _isSearching = true;
     notifyListeners();
-    _searchDebounce = Timer(const Duration(milliseconds: 180), () {
+    _searchDebounce = Timer(const Duration(milliseconds: 420), () {
       unawaited(_fetchAutocomplete(query));
       unawaited(performSearch(query));
     });
@@ -1531,25 +1527,8 @@ class AppState extends ChangeNotifier {
           if (_searchQuery.trim() != trimmed || mySeq != _searchRequestSeq) {
             return;
           }
-          final rankedMain = [...latestMainTracks];
-          final topIndex = <String, int>{};
-          for (var i = 0; i < rankedMain.length && i < 5; i++) {
-            topIndex[rankedMain[i].id] = i;
-          }
-          rankedMain.sort((a, b) {
-            final bonusA = topIndex.containsKey(a.id)
-                ? 35 - topIndex[a.id]! * 5
-                : 0;
-            final bonusB = topIndex.containsKey(b.id)
-                ? 35 - topIndex[b.id]! * 5
-                : 0;
-            final scoreA =
-                SearchMatcher.scoreTrackRelevance(a, trimmed) + bonusA;
-            final scoreB =
-                SearchMatcher.scoreTrackRelevance(b, trimmed) + bonusB;
-            return scoreB.compareTo(scoreA);
-          });
-
+          // Desktop 1:1 rule: trust Rust 3-tier Official Artist ranking verbatim.
+          final rankedMain = latestMainTracks;
           final rankedSc = [...latestScTracks]..sort(
               (a, b) => SearchMatcher.scoreTrackRelevance(b, trimmed)
                   .compareTo(SearchMatcher.scoreTrackRelevance(a, trimmed)),
@@ -1597,23 +1576,9 @@ class AppState extends ChangeNotifier {
 
         await Future.wait([pMain, pSc]);
         publish(done: true);
-        unawaited(() async {
-          for (final t in _searchTracks.take(2)) {
-            if (mySeq != _searchRequestSeq) return;
-            try {
-              await HybridMusicResolver.resolve(
-                track: t,
-                countForCircuit: false,
-              );
-            } catch (_) {}
-          }
-          for (final t in _searchTracks.take(2)) {
-            if (mySeq != _searchRequestSeq) return;
-            try {
-              await HeadCacheService.cacheHeadForTrack(t);
-            } catch (_) {}
-          }
-        }());
+        if (_searchTracks.isNotEmpty && mySeq == _searchRequestSeq) {
+          unawaited(RustMusicEngine.instance.preload(_searchTracks.first));
+        }
       }
     } finally {
       if (mySeq == _searchRequestSeq) {
@@ -1661,21 +1626,26 @@ class AppState extends ChangeNotifier {
     await _appendInfiniteRadioTracks(seed, targetCount: 18, force: true);
   }
 
+  void _recordCycleTracks(List<Track> tracks) {
+    for (final t in tracks) {
+      addWithCap(_currentCycleIds, t.id);
+      final norm = normalizeQueueTitle(t.title);
+      if (norm.isNotEmpty) addWithCap(_currentCycleTitles, norm);
+    }
+  }
+
   Future<void> _ensureInfiniteQueue(Track seedTrack) async {
     if (!_autoplayRadioEnabled) return;
     final idx = _queue.indexWhere((t) => t.id == seedTrack.id);
     final remainingAfter = idx >= 0 ? (_queue.length - 1 - idx) : 0;
-    if (remainingAfter >= 5) return;
-    final targetCount = _queue.length <= 2 ? 20 : 18;
-    await _appendInfiniteRadioTracks(
-      _queue.length > 2 ? _queue.last : seedTrack,
-      targetCount: targetCount,
-    );
+    // Desktop 1:1 QueueCycle rule: only replenish when queue is genuinely empty (remaining == 0).
+    if (remainingAfter > 0) return;
+    await _appendInfiniteRadioTracks(seedTrack, targetCount: 18);
   }
 
   Future<void> _appendInfiniteRadioTracks(
     Track seedTrack, {
-    int targetCount = 20,
+    int targetCount = 18,
     bool force = false,
   }) async {
     if (_isLoadingRadioQueue) return;
@@ -1684,32 +1654,69 @@ class AppState extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final excluded = <String>{
+      final excludeIdSet = <String>{
+        seedTrack.id,
         ..._sessionPlayedIds,
+        ..._dismissedTrackIds,
+        ..._currentCycleIds,
         ..._queue.map((t) => t.id),
       };
-      final excludedTitles = <String>{
-        ..._history.take(40).map((t) => DuplicateTrackGuard.normalizeTitle(t.title)),
-        ..._queue.map((t) => DuplicateTrackGuard.normalizeTitle(t.title)),
-      };
-      final trendingPool = _homeShelves.expand((s) => s.tracks).toList();
-      final additions = await AutoRadioService.fetchMoreTracks(
-        seedTrack: seedTrack,
-        excludedIds: excluded,
-        excludedNormalizedTitles: excludedTitles,
-        listeningHistory: _history.take(20).toList(),
-        trendingFallbackPool: trendingPool,
-        count: targetCount,
+      final excludeTitleSet = <String>{
+        normalizeQueueTitle(seedTrack.title),
+        ..._dismissedTitles,
+        ..._currentCycleTitles,
+        ..._history.take(20).map((t) => normalizeQueueTitle(t.title)),
+        ..._queue.map((t) => normalizeQueueTitle(t.title)),
+      }..remove('');
+
+      final targetLang = detectTrackLanguage(
+        title: seedTrack.title,
+        artist: seedTrack.artist,
+        album: seedTrack.album,
+        genre: seedTrack.genre,
       );
-      if (additions.isNotEmpty) {
-        final currentIds = _queue.map((t) => t.id).toSet();
-        final fresh =
-            additions.where((t) => !currentIds.contains(t.id)).toList();
-        if (fresh.isNotEmpty) {
-          _queue = [..._queue, ...fresh];
-          notifyListeners();
-          _schedulePredictivePrefetch();
+      final currentArtist = primaryArtistKey(seedTrack.artist);
+      final sameLangHistory = _history.where((h) =>
+          detectTrackLanguage(
+            title: h.title,
+            artist: h.artist,
+            album: h.album,
+            genre: h.genre,
+          ) ==
+          targetLang);
+
+      final tasteSeeds = <Map<String, String>>[];
+      final seenArtists = <String>{currentArtist};
+      tasteSeeds.add({'title': seedTrack.title, 'artist': seedTrack.artist});
+      for (final h in sameLangHistory) {
+        final aKey = primaryArtistKey(h.artist);
+        if (seenArtists.add(aKey)) {
+          tasteSeeds.add({'artist': h.artist.split(',').first.trim()});
+          if (tasteSeeds.length >= 4) break;
         }
+      }
+
+      final rawAdditions = await RustMusicEngine.instance.getRelatedQueue(
+        seedTrack,
+        tasteSeeds: tasteSeeds,
+        excludeIds: excludeIdSet.toList(),
+        excludeTitles: excludeTitleSet.toList(),
+        targetSize: targetCount,
+      );
+
+      final fresh = filterNonOverlappingNextCycle(
+        rawAdditions,
+        excludeIdSet,
+        excludeTitleSet,
+        normalizeQueueTitle,
+        limit: targetCount,
+      );
+
+      if (fresh.isNotEmpty) {
+        _recordCycleTracks(fresh);
+        _queue = [..._queue, ...fresh];
+        notifyListeners();
+        _schedulePredictivePrefetch();
       }
     } finally {
       _isLoadingRadioQueue = false;
@@ -1785,15 +1792,9 @@ class AppState extends ChangeNotifier {
     }
     final cancelToken = CancelToken();
     _activeResolveCancelToken = cancelToken;
-    ProgressiveAudioCacheService.instance.cancelAllExcept(track.id);
-    LocalHybridAudioProxy.instance.cancelAllExcept(track.id);
-
     _recoveringRequestId = null;
     if (!forceRefreshStream) {
       _retryStageByTrackId.remove(track.id);
-      if (isManualSwitch) {
-        YoutubeStreamService.instance.resetCircuitForManualPlay();
-      }
     }
 
     final int prevIdx = _currentTrack != null
@@ -1802,14 +1803,24 @@ class AppState extends ChangeNotifier {
     final queueChanged = contextQueue != null && contextQueue.isNotEmpty;
     if (queueChanged) {
       _queue = List<Track>.from(contextQueue);
-    } else if (!_queue.any((t) => t.id == track.id)) {
-      _queue = [track, ..._queue];
+      _currentCycleIds.clear();
+      _currentCycleTitles.clear();
+      _recordCycleTracks(_queue);
+    } else {
+      final hit = advanceOrDetectQueueHit(_queue, track.id);
+      if (hit.hit) {
+        _recordCycleTracks(hit.skippedAndPlayed);
+        // Preserve the existing queue order intact without regenerating duplicates.
+      } else {
+        _queue = [track, ..._queue];
+        _recordCycleTracks([track]);
+      }
     }
 
-    _trackTransitionDurationMs = 1150;
+    _trackTransitionDurationMs = 950;
     _bannerTransitionTriggered = false;
     _bannerTargetTrack = null;
-    _bannerTransitionDurationMs = 1150;
+    _bannerTransitionDurationMs = 950;
     if (transitionDirection != null) {
       _trackTransitionDirection = transitionDirection;
     } else if (prevIdx >= 0) {
@@ -1826,17 +1837,10 @@ class AppState extends ChangeNotifier {
     final localPath = !forceRefreshStream
         ? OfflineDownloadService.getLocalPathIfExists(track.id)
         : null;
-    final instantCachedUrl = (!forceRefreshStream &&
-            !preferMuxed &&
-            localPath == null &&
-            !standbyHit)
-        ? YoutubeStreamService.instance.getCachedAudioUrlSync(track)
-        : null;
 
     _currentTrack = track;
     _sessionPlayedIds.add(track.id);
-    _isLoadingStream =
-        !standbyHit && localPath == null && instantCachedUrl == null;
+    _isLoadingStream = !standbyHit && localPath == null;
     _isBuffering = !standbyHit && localPath == null;
     _position = initialPosition ?? Duration.zero;
     _resolvedStreamDurationSec = 0;
@@ -1926,12 +1930,11 @@ class AppState extends ChangeNotifier {
         _isBuffering = true;
         notifyListeners();
       }
-      Future<HybridResolvedSource?>? concurrentResolveFuture;
+      Future<RustStreamMeta?>? concurrentResolveFuture;
       if (!effectiveStandbyHit && localPath == null) {
-        concurrentResolveFuture = HybridMusicResolver.resolve(
-          track: track,
+        concurrentResolveFuture = RustMusicEngine.instance.resolveStream(
+          track,
           forceRefresh: forceRefreshStream,
-          preferMuxed: preferMuxed,
           cancelToken: _activeResolveCancelToken,
         );
         // Prevent unhandled error if this request is superseded before awaiting.
@@ -1999,17 +2002,16 @@ class AppState extends ChangeNotifier {
         }
       } else {
         final resolved = await (concurrentResolveFuture ??
-            HybridMusicResolver.resolve(
-              track: track,
+            RustMusicEngine.instance.resolveStream(
+              track,
               forceRefresh: forceRefreshStream,
-              preferMuxed: preferMuxed,
               cancelToken: _activeResolveCancelToken,
             ));
         if (currentRequestId != _playRequestId ||
             currentSession != _playbackSessionId) {
           return;
         }
-        if (resolved == null || !resolved.isValid) {
+        if (resolved == null) {
           _isLoadingStream = false;
           _isBuffering = false;
           _isPlaying = false;
@@ -2038,26 +2040,17 @@ class AppState extends ChangeNotifier {
             return;
           }
         }
-        if (resolved.durationSeconds > 0) {
-          _resolvedStreamDurationSec = resolved.durationSeconds;
-          _duration = Duration(seconds: resolved.durationSeconds);
-        }
         await audioHandler.loadAndPlay(
           track: track,
-          audioUrl: resolved.url,
-          proxyUri: resolved.proxyUri,
-          localFilePath: resolved.localFilePath,
-          headers: resolved.headers,
+          proxyUri: resolved.streamUri,
           sourceLabel: resolved.source,
-          resolvedMs: resolved.resolvedMs,
+          resolvedMs: 0,
           crossfadeEnabled: _crossfadeEnabled,
           crossfadeSeconds: _crossfadeDuration,
           normalizeVolume: _normalizeVolume,
           isManualSwitch: isManualSwitch,
           initialPosition: initialPosition,
-          expectedDurationSeconds: resolved.durationSeconds > 0
-              ? resolved.durationSeconds
-              : track.duration,
+          expectedDurationSeconds: track.duration,
         );
         if (currentRequestId != _playRequestId ||
             currentSession != _playbackSessionId) {
@@ -2089,7 +2082,8 @@ class AppState extends ChangeNotifier {
     Track track,
     int requestId,
   ) async {
-    final videoId = YoutubeStreamService.instance.getCachedVideoIdSync(track);
+    final rawId = track.id.startsWith('yt-') ? track.id.substring(3) : track.id;
+    final videoId = RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(rawId) ? rawId : null;
     if (videoId == null || videoId.isEmpty) return;
     final segments = await SponsorBlockService.fetchSegments(videoId);
     if (requestId != _playRequestId ||
@@ -2236,47 +2230,21 @@ class AppState extends ChangeNotifier {
         final offlinePath = OfflineDownloadService.getLocalPathIfExists(next.id);
         if (offlinePath != null && File(offlinePath).existsSync()) {
           if (nextTrack?.id != next.id) return false;
-          final knownDur =
-              YoutubeStreamService.instance.getDurationSecondsForTrackSync(next);
           return await audioHandler.preloadStandby(
             track: next,
             localFilePath: offlinePath,
-            expectedDurationSeconds: knownDur > 0 ? knownDur : next.duration,
+            expectedDurationSeconds: next.duration,
           );
         }
 
-        final file =
-            await ProgressiveAudioCacheService.instance.prefetchTrack(next);
-        if (nextTrack?.id != next.id) return false;
-        if (file != null && file.existsSync()) {
-          final knownDur =
-              YoutubeStreamService.instance.getDurationSecondsForTrackSync(next);
-          return await audioHandler.preloadStandby(
-            track: next,
-            localFilePath: file.path,
-            expectedDurationSeconds: knownDur > 0 ? knownDur : next.duration,
-          );
-        }
-
-        final resolved = await HybridMusicResolver.resolve(
-          track: next,
-          countForCircuit: false,
-        );
-        if (nextTrack?.id != next.id ||
-            resolved == null ||
-            !resolved.isValid) {
+        final resolved = await RustMusicEngine.instance.resolveStream(next);
+        if (nextTrack?.id != next.id || resolved == null) {
           return false;
         }
-        final knownDur = resolved.durationSeconds > 0
-            ? resolved.durationSeconds
-            : YoutubeStreamService.instance.getDurationSecondsForTrackSync(next);
         return await audioHandler.preloadStandby(
           track: next,
-          localFilePath: resolved.localFilePath,
-          proxyUri: resolved.proxyUri,
-          audioUrl: resolved.url,
-          headers: resolved.headers,
-          expectedDurationSeconds: knownDur > 0 ? knownDur : next.duration,
+          proxyUri: resolved.streamUri,
+          expectedDurationSeconds: next.duration,
         );
       } catch (_) {
         return false;
@@ -2307,13 +2275,12 @@ class AppState extends ChangeNotifier {
     _recoveringRequestId = null;
     if (isManual) {
       _retryStageByTrackId.remove(next.id);
-      YoutubeStreamService.instance.resetCircuitForManualPlay();
     }
 
     audioHandler.beginBackgroundTransition();
     try {
-      final resolved = await HybridMusicResolver.resolve(
-        track: next,
+      final resolved = await RustMusicEngine.instance.resolveStream(
+        next,
         cancelToken: cancelToken,
       );
       if (currentRequestId != _playRequestId ||
@@ -2321,7 +2288,7 @@ class AppState extends ChangeNotifier {
           _sleepTimer.state.isFadingOut) {
         return;
       }
-      if (resolved == null || !resolved.isValid) {
+      if (resolved == null) {
         await playTrack(
           next,
           contextQueue: _queue,
@@ -2331,14 +2298,10 @@ class AppState extends ChangeNotifier {
         return;
       }
 
-      final resolvedExpectedDur =
-          resolved.durationSeconds > 0 ? resolved.durationSeconds : next.duration;
+      final resolvedExpectedDur = next.duration;
       final succeeded = await audioHandler.beginTrueCrossfade(
         track: next,
-        audioUrl: resolved.url,
-        proxyUri: resolved.proxyUri,
-        localFilePath: resolved.localFilePath,
-        headers: resolved.headers,
+        proxyUri: resolved.streamUri,
         crossfadeSeconds: _crossfadeDuration,
         normalizeVolume: _normalizeVolume,
         isManualSwitch: isManual,
@@ -2353,13 +2316,13 @@ class AppState extends ChangeNotifier {
           _trackTransitionDurationMs =
               (!isManual && _crossfadeEnabled && _crossfadeDuration > 0)
                   ? (_crossfadeDuration * 1000).clamp(1500, 12000)
-                  : 1150;
+                  : 950;
           _bannerTransitionTriggered = false;
           _bannerTargetTrack = null;
           _queuedShuffleNextId = null;
           _currentTrack = next;
           _position = Duration.zero;
-          _resolvedStreamDurationSec = resolved.durationSeconds;
+          _resolvedStreamDurationSec = 0;
           _duration = resolvedExpectedDur > 0
               ? Duration(seconds: resolvedExpectedDur)
               : Duration.zero;
@@ -2438,103 +2401,14 @@ class AppState extends ChangeNotifier {
 
       if (stage == 0) {
         _retryStageByTrackId[track.id] = 1;
-        final vid = YoutubeStreamService.instance.getCachedVideoIdSync(track);
-        final streamKey = vid ?? track.id;
-        final smartKey = EncryptedSmartCacheService.instance.smartKeyForTrack(
-          track,
-          resolvedVideoId: vid,
-        );
-        LocalHybridAudioProxy.instance.invalidateStream(streamKey);
-        if (streamKey != track.id) {
-          LocalHybridAudioProxy.instance.invalidateStream(track.id);
-        }
-        await Future.wait([
-          YoutubeStreamService.instance.invalidateTrackCache(track),
-          ProgressiveAudioCacheService.instance.invalidate(streamKey),
-          HeadCacheService.invalidate(streamKey),
-          EncryptedSmartCacheService.instance.invalidateKey(smartKey),
-        ]);
-        if (currentRequestId != _playRequestId ||
-            _currentTrack?.id != track.id) {
-          return;
-        }
         await playTrack(
           track,
           contextQueue: _queue,
           forceRefreshStream: true,
-          preferMuxed: true,
           initialPosition: resumePosition,
           transitionDirection: _trackTransitionDirection,
         );
         return;
-      }
-
-      if (stage == 1) {
-        _retryStageByTrackId[track.id] = 2;
-        try {
-          final vid = YoutubeStreamService.instance.getCachedVideoIdSync(track) ??
-              await YoutubeStreamService.instance.resolveVideoId(track);
-          if (currentRequestId != _playRequestId ||
-              _currentTrack?.id != track.id) {
-            return;
-          }
-          final backup = await BackupStreamService.resolveBackupStream(
-            track,
-            videoId: vid,
-          );
-          if (currentRequestId != _playRequestId ||
-              _currentTrack?.id != track.id) {
-            return;
-          }
-          if (backup != null &&
-              (backup.proxyUri != null || backup.url.isNotEmpty)) {
-            await audioHandler.stopForSwitch(
-              preserveForCrossfade: false,
-              preserveStandbyForTrackId: false,
-              nextTrackId: track.id,
-              restoreVolume: _normalizeVolume ? 0.85 : 1.0,
-            );
-            if (currentRequestId != _playRequestId ||
-                _currentTrack?.id != track.id) {
-              return;
-            }
-            // Advance request/session and clear _recoveringRequestId before loadAndPlay
-            // so callback-based or thrown Stage 1 failures always reach Stage 2.
-            final int stage1RequestId = ++_playRequestId;
-            ++_playbackSessionId;
-            _recoveringRequestId = null;
-            try {
-              await audioHandler.loadAndPlay(
-                track: track,
-                audioUrl: backup.proxyUri != null ? null : backup.url,
-                proxyUri: backup.proxyUri,
-                headers: backup.headers,
-                sourceLabel: backup.proxyUri != null
-                    ? backup.source
-                    : 'BACKUP_${backup.source}',
-                crossfadeEnabled: _crossfadeEnabled,
-                crossfadeSeconds: _crossfadeDuration,
-                normalizeVolume: _normalizeVolume,
-                isManualSwitch: true,
-                initialPosition: resumePosition,
-                expectedDurationSeconds: expectedDurationSeconds,
-              );
-              return;
-            } catch (_) {
-              if (stage1RequestId != _playRequestId ||
-                  _currentTrack?.id != track.id) {
-                return;
-              }
-              activeRecoveryId = stage1RequestId;
-              _recoveringRequestId = stage1RequestId;
-            }
-          }
-        } catch (_) {
-          if (currentRequestId != _playRequestId ||
-              _currentTrack?.id != track.id) {
-            return;
-          }
-        }
       }
 
       final int terminalRequestId = _playRequestId;
@@ -2578,37 +2452,18 @@ class AppState extends ChangeNotifier {
           final localOffline = OfflineDownloadService.getLocalPathIfExists(
             track.id,
           );
-          final cachedVid = YoutubeStreamService.instance.getCachedVideoIdSync(
-            track,
-          );
-          final cachedProg = cachedVid != null
-              ? ProgressiveAudioCacheService.instance
-                  .getCachedFileSync(cachedVid)
-                  ?.path
-              : null;
-          final localPath = (localOffline != null && File(localOffline).existsSync())
-              ? localOffline
-              : (cachedProg != null && File(cachedProg).existsSync()
-                  ? cachedProg
-                  : null);
-          if (localPath != null) {
+          if (localOffline != null && File(localOffline).existsSync()) {
             appended = await audioHandler.appendTrackToHardwareQueue(
               track: track,
-              localFilePath: localPath,
+              localFilePath: localOffline,
             );
           } else {
-            final resolved = await HybridMusicResolver.resolve(
-              track: track,
-              countForCircuit: false,
-            );
+            final resolved = await RustMusicEngine.instance.resolveStream(track);
             if (gen != _hardwareQueuePrefetchGen) return;
-            if (resolved != null && resolved.isValid) {
+            if (resolved != null) {
               appended = await audioHandler.appendTrackToHardwareQueue(
                 track: track,
-                localFilePath: resolved.localFilePath,
-                proxyUri: resolved.proxyUri,
-                audioUrl: resolved.url,
-                headers: resolved.headers,
+                proxyUri: resolved.streamUri,
               );
             }
           }
@@ -2741,12 +2596,7 @@ class AppState extends ChangeNotifier {
       }
       final upcoming = _collectUpcomingTracks(count: 1);
       for (final track in upcoming) {
-        try {
-          await HybridMusicResolver.resolve(
-            track: track,
-            countForCircuit: false,
-          );
-        } catch (_) {}
+        unawaited(RustMusicEngine.instance.preload(track));
       }
     });
   }
@@ -2868,12 +2718,65 @@ class AppState extends ChangeNotifier {
   void setBackupStreamEnabled(bool enabled) {
     HapticFeedback.selectionClick();
     _backupStreamEnabled = enabled;
-    BackupStreamService.enabled = enabled;
+    unawaited(RustMusicEngine.instance.setBackupStreamEnabled(enabled));
     notifyListeners();
     unawaited(
       SharedPreferences.getInstance()
           .then((p) => p.setBool(_kBackupStreamKey, enabled)),
     );
+  }
+
+  Future<void> toggleLyricsSource(String id) async {
+    HapticFeedback.selectionClick();
+    _lyricsSources = _lyricsSources
+        .map((s) => s.id == id ? s.copyWith(enabled: !s.enabled) : s)
+        .toList();
+    notifyListeners();
+    await LyricsService.saveSources(_lyricsSources);
+  }
+
+  Future<void> moveLyricsSource(int oldIndex, int newIndex) async {
+    if (oldIndex == newIndex) return;
+    final list = List<LyricsSourceConfig>.from(_lyricsSources);
+    if (oldIndex < 0 || oldIndex >= list.length) return;
+    if (newIndex > oldIndex) newIndex -= 1;
+    if (newIndex < 0 || newIndex >= list.length) return;
+    final item = list.removeAt(oldIndex);
+    list.insert(newIndex, item);
+    _lyricsSources = list;
+    notifyListeners();
+    await LyricsService.saveSources(_lyricsSources);
+  }
+
+  Future<RustCacheStats> getRustCacheStats() =>
+      RustMusicEngine.instance.getCacheStats();
+
+  Future<RustCacheStats> clearRustCache() async {
+    final stats = await RustMusicEngine.instance.clearCache();
+    PaintingBinding.instance.imageCache.clear();
+    PaintingBinding.instance.imageCache.clearLiveImages();
+    return stats;
+  }
+
+  Future<RustNetworkTestResult> testRustConnection() =>
+      RustMusicEngine.instance.testConnection();
+
+  void addTrackToQueueNext(Track track) {
+    HapticFeedback.mediumImpact();
+    if (_currentTrack == null) {
+      unawaited(playTrack(track, contextQueue: [track]));
+      return;
+    }
+    final nextQueue = List<Track>.from(_queue)
+      ..removeWhere((t) => t.id == track.id);
+    final curIdx = nextQueue.indexWhere((t) => t.id == _currentTrack!.id);
+    final insertAt = curIdx >= 0 ? curIdx + 1 : 0;
+    nextQueue.insert(insertAt, track);
+    _queue = nextQueue;
+    _dismissedTrackIds.remove(track.id);
+    notifyListeners();
+    showNotice(tr('Sẽ phát tiếp theo: ${track.title}', 'Up next: ${track.title}'));
+    unawaited(RustMusicEngine.instance.preload(track));
   }
 
   Future<void> _updateDspConfig(DspConfig next) async {

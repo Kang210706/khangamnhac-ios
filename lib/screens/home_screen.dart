@@ -40,7 +40,7 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
   @override
   void initState() {
     super.initState();
-    WidgetsBinding.instance.addPostFrameCallback((_) {
+    Future<void>.delayed(const Duration(milliseconds: 520), () {
       if (!mounted) return;
       unawaited(ref.read(appStateProvider).refreshHomeFeed(silent: true));
     });

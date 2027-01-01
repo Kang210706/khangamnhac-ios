@@ -53,3 +53,7 @@ ios/Pods/
 ios/.symlinks/
 windows/
 web/
+android/app/src/main/jniLibs/
+ios/Runner/Libs/
+rust/khang_core/target/
+.agents/

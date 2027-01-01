@@ -1226,7 +1226,20 @@ private func installKhangPlayerDspSwizzling() {
     }
   }
 
+  /// Retains all embedded Rust C-FFI symbols so Xcode dead-code stripping
+  /// cannot drop functions resolved dynamically via `DynamicLibrary.process()`.
+  @objc public static func keepRustCoreSymbols() -> Int {
+    var acc = 0
+    acc ^= Int(bitPattern: unsafeBitCast(khang_core_start as @convention(c) (UnsafePointer<CChar>?, UnsafePointer<CChar>?) -> UInt16, to: UnsafeRawPointer.self))
+    acc ^= Int(bitPattern: unsafeBitCast(khang_core_port as @convention(c) () -> UInt16, to: UnsafeRawPointer.self))
+    acc ^= Int(bitPattern: unsafeBitCast(khang_core_token as @convention(c) (UnsafeMutablePointer<CChar>?, Int) -> Int, to: UnsafeRawPointer.self))
+    acc ^= Int(bitPattern: unsafeBitCast(khang_core_stop as @convention(c) () -> Void, to: UnsafeRawPointer.self))
+    return acc
+  }
+
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
+    _ = Self.keepRustCoreSymbols()
+    _ = khang_core_port()
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
 
     if let registrar = engineBridge.pluginRegistry.registrar(forPlugin: "KhangNativePlugins") {

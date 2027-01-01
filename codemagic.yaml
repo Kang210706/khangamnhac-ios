@@ -8,6 +8,16 @@ workflows:
       xcode: latest
       cocoapods: default
     scripts:
+      - name: Build khang_core staticlib (arm64-apple-ios)
+        script: |
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup target add aarch64-apple-ios
+          cargo build --release --target aarch64-apple-ios --manifest-path rust/khang_core/Cargo.toml
+          mkdir -p ios/Runner/Libs
+          cp rust/khang_core/target/aarch64-apple-ios/release/libkhang_core.a ios/Runner/Libs/libkhang_core.a
       - name: Get Flutter packages
         script: flutter pub get
       - name: Build iOS without codesigning
@@ -26,8 +36,17 @@ workflows:
     instance_type: linux_x2
     environment:
       flutter: stable
-      java: 17
+      java: 21
     scripts:
+      - name: Build khang_core shared libraries (Android)
+        script: |
+          if ! command -v cargo >/dev/null 2>&1; then
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup target add aarch64-linux-android armv7-linux-androideabi
+          cargo install cargo-ndk --locked || true
+          cargo ndk -t arm64-v8a -t armeabi-v7a -o android/app/src/main/jniLibs build --release --manifest-path rust/khang_core/Cargo.toml
       - name: Get Flutter packages
         script: flutter pub get
       - name: Build Android Release APK

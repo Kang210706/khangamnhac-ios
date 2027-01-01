@@ -54,8 +54,8 @@ class AppUpdateService {
   AppUpdateService._();
   static final AppUpdateService instance = AppUpdateService._();
 
-  static const String currentVersion = '5.0.9';
-  static const int currentBuildNumber = 18;
+  static const String currentVersion = '6.0.0';
+  static const int currentBuildNumber = 19;
   static const String versionFeedUrl =
       'https://khangmusic-web.vercel.app/version.json';
   static const String altStoreSourceUrl =
@@ -199,7 +199,7 @@ class AppUpdateService {
         final textPrimary = isDark ? Colors.white : const Color(0xFF111827);
         final textSecondary =
             isDark ? const Color(0xFF9CA3AF) : const Color(0xFF4B5563);
-        const accent = Color(0xFF38BDF8);
+        const accent = Color(0xFFFA2D48);
 
         return AlertDialog(
           backgroundColor: bg,
@@ -312,7 +312,7 @@ class AppUpdateService {
             ElevatedButton(
               style: ElevatedButton.styleFrom(
                 backgroundColor: accent,
-                foregroundColor: const Color(0xFF071019),
+                foregroundColor: Colors.white,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.circular(10),
                 ),

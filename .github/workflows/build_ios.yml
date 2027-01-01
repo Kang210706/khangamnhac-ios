@@ -16,6 +16,30 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Setup Rust toolchain (iOS)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Cache Rust build artifacts
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            rust/khang_core/target/
+          key: rust-ios-${{ hashFiles('rust/khang_core/Cargo.toml', 'rust/khang_core/Cargo.lock') }}
+          restore-keys: rust-ios-
+
+      - name: Build khang_core staticlib (arm64-apple-ios)
+        run: |
+          cargo build --release --target aarch64-apple-ios --manifest-path rust/khang_core/Cargo.toml
+          mkdir -p ios/Runner/Libs
+          cp rust/khang_core/target/aarch64-apple-ios/release/libkhang_core.a ios/Runner/Libs/libkhang_core.a
+          ls -lh ios/Runner/Libs/libkhang_core.a
+
       - name: Setup Flutter
         uses: subosito/flutter-action@v2
         with:
@@ -27,6 +51,14 @@ jobs:
 
       - name: Build iOS without codesigning
         run: flutter build ios --release --no-codesign
+
+      - name: Verify khang_core C-FFI symbols exported
+        run: |
+          SYMS=$(nm -gU build/ios/iphoneos/Runner.app/Runner | grep -E 'khang_core_(start|port|token|stop)' || true)
+          echo "$SYMS"
+          for fn in khang_core_start khang_core_port khang_core_token khang_core_stop; do
+            echo "$SYMS" | grep -q "$fn" || { echo "ERROR: Missing symbol $fn in Runner binary"; exit 1; }
+          done
 
       - name: Package KhangMusic-iOS.ipa
         run: |

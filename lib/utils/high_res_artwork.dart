@@ -5,14 +5,14 @@ class HighResArtworkHelper {
     final trimmed = url.trim();
     if (trimmed.isEmpty) return kFallbackArtwork;
 
-    if (trimmed.contains('lh3.googleusercontent.com') ||
-        trimmed.contains('yt3.ggpht.com')) {
+    if (trimmed.contains('googleusercontent.com') ||
+        trimmed.contains('ggpht.com')) {
       final replacedWh = trimmed.replaceAllMapped(
         RegExp(r'=(?:w\d+-h\d+|s\d+)[^/?#]*'),
-        (_) => '=w$size-h$size-l95-rj',
+        (_) => '=w$size-h$size-l90-rj',
       );
       if (replacedWh != trimmed) return replacedWh;
-      return '$trimmed=w$size-h$size-l95-rj';
+      return '$trimmed=w$size-h$size-l90-rj';
     }
 
     final ytWebp = RegExp(

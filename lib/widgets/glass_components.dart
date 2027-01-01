@@ -1,4 +1,6 @@
+import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../theme/app_theme.dart';
 
 const Duration kMicroDuration = Duration(milliseconds: 140);
@@ -37,27 +39,228 @@ class AmbientStudioBackdrop extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        color: p.canvas,
-        gradient: LinearGradient(
-          begin: Alignment.topCenter,
-          end: Alignment.bottomCenter,
-          stops: const [0.0, 0.28, 1.0],
-          colors: p.isLight
-              ? [
-                  const Color(0xFFEAF3FC),
-                  p.canvas,
-                  p.canvas,
-                ]
-              : [
-                  const Color(0xFF0C1220),
-                  p.canvas,
-                  p.canvas,
+    return ColoredBox(
+      color: p.canvas,
+      child: child,
+    );
+  }
+}
+
+class AppleGroupedSection extends StatelessWidget {
+  final String? header;
+  final String? footer;
+  final List<Widget> children;
+  final EdgeInsetsGeometry margin;
+  final double dividerIndent;
+
+  const AppleGroupedSection({
+    super.key,
+    this.header,
+    this.footer,
+    required this.children,
+    this.margin = const EdgeInsets.only(bottom: 24),
+    this.dividerIndent = 52,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final items = <Widget>[];
+    for (var i = 0; i < children.length; i++) {
+      items.add(children[i]);
+      if (i < children.length - 1) {
+        items.add(
+          Divider(
+            height: 0.5,
+            thickness: 0.5,
+            indent: dividerIndent,
+            endIndent: 0,
+            color: p.border,
+          ),
+        );
+      }
+    }
+
+    return Padding(
+      padding: margin,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (header != null && header!.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 7),
+              child: Text(
+                header!.toUpperCase(),
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: FontWeight.w600,
+                  letterSpacing: 0.35,
+                  color: p.textSecondary,
+                ),
+              ),
+            ),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(12),
+            child: ColoredBox(
+              color: p.panel,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: items,
+              ),
+            ),
+          ),
+          if (footer != null && footer!.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 7, 16, 0),
+              child: Text(
+                footer!,
+                style: TextStyle(
+                  fontSize: 12,
+                  height: 1.35,
+                  color: p.textSecondary,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class AppleSettingsTile extends StatelessWidget {
+  final IconData? icon;
+  final Color? iconBgColor;
+  final Color? iconColor;
+  final String title;
+  final Color? titleColor;
+  final String? subtitle;
+  final String? valueText;
+  final Widget? trailing;
+  final bool showChevron;
+  final VoidCallback? onTap;
+
+  const AppleSettingsTile({
+    super.key,
+    this.icon,
+    this.iconBgColor,
+    this.iconColor,
+    required this.title,
+    this.titleColor,
+    this.subtitle,
+    this.valueText,
+    this.trailing,
+    this.showChevron = false,
+    this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final hasBadge = icon != null;
+
+    Widget content = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 48),
+      child: Padding(
+        padding: EdgeInsets.symmetric(
+          horizontal: 14,
+          vertical: subtitle != null ? 10 : 8,
+        ),
+        child: Row(
+          children: [
+            if (hasBadge) ...[
+              Container(
+                width: 28,
+                height: 28,
+                decoration: BoxDecoration(
+                  color: iconBgColor ?? p.accent,
+                  borderRadius: BorderRadius.circular(7),
+                ),
+                child: Icon(
+                  icon,
+                  size: 16.5,
+                  color: iconColor ?? Colors.white,
+                ),
+              ),
+              const SizedBox(width: 12),
+            ],
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w400,
+                      letterSpacing: -0.2,
+                      color: titleColor ?? p.textPrimary,
+                    ),
+                  ),
+                  if (subtitle != null && subtitle!.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      subtitle!,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        color: p.textSecondary,
+                      ),
+                    ),
+                  ],
                 ],
+              ),
+            ),
+            if (valueText != null && valueText!.isNotEmpty) ...[
+              const SizedBox(width: 8),
+              Flexible(
+                flex: 0,
+                child: Text(
+                  valueText!,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    fontSize: 14.5,
+                    color: p.textSecondary,
+                  ),
+                ),
+              ),
+            ],
+            if (trailing != null) ...[
+              const SizedBox(width: 8),
+              trailing!,
+            ],
+            if (showChevron) ...[
+              const SizedBox(width: 6),
+              Icon(
+                CupertinoIcons.chevron_forward,
+                size: 15,
+                color: p.textSecondary.withValues(alpha: 0.65),
+              ),
+            ],
+          ],
         ),
       ),
-      child: child,
+    );
+
+    if (onTap == null) return content;
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: () {
+          HapticFeedback.selectionClick();
+          onTap!();
+        },
+        highlightColor: p.isLight
+            ? Colors.black.withValues(alpha: 0.05)
+            : Colors.white.withValues(alpha: 0.07),
+        splashColor: Colors.transparent,
+        child: content,
+      ),
     );
   }
 }
@@ -77,13 +280,13 @@ class GlassContainer extends StatelessWidget {
   const GlassContainer({
     super.key,
     required this.child,
-    this.borderRadius = 20,
+    this.borderRadius = 14,
     this.padding,
     this.margin,
     this.color,
     this.gradient,
     this.borderColor,
-    this.borderWidth = 0.7,
+    this.borderWidth = 0.5,
     this.boxShadow,
     this.blurSigma = 0,
   });
@@ -98,10 +301,12 @@ class GlassContainer extends StatelessWidget {
         color: gradient == null ? (color ?? p.panel) : null,
         gradient: gradient,
         borderRadius: BorderRadius.circular(borderRadius),
-        border: Border.all(
-          color: borderColor ?? p.border,
-          width: borderWidth,
-        ),
+        border: borderWidth > 0
+            ? Border.all(
+                color: borderColor ?? p.border,
+                width: borderWidth,
+              )
+            : null,
         boxShadow: boxShadow,
       ),
       child: child,
@@ -125,10 +330,10 @@ class InteractiveHoverCard extends StatefulWidget {
     super.key,
     required this.builder,
     this.onTap,
-    this.borderRadius = 16,
+    this.borderRadius = 12,
     this.padding,
     this.margin,
-    this.hoverScale = 1.02,
+    this.hoverScale = 1.015,
     this.isSelected = false,
     this.enableGlass = false,
     this.normalGradient,
@@ -150,15 +355,10 @@ class _InteractiveHoverCardState extends State<InteractiveHoverCard> {
     final p = context.palette;
     final scale = _pressed ? 0.975 : (_hovered ? widget.hoverScale : 1.0);
 
-    final borderColor = _active
-        ? p.borderGlow
-        : (widget.isSelected
-            ? p.accent.withValues(alpha: 0.42)
-            : p.border);
-
-    final gradient = _active
-        ? (widget.hoverGradient ?? p.hoverCardGradient)
-        : (widget.normalGradient ?? p.cardGradient);
+    final bgColor = _active ? p.cardHover : p.card;
+    final borderColor = widget.isSelected
+        ? p.accent.withValues(alpha: 0.45)
+        : Colors.transparent;
 
     return MouseRegion(
       cursor: widget.onTap != null
@@ -182,9 +382,12 @@ class _InteractiveHoverCardState extends State<InteractiveHoverCard> {
               curve: kMicroCurve,
               padding: widget.padding,
               decoration: BoxDecoration(
-                gradient: gradient,
+                color: widget.normalGradient == null ? bgColor : null,
+                gradient: _active ? widget.hoverGradient : widget.normalGradient,
                 borderRadius: BorderRadius.circular(widget.borderRadius),
-                border: Border.all(color: borderColor, width: 0.7),
+                border: widget.isSelected
+                    ? Border.all(color: borderColor, width: 0.9)
+                    : null,
               ),
               child: widget.builder(context, _active),
             ),
@@ -240,26 +443,16 @@ class _InteractiveFilterChipState extends State<InteractiveFilterChip> {
             decoration: BoxDecoration(
               color: widget.selected
                   ? p.chipActiveBg
-                  : (active
-                      ? p.accent.withValues(alpha: 0.14)
-                      : p.chipInactiveBg),
+                  : (active ? p.cardHover : p.chipInactiveBg),
               borderRadius: BorderRadius.circular(999),
-              border: Border.all(
-                color: widget.selected
-                    ? Colors.transparent
-                    : (active ? p.borderGlow : p.border),
-                width: 0.7,
-              ),
             ),
             child: Text(
               widget.label,
               style: TextStyle(
-                fontSize: 12.5,
+                fontSize: 13,
                 letterSpacing: -0.1,
                 fontWeight: widget.selected ? FontWeight.w700 : FontWeight.w500,
-                color: widget.selected
-                    ? p.chipActiveFg
-                    : (active ? p.accent : p.textPrimary),
+                color: widget.selected ? p.chipActiveFg : p.textPrimary,
               ),
             ),
           ),
@@ -302,7 +495,7 @@ class _GlowPlayCircleState extends State<GlowPlayCircle> {
         onTapUp: (_) => setState(() => _pressed = false),
         onTapCancel: () => setState(() => _pressed = false),
         child: AnimatedScale(
-          scale: _pressed ? 0.95 : (_hovered ? 1.06 : 1.0),
+          scale: _pressed ? 0.94 : (_hovered ? 1.06 : 1.0),
           duration: Duration(milliseconds: _pressed ? 90 : 140),
           curve: _pressed ? Curves.easeOut : Curves.easeOutCubic,
           child: Container(
@@ -434,18 +627,12 @@ class _ShimmerGradientTitleState extends State<ShimmerGradientTitle>
 
   @override
   Widget build(BuildContext context) {
-    final isLight = context.palette.isLight;
-    final colors = isLight
-        ? const [
-            Color(0xFF0A84FF),
-            Color(0xFF38BDF8),
-            Color(0xFF0F172A),
-          ]
-        : const [
-            Color(0xFF0A84FF),
-            Color(0xFF38BDF8),
-            Color(0xFFFFFFFF),
-          ];
+    final p = context.palette;
+    final colors = [
+      const Color(0xFFFA2D48),
+      const Color(0xFFFF6B81),
+      p.textPrimary,
+    ];
 
     return RepaintBoundary(
       child: AnimatedBuilder(

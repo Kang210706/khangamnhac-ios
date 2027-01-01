@@ -160,7 +160,7 @@ class _GenreMultiRingChartState extends State<GenreMultiRingChart>
 
     final total = counts.values.fold<int>(0, (a, b) => a + b);
     const palette = <String, (Color, Color)>{
-      'V-Pop': (Color(0xFF38BDF8), Color(0xFF0284C7)),
+      'V-Pop': (Color(0xFFFA2D48), Color(0xFFFF6B81)),
       'Rap / Hip-hop': (Color(0xFFFF375F), Color(0xFFFF6B8B)),
       'Ballad / Indie': (Color(0xFFAF52DE), Color(0xFFD946EF)),
       'US-UK': (Color(0xFF30D158), Color(0xFF34D399)),
@@ -176,8 +176,8 @@ class _GenreMultiRingChartState extends State<GenreMultiRingChart>
           label: 'V-Pop',
           ratio: 0.45,
           percent: 45,
-          startColor: Color(0xFF38BDF8),
-          endColor: Color(0xFF0284C7),
+          startColor: Color(0xFFFA2D48),
+          endColor: Color(0xFFFF6B81),
         ),
         const GenreSlice(
           label: 'Rap / Hip-hop',
@@ -216,7 +216,7 @@ class _GenreMultiRingChartState extends State<GenreMultiRingChart>
         .map((e) {
           final ratio = (e.value / total).clamp(0.03, 1.0);
           final colors = palette[e.key] ??
-              (const Color(0xFF38BDF8), const Color(0xFF0284C7));
+              (const Color(0xFFFA2D48), const Color(0xFFFF6B81));
           return GenreSlice(
             label: e.key,
             ratio: ratio,

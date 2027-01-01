@@ -178,7 +178,7 @@ class MiniEqualizer extends StatefulWidget {
 
   const MiniEqualizer({
     super.key,
-    this.color = const Color(0xFF38BDF8),
+    this.color = const Color(0xFFFA2D48),
     this.height = 13,
   });
 
@@ -395,8 +395,45 @@ class _TrackTileState extends ConsumerState<TrackTile> {
       appStateProvider.select((s) => s.downloadedTrackIds.contains(widget.track.id)),
     );
 
-    return RepaintBoundary(
-      child: MouseRegion(
+    return Dismissible(
+      key: ValueKey('track_swipe_${widget.track.id}_${widget.rankIndex ?? -1}'),
+      direction: DismissDirection.startToEnd,
+      dismissThresholds: const {DismissDirection.startToEnd: 0.25},
+      confirmDismiss: (_) async {
+        HapticFeedback.lightImpact();
+        ref.read(appStateProvider).addTrackToQueueNext(widget.track);
+        return false;
+      },
+      background: Container(
+        margin: const EdgeInsets.symmetric(vertical: 2),
+        padding: const EdgeInsets.only(left: 18),
+        alignment: Alignment.centerLeft,
+        decoration: BoxDecoration(
+          color: p.accent,
+          borderRadius: BorderRadius.circular(13),
+        ),
+        child: const Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              CupertinoIcons.text_insert,
+              size: 18,
+              color: Colors.white,
+            ),
+            SizedBox(width: 6),
+            Text(
+              'Phát tiếp theo',
+              style: TextStyle(
+                fontSize: 12.5,
+                fontWeight: FontWeight.w700,
+                color: Colors.white,
+              ),
+            ),
+          ],
+        ),
+      ),
+      child: RepaintBoundary(
+        child: MouseRegion(
         cursor: SystemMouseCursors.click,
         onEnter: (_) => setState(() => _hovered = true),
         onExit: (_) => setState(() => _hovered = false),
@@ -628,6 +665,7 @@ class _TrackTileState extends ConsumerState<TrackTile> {
           ),
         ),
       ),
+    ),
     ),
     );
   }

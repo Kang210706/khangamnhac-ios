@@ -3218,7 +3218,7 @@ class _LyricOffsetChip extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final c = accent ?? const Color(0xFF38BDF8);
+    final c = accent ?? const Color(0xFFFA2D48);
     return GestureDetector(
       onTap: onTap,
       child: Container(

@@ -1,48 +1,89 @@
 import 'dart:convert';
-import 'package:dio/dio.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../models/music_models.dart';
 import 'hive_cache_service.dart';
-import 'remote_config_service.dart';
+import 'rust_music_engine.dart';
+
+class LyricsSourceConfig {
+  final String id;
+  final String label;
+  final bool enabled;
+
+  const LyricsSourceConfig({
+    required this.id,
+    required this.label,
+    this.enabled = true,
+  });
+
+  LyricsSourceConfig copyWith({bool? enabled}) => LyricsSourceConfig(
+        id: id,
+        label: label,
+        enabled: enabled ?? this.enabled,
+      );
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'label': label,
+        'enabled': enabled,
+      };
+
+  factory LyricsSourceConfig.fromJson(Map<String, dynamic> json) =>
+      LyricsSourceConfig(
+        id: (json['id'] ?? '').toString(),
+        label: (json['label'] ?? '').toString(),
+        enabled: json['enabled'] != false,
+      );
+}
 
 class LyricsService {
-  static final Dio _dio = Dio(
-    BaseOptions(
-      connectTimeout: const Duration(seconds: 2),
-      receiveTimeout: const Duration(seconds: 2),
-    ),
-  );
+  static const String _kSourcesPrefsKey = 'khang_lyrics_sources_v1';
+
+  static const List<LyricsSourceConfig> defaultSources = [
+    LyricsSourceConfig(id: 'lrclib', label: 'LRCLIB'),
+    LyricsSourceConfig(id: 'kugou', label: 'Kugou'),
+    LyricsSourceConfig(id: 'netease', label: 'NetEase Cloud'),
+    LyricsSourceConfig(id: 'qqmusic', label: 'QQ Music'),
+    LyricsSourceConfig(id: 'youtube-timedtext', label: 'YouTube TimedText'),
+    LyricsSourceConfig(id: 'youtube-music', label: 'YouTube Music'),
+    LyricsSourceConfig(id: 'lyrics-ovh', label: 'Lyrics.ovh'),
+  ];
 
   static final Map<String, LyricsResult> _memoryCache = {};
+  static List<LyricsSourceConfig> _sources = List<LyricsSourceConfig>.from(defaultSources);
 
-  static String _cleanQueryPart(String input) {
-    return input
-        .replaceAll(
-          RegExp(
-            r'\s*\((?:official|lyrics?|audio|mv|music video|feat\.?|ft\.?|live|remix|prod\.?|version|ver\.?|cover|slowed|sped up)[^)]*\)',
-            caseSensitive: false,
-          ),
-          '',
-        )
-        .replaceAll(
-          RegExp(
-            r'\s*\[(?:official|lyrics?|audio|mv|music video|feat\.?|ft\.?|live|remix|prod\.?|version|ver\.?|cover|slowed|sped up)[^\]]*\]',
-            caseSensitive: false,
-          ),
-          '',
-        )
-        .replaceAll(
-          RegExp(r'\s+(?:feat\.?|ft\.?)\s+.*$', caseSensitive: false),
-          '',
-        )
-        .replaceAll(
-          RegExp(
-            r'\s*[-|]\s*(?:single|ep|official.*|lyrics?.*|remix.*)$',
-            caseSensitive: false,
-          ),
-          '',
-        )
-        .replaceAll(RegExp(r'\s+'), ' ')
-        .trim();
+  static List<LyricsSourceConfig> get sources => List.unmodifiable(_sources);
+
+  static Future<List<LyricsSourceConfig>> loadSources() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_kSourcesPrefsKey);
+      if (raw == null || raw.isEmpty) return sources;
+      final list = jsonDecode(raw);
+      if (list is! List) return sources;
+      final parsed = list
+          .whereType<Map>()
+          .map((e) => LyricsSourceConfig.fromJson(Map<String, dynamic>.from(e)))
+          .where((s) => defaultSources.any((d) => d.id == s.id))
+          .toList();
+      final seen = parsed.map((s) => s.id).toSet();
+      for (final d in defaultSources) {
+        if (!seen.contains(d.id)) parsed.add(d);
+      }
+      _sources = parsed;
+    } catch (_) {}
+    return sources;
+  }
+
+  static Future<void> saveSources(List<LyricsSourceConfig> next) async {
+    _sources = List<LyricsSourceConfig>.from(next);
+    _memoryCache.clear();
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _kSourcesPrefsKey,
+        jsonEncode(_sources.map((s) => s.toJson()).toList()),
+      );
+    } catch (_) {}
   }
 
   static List<LyricLine> parseLrc(String lrcText) {
@@ -125,132 +166,57 @@ class LyricsService {
     return -1;
   }
 
-  static Future<LyricsResult> fetchLyrics(Track track) async {
-    if (!RemoteConfigService.current.enableLrclib) {
-      return const LyricsResult();
+  /// Selects the best lyric result from Rust's 7-source records respecting user
+  /// enabled flags and priority order (synced always preferred over plain).
+  static LyricsResult selectBestRecord(
+    List<RustLyricRecord> records, {
+    List<LyricsSourceConfig>? sourceOrder,
+  }) {
+    if (records.isEmpty) return const LyricsResult();
+    final order = sourceOrder ?? _sources;
+    final enabledOrder = order.where((s) => s.enabled).map((s) => s.id).toList();
+    if (enabledOrder.isEmpty) return const LyricsResult();
+
+    for (final srcId in enabledOrder) {
+      for (final rec in records) {
+        if (rec.source == srcId && rec.hasSynced) {
+          final parsed = parseLrc(rec.syncedLyrics!);
+          if (parsed.isNotEmpty) {
+            return LyricsResult(synced: parsed, plain: rec.plainLyrics);
+          }
+        }
+      }
     }
 
-    final cleanTitle = _cleanQueryPart(track.title);
-    final cleanArtist = _cleanQueryPart(track.artist.split(',').first);
-    final cacheKey =
-        'v2:${cleanTitle.toLowerCase()}|${cleanArtist.toLowerCase()}|${track.duration}';
+    for (final srcId in enabledOrder) {
+      for (final rec in records) {
+        if (rec.source == srcId && rec.hasPlain) {
+          return LyricsResult(plain: rec.plainLyrics);
+        }
+      }
+    }
 
+    return const LyricsResult();
+  }
+
+  static Future<LyricsResult> fetchLyrics(Track track) async {
+    final cacheKey = 'v3:${track.id}:${_sources.map((s) => '${s.id}:${s.enabled ? 1 : 0}').join(',')}';
     if (_memoryCache.containsKey(cacheKey)) {
       return _memoryCache[cacheKey]!;
     }
 
     final hiveCached = HiveCacheService.getCachedLyrics(cacheKey);
-    if (hiveCached != null) {
+    if (hiveCached != null && !hiveCached.isEmpty) {
       _memoryCache[cacheKey] = hiveCached;
       return hiveCached;
     }
 
-    try {
-      final res = await _dio.get<dynamic>(
-        'https://lrclib.net/api/get',
-        queryParameters: {
-          'track_name': cleanTitle,
-          'artist_name': cleanArtist,
-          if (track.duration > 0) 'duration': track.duration.toString(),
-        },
-        options: Options(
-          receiveTimeout: const Duration(seconds: 2),
-          validateStatus: (code) => code != null && code < 500,
-        ),
-      );
-      if (res.statusCode == 200 && res.data != null) {
-        final decoded =
-            res.data is String ? jsonDecode(res.data as String) : res.data;
-        final result = _parseLrcResponse(decoded);
-        if (!result.isEmpty) {
-          _memoryCache[cacheKey] = result;
-          await HiveCacheService.saveCachedLyrics(cacheKey, result);
-          return result;
-        }
-      }
-    } catch (_) {}
-
-    try {
-      final res = await _dio.get<dynamic>(
-        'https://lrclib.net/api/search',
-        queryParameters: {'q': '$cleanTitle $cleanArtist'},
-        options: Options(
-          receiveTimeout: const Duration(seconds: 2),
-          validateStatus: (code) => code != null && code < 500,
-        ),
-      );
-      if (res.statusCode == 200 && res.data != null) {
-        final decoded =
-            res.data is String ? jsonDecode(res.data as String) : res.data;
-        if (decoded is List && decoded.isNotEmpty) {
-          Map<String, dynamic>? best;
-          int bestScore = -9999;
-          final titleLower = cleanTitle.toLowerCase();
-          final artistLower = cleanArtist.toLowerCase();
-
-          for (final item in decoded.whereType<Map>()) {
-            final map = Map<String, dynamic>.from(item);
-            final hasSynced = map['syncedLyrics'] is String &&
-                (map['syncedLyrics'] as String).trim().isNotEmpty;
-            final hasPlain = map['plainLyrics'] is String &&
-                (map['plainLyrics'] as String).trim().isNotEmpty;
-            if (!hasSynced && !hasPlain) continue;
-
-            int score = hasSynced ? 50 : 0;
-            final candDur = (map['duration'] as num?)?.toInt() ?? 0;
-            if (track.duration > 0 && candDur > 0) {
-              final diff = (candDur - track.duration).abs();
-              if (diff <= 3) {
-                score += 100;
-              } else if (diff <= 7) {
-                score += 65;
-              } else if (diff <= 12) {
-                score += 25;
-              } else if (diff > 18) {
-                score -= 70;
-              }
-            }
-            final candTitle = (map['trackName'] ?? '').toString().toLowerCase();
-            final candArtist = (map['artistName'] ?? '').toString().toLowerCase();
-            if (titleLower.isNotEmpty && candTitle.contains(titleLower)) {
-              score += 40;
-            }
-            if (artistLower.isNotEmpty && candArtist.contains(artistLower)) {
-              score += 40;
-            }
-            if (score > bestScore) {
-              bestScore = score;
-              best = map;
-            }
-          }
-          if (best != null) {
-            final result = _parseLrcResponse(best);
-            if (!result.isEmpty) {
-              _memoryCache[cacheKey] = result;
-              await HiveCacheService.saveCachedLyrics(cacheKey, result);
-              return result;
-            }
-          }
-        }
-      }
-    } catch (_) {}
-
-    const empty = LyricsResult();
-    _memoryCache[cacheKey] = empty;
-    return empty;
-  }
-
-  static LyricsResult _parseLrcResponse(dynamic data) {
-    if (data is! Map) return const LyricsResult();
-    final syncedRaw = data['syncedLyrics']?.toString();
-    final plainRaw = data['plainLyrics']?.toString();
-    final synced = (syncedRaw != null && syncedRaw.trim().isNotEmpty)
-        ? parseLrc(syncedRaw)
-        : <LyricLine>[];
-    return LyricsResult(
-      synced: synced,
-      plain:
-          (plainRaw != null && plainRaw.trim().isNotEmpty) ? plainRaw : null,
-    );
+    final records = await RustMusicEngine.instance.fetchLyrics(track);
+    final result = selectBestRecord(records);
+    if (!result.isEmpty) {
+      _memoryCache[cacheKey] = result;
+      await HiveCacheService.saveCachedLyrics(cacheKey, result);
+    }
+    return result;
   }
 }

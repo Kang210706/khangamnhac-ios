@@ -4,8 +4,9 @@ import 'package:flutter/foundation.dart';
 import 'package:http/http.dart' as http;
 import '../models/music_models.dart';
 import '../utils/high_res_artwork.dart';
+import '../utils/search_matcher.dart';
 import 'hive_cache_service.dart';
-import 'youtube_stream_service.dart';
+import 'rust_music_engine.dart';
 
 class SearchResponse {
   final List<Track> tracks;
@@ -904,6 +905,21 @@ class MusicApiService {
   }
 
   static Future<List<Track>> fetchVietnamesePodcasts() async {
+    final rustPods = await RustMusicEngine.instance.getPodcasts();
+    if (rustPods.isNotEmpty) {
+      final out = <Track>[];
+      final seen = <String>{};
+      for (final pl in rustPods) {
+        for (final t in pl.tracks) {
+          if (seen.add(t.id)) {
+            out.add(t);
+            if (out.length >= 36) return out;
+          }
+        }
+      }
+      if (out.isNotEmpty) return out;
+    }
+
     const queries = [
       'Vietcetera Have A Sip podcast',
       'Tri Kỷ Cảm Xúc Đắp Chăn Nằm Nghe Tun Kể podcast',
@@ -1075,22 +1091,144 @@ class MusicApiService {
     return merged;
   }
 
-  static Future<List<Playlist>> getHomeShelves() async {
-    final results = await Future.wait([
-      fetchVietnamTrendingVPop(),
-      fetchGlobalUsUkHits(),
-      fetchVietnamesePodcasts(),
-    ]);
+  static bool isSingleTrack(Track t) {
+    if (t.duration > 720) return false;
+    final title = t.title.toLowerCase();
+    return !RegExp(
+      r'\b(top\s*\d{2,3}\b|nonstop|megamix|full\s*album|1\s*hour|2\s*hours|3\s*hours|best\s*songs\s*of|playlist\s*20\d\d|tuyển\s*tập|liên\s*khúc|nhạc\s*tổng\s*hợp)\b',
+      caseSensitive: false,
+    ).hasMatch(title);
+  }
 
-    final vnTracks = results[0].isNotEmpty ? results[0] : _fallbackVPopTracks;
-    final usTracks = results[1].isNotEmpty ? results[1] : _fallbackGlobalTracks;
-    final podcasts = results[2];
+  /// Exact Desktop merge rule: Rust 3-tier Official Artist ranking is authoritative;
+  /// append non-duplicate iTunes tracks strictly BELOW YouTube Official results.
+  static List<Track> mergeDesktopSearchTracks(
+    List<Track> ytList,
+    List<Track> itunesList,
+    String query,
+  ) {
+    final merged = <Track>[];
+    final seenIds = <String>{};
+    final seenKeys = <String>{};
+    void pushUnique(Track tr) {
+      final key =
+          '${SearchMatcher.normalizeQuery(tr.title).compact}|${SearchMatcher.normalizeQuery(tr.artist).compact}';
+      if (seenIds.contains(tr.id) || (key.length > 2 && seenKeys.contains(key))) {
+        return;
+      }
+      seenIds.add(tr.id);
+      if (key.length > 2) seenKeys.add(key);
+      merged.add(tr);
+    }
+
+    for (final tr in ytList) {
+      pushUnique(tr);
+    }
+    if (ytList.length < 5) {
+      final extra = List<Track>.from(itunesList)
+        ..sort((a, b) => SearchMatcher.scoreTrackRelevance(b, query)
+            .compareTo(SearchMatcher.scoreTrackRelevance(a, query)));
+      for (final tr in extra) {
+        pushUnique(tr);
+      }
+    } else {
+      for (final tr in itunesList) {
+        pushUnique(tr);
+      }
+    }
+    return merged;
+  }
+
+  static Future<List<Track>> searchITunesSupplement(String query) async {
+    final trimmed = query.trim();
+    if (trimmed.isEmpty) return const [];
+    Future<List<Track>> fetchCountry(String country) async {
+      try {
+        final res = await _dio.get<dynamic>(
+          'https://itunes.apple.com/search',
+          queryParameters: {
+            'term': trimmed,
+            'entity': 'song',
+            'limit': 25,
+            'country': country,
+          },
+          options: Options(receiveTimeout: const Duration(seconds: 4)),
+        );
+        final data = res.data is String ? jsonDecode(res.data as String) : res.data;
+        if (data is! Map) return const [];
+        final results = data['results'];
+        if (results is! List) return const [];
+        return results
+            .whereType<Map>()
+            .map((raw) {
+              final item = Map<String, dynamic>.from(raw);
+              final trackId = item['trackId'];
+              final title = (item['trackName'] ?? '').toString().trim();
+              final artist = (item['artistName'] ?? '').toString().trim();
+              if (trackId == null || title.isEmpty || artist.isEmpty) return null;
+              final art = (item['artworkUrl100'] ?? '').toString();
+              return Track(
+                id: 'itunes-$trackId',
+                title: title,
+                artist: artist,
+                album: (item['collectionName'] ?? 'Single').toString(),
+                artworkUrl: upgradeArtwork(art, size: 1000),
+                duration: ((item['trackTimeMillis'] as num?)?.toInt() ?? 0) ~/ 1000,
+                genre: item['primaryGenreName']?.toString(),
+                source: 'itunes',
+              );
+            })
+            .whereType<Track>()
+            .toList();
+      } catch (_) {
+        return const [];
+      }
+    }
+
+    final both = await Future.wait([fetchCountry('VN'), fetchCountry('US')]);
+    final out = <Track>[];
+    final seen = <String>{};
+    for (final t in [...both[0], ...both[1]]) {
+      final k = '${t.title.toLowerCase()}|${t.artist.toLowerCase()}';
+      if (seen.add(k)) out.add(t);
+      if (out.length >= 25) break;
+    }
+    return out;
+  }
+
+  static Future<List<Playlist>> getHomeShelves() async {
+    final rustCharts = await RustMusicEngine.instance.getHomeCharts();
+    final vnClean = rustCharts.vnTracks.where(isSingleTrack).toList();
+    final usClean = rustCharts.usTracks.where(isSingleTrack).toList();
+
+    List<Track> vnTracks = vnClean;
+    List<Track> usTracks = usClean;
+
+    if (vnTracks.length < 5) {
+      final rssVn = await _fetchChart(
+        'https://rss.applemarketingtools.com/api/v2/vn/music/most-played/25/songs.json',
+        'https://itunes.apple.com/vn/rss/topsongs/limit=25/json',
+      );
+      final filtered = rssVn.where(isVietnameseVPopTrack).where(isSingleTrack).toList();
+      if (filtered.isNotEmpty) vnTracks = filtered;
+    }
+    if (usTracks.length < 5) {
+      final rssUs = await _fetchChart(
+        'https://rss.applemarketingtools.com/api/v2/us/music/most-played/25/songs.json',
+        'https://itunes.apple.com/us/rss/topsongs/limit=25/json',
+      );
+      final filtered = rssUs.where(isSingleTrack).toList();
+      if (filtered.isNotEmpty) usTracks = filtered;
+    }
+
+    if (vnTracks.isEmpty) vnTracks = _fallbackVPopTracks;
+    if (usTracks.isEmpty) usTracks = _fallbackGlobalTracks;
 
     return [
       Playlist(
         id: 'rss-vn-songs',
-        name: 'Bảng xếp hạng Trending V-Pop',
-        description: 'Top bài hát V-Pop Gen Z thịnh hành nhất tại Việt Nam.',
+        name: 'Nhạc Việt Mới & Thịnh Hành',
+        description: 'Bảng xếp hạng những ca khúc V-Pop mới và nghe nhiều nhất.',
         owner: 'Khang Music',
         artworkUrl: vnTracks.first.artworkUrl,
         tracks: vnTracks,
@@ -1105,16 +1243,6 @@ class MusicApiService {
         tracks: usTracks,
         type: 'playlist',
       ),
-      if (podcasts.isNotEmpty)
-        Playlist(
-          id: 'vn-podcasts',
-          name: 'Podcast & Tâm Sự',
-          description: 'Các tập Podcast nổi bật dành cho giới trẻ Việt Nam.',
-          owner: 'Khang Music',
-          artworkUrl: podcasts.first.artworkUrl,
-          tracks: podcasts,
-          type: 'podcast',
-        ),
     ];
   }
 
@@ -1177,8 +1305,15 @@ class MusicApiService {
       merged.add(clean);
     }
 
-    try {
-      final res = await _dio.get<List<int>>(
+    final rustSuggestions = await RustMusicEngine.instance.searchSuggestions(trimmed);
+    for (final s in rustSuggestions) {
+      addCandidate(s);
+      if (merged.length >= 8) break;
+    }
+
+    if (merged.isEmpty) {
+      try {
+        final res = await _dio.get<List<int>>(
         'https://suggestqueries-clients6.youtube.com/complete/search',
         queryParameters: {
           'client': 'firefox',
@@ -1212,7 +1347,8 @@ class MusicApiService {
           }
         }
       }
-    } catch (_) {}
+      } catch (_) {}
+    }
 
     if (merged.isEmpty) {
       for (final h in localHistory) {
@@ -1250,142 +1386,6 @@ class MusicApiService {
       return (numVal * 1000000000).round();
     }
     return numVal.round();
-  }
-
-  static Future<List<Track>> _searchYouTubeExactOrder(String query) async {
-    try {
-      final res = await _dio.post<dynamic>(
-        'https://www.youtube.com/youtubei/v1/search?prettyPrint=false',
-        options: Options(
-          headers: const {
-            'Content-Type': 'application/json',
-            'User-Agent':
-                'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
-          },
-          receiveTimeout: const Duration(seconds: 4),
-        ),
-        data: {
-          'context': {
-            'client': {
-              'clientName': 'WEB',
-              'clientVersion': '2.20240726.00.00',
-              'hl': 'vi',
-              'gl': 'VN',
-            },
-          },
-          'query': query,
-        },
-      );
-
-      final root = res.data;
-      if (root is! Map) return const [];
-      final tier1Official = <Track>[];
-      final tier2Standard = <Track>[];
-      final tier3Unofficial = <Track>[];
-      final seenIds = <String>{};
-      final queryLower = query.toLowerCase();
-      const junkTags = [
-        'cover', 'remix', 'lofi', 'lo-fi', 'sped up', 'slowed',
-        'mashup', 'nightcore', 'karaoke', '8d', 'wedj', 'dj ',
-      ];
-
-      void walk(dynamic node) {
-        if (node is List) {
-          for (final child in node) {
-            walk(child);
-          }
-          return;
-        }
-        if (node is! Map) return;
-        final vr = node['videoRenderer'];
-        if (vr is Map) {
-          final videoId = (vr['videoId'] ?? '').toString();
-          if (videoId.length == 11 && !seenIds.contains(videoId)) {
-            String title = '';
-            final titleRuns = vr['title']?['runs'];
-            if (titleRuns is List && titleRuns.isNotEmpty) {
-              title = titleRuns.map((r) => (r['text'] ?? '').toString()).join();
-            }
-            String author = '';
-            final ownerRuns = vr['ownerText']?['runs'];
-            if (ownerRuns is List && ownerRuns.isNotEmpty) {
-              author = ownerRuns.map((r) => (r['text'] ?? '').toString()).join();
-            }
-            final lengthText =
-                (vr['lengthText']?['simpleText'] ?? '').toString();
-            final duration = _parseDurationText(lengthText);
-            final isLive = lengthText.isEmpty;
-            if (isLive || (duration > 0 && duration < 55)) return;
-
-            final badges = vr['ownerBadges'];
-            bool verified = false;
-            if (badges is List) {
-              verified = badges.any(
-                (b) =>
-                    b.toString().toLowerCase().contains('verified') ||
-                    b.toString().toLowerCase().contains('artist'),
-              );
-            }
-
-            final thumbs = vr['thumbnail']?['thumbnails'];
-            String thumbUrl = 'https://i.ytimg.com/vi/$videoId/hqdefault.jpg';
-            if (thumbs is List && thumbs.isNotEmpty && thumbs.last is Map) {
-              final rawThumb = (thumbs.last['url'] ?? '').toString();
-              if (rawThumb.startsWith('http')) thumbUrl = rawThumb;
-            }
-            final cleanArtist = author.replaceAll(' - Topic', '').trim();
-            final trimmedTitle = title.trim();
-            if (trimmedTitle.isNotEmpty) {
-              seenIds.add(videoId);
-              final track = Track(
-                id: videoId,
-                title: trimmedTitle,
-                artist: cleanArtist.isNotEmpty ? cleanArtist : 'YouTube',
-                album: 'YouTube',
-                artworkUrl: HighResArtworkHelper.upgrade(thumbUrl, size: 1200),
-                duration: duration,
-              );
-
-              final tLower = trimmedTitle.toLowerCase();
-              final aLower = author.toLowerCase();
-              final isJunk = junkTags.any(
-                (tag) =>
-                    !queryLower.contains(tag) &&
-                    (tLower.contains(tag) || aLower.contains(tag)),
-              );
-              final isOfficial = verified ||
-                  aLower.contains('official') ||
-                  aLower.contains('vevo') ||
-                  aLower.contains('- topic') ||
-                  tLower.contains('official music video') ||
-                  tLower.contains('official mv') ||
-                  tLower.contains('official audio') ||
-                  tLower.contains('official lyric video') ||
-                  tLower.contains('official equalizer') ||
-                  tLower.contains('official visualizer') ||
-                  tLower.contains('official video');
-
-              if (isJunk) {
-                tier3Unofficial.add(track);
-              } else if (isOfficial) {
-                tier1Official.add(track);
-              } else {
-                tier2Standard.add(track);
-              }
-            }
-          }
-          return;
-        }
-        for (final v in node.values) {
-          if (v is Map || v is List) walk(v);
-        }
-      }
-
-      walk(root['contents']);
-      return [...tier1Official, ...tier2Standard, ...tier3Unofficial];
-    } catch (_) {
-      return const [];
-    }
   }
 
   // ignore: unused_element
@@ -1867,47 +1867,19 @@ class MusicApiService {
       } catch (_) {}
     }
 
-    try {
-      final yt = YoutubeStreamService.instance.client;
-      final videos = await yt.playlists
-          .getVideos(album.id)
-          .take(60)
-          .toList()
-          .timeout(const Duration(seconds: 10));
-
-      final tracks = <Track>[];
-      final seenIds = <String>{};
-      for (final v in videos) {
-        final vid = v.id.value;
-        if (vid.isEmpty || seenIds.contains(vid)) continue;
-        seenIds.add(vid);
-        final cleanArtist = v.author.replaceAll(' - Topic', '').trim();
-        final thumb = v.thumbnails.highResUrl.isNotEmpty
-            ? HighResArtworkHelper.upgrade(v.thumbnails.highResUrl, size: 1080)
-            : HighResArtworkHelper.upgrade(album.artworkUrl, size: 1080);
-        tracks.add(
-          Track(
-            id: vid,
-            title: _cleanTrackTitle(v.title),
-            artist: cleanArtist.isNotEmpty ? cleanArtist : album.artist,
-            album: album.title,
-            artworkUrl: thumb,
-            duration: v.duration?.inSeconds ?? 0,
-          ),
+    if (album.id.startsWith('MPREb_') || album.id.isNotEmpty) {
+      final rustTracks =
+          await RustMusicEngine.instance.getAlbumTracks(album.id);
+      if (rustTracks.isNotEmpty) {
+        final fullAlbum = album.copyWith(
+          trackCount: rustTracks.length,
+          tracks: rustTracks,
         );
-      }
-
-      final fullAlbum = album.copyWith(
-        trackCount: tracks.isNotEmpty ? tracks.length : album.trackCount,
-        tracks: tracks,
-      );
-      if (tracks.isNotEmpty) {
         await HiveCacheService.saveAlbumDetail(fullAlbum);
+        return fullAlbum;
       }
-      return fullAlbum;
-    } catch (_) {
-      return album;
     }
+    return album;
   }
 
   static Future<List<_ScoredCandidate>> _searchYouTubeMusicSongs(
@@ -2410,18 +2382,17 @@ class MusicApiService {
     }
 
     final parallelResults = await Future.wait([
-      _searchYouTubeExactOrder(trimmed),
-      _searchAlbumsInnerTube(normalizedQuery),
+      RustMusicEngine.instance.searchTracks(trimmed),
+      searchITunesSupplement(trimmed),
+      RustMusicEngine.instance.searchAlbums(normalizedQuery),
     ]);
 
-    var exactTracks = parallelResults[0] as List<Track>;
-    final albums = parallelResults[1] as List<AlbumSummary>;
+    final ytTracks = parallelResults[0] as List<Track>;
+    final itunesTracks = parallelResults[1] as List<Track>;
+    final albums = parallelResults[2] as List<AlbumSummary>;
 
-    if (exactTracks.isEmpty) {
-      exactTracks = await _searchYouTubeExplodeFallback(trimmed);
-    }
-
-    final deduped = exactTracks.take(24).toList();
+    final deduped =
+        mergeDesktopSearchTracks(ytTracks, itunesTracks, trimmed).take(28).toList();
 
     final artistsMap = <String, ArtistSearchResult>{};
     for (final t in deduped) {
@@ -2455,34 +2426,6 @@ class MusicApiService {
     }
 
     return response;
-  }
-
-  static Future<List<Track>> _searchYouTubeExplodeFallback(String query) async {
-    try {
-      final yt = YoutubeStreamService.instance.client;
-      final searchList = await yt.search
-          .search('$query official audio')
-          .timeout(const Duration(seconds: 7));
-      return searchList
-          .where((video) {
-            final sec = video.duration?.inSeconds ?? 0;
-            return sec >= 60 && sec <= 900;
-          })
-          .take(15)
-          .map(
-            (video) => Track(
-              id: video.id.value,
-              title: video.title,
-              artist: video.author.replaceAll(' - Topic', '').trim(),
-              album: 'YouTube Music',
-              artworkUrl: video.thumbnails.highResUrl,
-              duration: video.duration?.inSeconds ?? 0,
-            ),
-          )
-          .toList();
-    } catch (_) {
-      return const [];
-    }
   }
 
   static const List<String> _nonArtistChannelKeywords = [

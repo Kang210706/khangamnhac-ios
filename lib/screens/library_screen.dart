@@ -137,14 +137,43 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
                   ),
                   Padding(
                     padding: EdgeInsets.symmetric(horizontal: hPad),
-                    child: GlassContainer(
-                      borderRadius: 14,
-                      padding: const EdgeInsets.all(4),
-                      child: Row(
-                        children: [
-                          _segBtn(context, 0, tr('Thư viện của bạn', 'Your Library')),
-                          _segBtn(context, 1, tr('Thống kê nghe nhạc', 'Listening Stats')),
-                        ],
+                    child: SizedBox(
+                      width: double.infinity,
+                      child: CupertinoSlidingSegmentedControl<int>(
+                        groupValue: _segment,
+                        backgroundColor: p.panel,
+                        thumbColor: p.cardHover,
+                        children: {
+                          0: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 6),
+                            child: Text(
+                              tr('Thư viện của bạn', 'Your Library'),
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: _segment == 0
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                                color: p.textPrimary,
+                              ),
+                            ),
+                          ),
+                          1: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 6),
+                            child: Text(
+                              tr('Thống kê nghe nhạc', 'Listening Stats'),
+                              style: TextStyle(
+                                fontSize: 13.5,
+                                fontWeight: _segment == 1
+                                    ? FontWeight.w600
+                                    : FontWeight.w500,
+                                color: p.textPrimary,
+                              ),
+                            ),
+                          ),
+                        },
+                        onValueChanged: (v) {
+                          if (v != null) setState(() => _segment = v);
+                        },
                       ),
                     ),
                   ),
@@ -167,46 +196,6 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
     );
   }
 
-  Widget _segBtn(BuildContext context, int index, String label) {
-    final p = context.palette;
-    final active = _segment == index;
-    return Expanded(
-      child: MouseRegion(
-        cursor: SystemMouseCursors.click,
-        child: GestureDetector(
-          onTap: () => setState(() => _segment = index),
-          child: AnimatedContainer(
-            duration: kMicroDuration,
-            curve: kMicroCurve,
-            padding: const EdgeInsets.symmetric(vertical: 9),
-              decoration: BoxDecoration(
-                color: active
-                    ? p.accent.withValues(alpha: 0.16)
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(10),
-                border: Border.all(
-                  color: active
-                      ? p.accent.withValues(alpha: 0.42)
-                      : Colors.transparent,
-                  width: 0.8,
-                ),
-              ),
-            child: Center(
-              child: Text(
-                label,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: active ? FontWeight.w700 : FontWeight.w500,
-                  color: active ? p.accent : p.textSecondary,
-                ),
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
   Widget _buildLibraryTab(
     BuildContext context,
     AppState state,
@@ -220,7 +209,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
 
     final likedCard = _BentoHeroCard(
       icon: CupertinoIcons.heart_fill,
-      gradientColors: const [Color(0xFF4F46E5), Color(0xFF0EA5E9)],
+      gradientColors: const [Color(0xFFFA2D48), Color(0xFFFF6B81)],
       title: tr('Bài hát đã thích', 'Liked Songs'),
       subtitle: '${state.likedSongs.length} ${tr('bài hát', 'tracks')}',
       onTap: () => _openCollectionDetail(
@@ -238,7 +227,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
 
     final downloadsCard = _BentoHeroCard(
       icon: CupertinoIcons.arrow_down_circle_fill,
-      gradientColors: const [Color(0xFF0284C7), Color(0xFF10B981)],
+      gradientColors: const [Color(0xFF2C2C2E), Color(0xFF34C759)],
       title: tr('Tải ngoại tuyến', 'Offline Downloads'),
       subtitle: downloadsSubtitle,
       onTap: () => _openDownloadsDetail(context),
