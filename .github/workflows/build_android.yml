@@ -49,7 +49,7 @@ jobs:
             export ANDROID_NDK_HOME="$(ls -1d "$ANDROID_HOME"/ndk/* | sort -V | tail -n 1)"
           fi
           echo "Using ANDROID_NDK_HOME=$ANDROID_NDK_HOME"
-          cargo ndk -t arm64-v8a -t armeabi-v7a -o android/app/src/main/jniLibs build --release --manifest-path rust/khang_core/Cargo.toml
+          (cd rust/khang_core && cargo ndk -t arm64-v8a -t armeabi-v7a -o ../../android/app/src/main/jniLibs build --release)
           ls -lh android/app/src/main/jniLibs/*/*.so
 
       - name: Setup Flutter
