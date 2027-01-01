@@ -107,6 +107,8 @@ class _AuthModalSheetState extends ConsumerState<AuthModalSheet> {
       padding: EdgeInsets.only(bottom: bottomInset),
       child: ResponsiveCenter(
         maxWidth: 500,
+        alignment: Alignment.bottomCenter,
+        heightFactor: 1.0,
         child: Container(
           decoration: BoxDecoration(
             color: p.panel,

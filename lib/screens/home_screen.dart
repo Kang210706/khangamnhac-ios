@@ -14,6 +14,7 @@ import '../widgets/khang_logo.dart';
 import '../widgets/scifi_cover_transition.dart';
 import '../widgets/track_widgets.dart';
 import 'album_detail_screen.dart';
+import 'listening_history_screen.dart';
 import 'user_profile_screen.dart';
 
 class HomeScreen extends ConsumerStatefulWidget {
@@ -227,6 +228,12 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                           ),
                                   ),
                                 ),
+                              ),
+                              const SizedBox(width: 8),
+                              _HeaderQuickAction(
+                                icon: CupertinoIcons.clock,
+                                tooltip: tr('Lịch sử nghe', 'Listening History'),
+                                onTap: () => openListeningHistoryScreen(context),
                               ),
                               const SizedBox(width: 8),
                               _HeaderQuickAction(
@@ -850,16 +857,16 @@ class _ForYouSpotlightBanner extends ConsumerWidget {
       begin: Alignment.topLeft,
       end: Alignment.bottomRight,
       colors: p.isLight
-          ? const [Color(0xFFFFFFFF), Color(0xFFEAF4FD)]
-          : const [Color(0xFF151A28), Color(0xFF0E1522)],
+          ? [const Color(0xFFF2F2F7), const Color(0xFFFA2D48).withValues(alpha: 0.08)]
+          : [const Color(0xFF1C1C1E), const Color(0xFFFA2D48).withValues(alpha: 0.14)],
     );
 
     final hoverGradient = LinearGradient(
       begin: Alignment.topLeft,
       end: Alignment.bottomRight,
       colors: p.isLight
-          ? const [Color(0xFFFFFFFF), Color(0xFFDCEEFB)]
-          : const [Color(0xFF1A2233), Color(0xFF111D2E)],
+          ? [const Color(0xFFE5E5EA), const Color(0xFFFA2D48).withValues(alpha: 0.12)]
+          : [const Color(0xFF2C2C2E), const Color(0xFFFA2D48).withValues(alpha: 0.18)],
     );
 
     return InteractiveHoverCard(

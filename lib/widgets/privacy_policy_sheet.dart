@@ -104,6 +104,8 @@ class _PrivacyPolicySheetState extends State<PrivacyPolicySheet> {
 
     return ResponsiveCenter(
       maxWidth: 560,
+      alignment: Alignment.bottomCenter,
+      heightFactor: 1.0,
       child: Container(
         constraints: BoxConstraints(
           maxHeight: MediaQuery.of(context).size.height * 0.88,

@@ -1,7 +1,9 @@
+import 'dart:ui';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import '../theme/app_theme.dart';
+import 'track_widgets.dart';
 
 const Duration kMicroDuration = Duration(milliseconds: 140);
 const Curve kMicroCurve = Curves.easeOutCubic;
@@ -9,23 +11,103 @@ const Curve kMicroCurve = Curves.easeOutCubic;
 class ResponsiveCenter extends StatelessWidget {
   final Widget child;
   final double maxWidth;
+  final AlignmentGeometry alignment;
+  final double? heightFactor;
 
   const ResponsiveCenter({
     super.key,
     required this.child,
     this.maxWidth = 1100,
+    this.alignment = Alignment.topCenter,
+    this.heightFactor,
   });
 
   @override
   Widget build(BuildContext context) {
     return Align(
-      alignment: Alignment.topCenter,
+      alignment: alignment,
+      heightFactor: heightFactor,
       child: ConstrainedBox(
         constraints: BoxConstraints(maxWidth: maxWidth),
         child: child,
       ),
     );
   }
+}
+
+/// Apple-style centered modal dialog with subtle blur + scale/fade motion.
+Future<T?> showAppleCenterDialog<T>({
+  required BuildContext context,
+  required WidgetBuilder builder,
+  double maxWidth = 360,
+  bool barrierDismissible = true,
+}) {
+  final isLowEnd = KhangPerformanceScope.of(context);
+  return showGeneralDialog<T>(
+    context: context,
+    barrierDismissible: barrierDismissible,
+    barrierLabel: 'Dismiss',
+    barrierColor: Colors.black.withValues(alpha: 0.52),
+    transitionDuration: Duration(milliseconds: isLowEnd ? 140 : 220),
+    pageBuilder: (ctx, _, __) {
+      final p = ctx.palette;
+      return SafeArea(
+        child: Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 24),
+            child: ConstrainedBox(
+              constraints: BoxConstraints(
+                maxWidth: maxWidth,
+                maxHeight: MediaQuery.sizeOf(ctx).height * 0.82,
+              ),
+              child: Material(
+                color: Colors.transparent,
+                child: ClipRRect(
+                  borderRadius: BorderRadius.circular(22),
+                  child: isLowEnd
+                      ? Container(
+                          decoration: BoxDecoration(
+                            color: p.panel,
+                            borderRadius: BorderRadius.circular(22),
+                            border: Border.all(color: p.border, width: 0.6),
+                          ),
+                          child: builder(ctx),
+                        )
+                      : BackdropFilter(
+                          filter: ImageFilter.blur(sigmaX: 20, sigmaY: 20),
+                          child: Container(
+                            decoration: BoxDecoration(
+                              color: p.isLight
+                                  ? const Color(0xF0FFFFFF)
+                                  : const Color(0xE81C1C1E),
+                              borderRadius: BorderRadius.circular(22),
+                              border: Border.all(color: p.border, width: 0.6),
+                            ),
+                            child: builder(ctx),
+                          ),
+                        ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+    },
+    transitionBuilder: (_, animation, __, child) {
+      final curved = CurvedAnimation(
+        parent: animation,
+        curve: Curves.easeOutCubic,
+        reverseCurve: Curves.easeInCubic,
+      );
+      return FadeTransition(
+        opacity: curved,
+        child: ScaleTransition(
+          scale: Tween<double>(begin: 0.94, end: 1.0).animate(curved),
+          child: child,
+        ),
+      );
+    },
+  );
 }
 
 class AmbientStudioBackdrop extends StatelessWidget {
@@ -59,7 +141,7 @@ class AppleGroupedSection extends StatelessWidget {
     this.footer,
     required this.children,
     this.margin = const EdgeInsets.only(bottom: 24),
-    this.dividerIndent = 52,
+    this.dividerIndent = 50,
   });
 
   @override
@@ -88,19 +170,19 @@ class AppleGroupedSection extends StatelessWidget {
         children: [
           if (header != null && header!.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 7),
+              padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
               child: Text(
                 header!.toUpperCase(),
                 style: TextStyle(
                   fontSize: 12,
                   fontWeight: FontWeight.w600,
-                  letterSpacing: 0.35,
+                  letterSpacing: 0.4,
                   color: p.textSecondary,
                 ),
               ),
             ),
           ClipRRect(
-            borderRadius: BorderRadius.circular(12),
+            borderRadius: BorderRadius.circular(14),
             child: ColoredBox(
               color: p.panel,
               child: Column(
@@ -111,12 +193,12 @@ class AppleGroupedSection extends StatelessWidget {
           ),
           if (footer != null && footer!.isNotEmpty)
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 7, 16, 0),
+              padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
               child: Text(
                 footer!,
                 style: TextStyle(
-                  fontSize: 12,
-                  height: 1.35,
+                  fontSize: 12.5,
+                  height: 1.38,
                   color: p.textSecondary,
                 ),
               ),
@@ -156,29 +238,27 @@ class AppleSettingsTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final hasBadge = icon != null;
+    final hasIcon = icon != null;
 
-    Widget content = ConstrainedBox(
-      constraints: const BoxConstraints(minHeight: 48),
+    final Widget content = ConstrainedBox(
+      constraints: const BoxConstraints(minHeight: 50),
       child: Padding(
         padding: EdgeInsets.symmetric(
-          horizontal: 14,
-          vertical: subtitle != null ? 10 : 8,
+          horizontal: 16,
+          vertical: subtitle != null ? 11 : 10,
         ),
         child: Row(
           children: [
-            if (hasBadge) ...[
-              Container(
-                width: 28,
-                height: 28,
-                decoration: BoxDecoration(
-                  color: iconBgColor ?? p.accent,
-                  borderRadius: BorderRadius.circular(7),
-                ),
-                child: Icon(
-                  icon,
-                  size: 16.5,
-                  color: iconColor ?? Colors.white,
+            if (hasIcon) ...[
+              SizedBox(
+                width: 24,
+                child: Center(
+                  child: Icon(
+                    icon,
+                    size: 20,
+                    color: iconColor ??
+                        (titleColor ?? p.textSecondary.withValues(alpha: 0.92)),
+                  ),
                 ),
               ),
               const SizedBox(width: 12),
@@ -194,7 +274,7 @@ class AppleSettingsTile extends StatelessWidget {
                     overflow: TextOverflow.ellipsis,
                     style: TextStyle(
                       fontSize: 15.5,
-                      fontWeight: FontWeight.w400,
+                      fontWeight: FontWeight.w500,
                       letterSpacing: -0.2,
                       color: titleColor ?? p.textPrimary,
                     ),
@@ -207,6 +287,7 @@ class AppleSettingsTile extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
                         fontSize: 12.5,
+                        height: 1.3,
                         color: p.textSecondary,
                       ),
                     ),
@@ -237,8 +318,8 @@ class AppleSettingsTile extends StatelessWidget {
               const SizedBox(width: 6),
               Icon(
                 CupertinoIcons.chevron_forward,
-                size: 15,
-                color: p.textSecondary.withValues(alpha: 0.65),
+                size: 14.5,
+                color: p.textSecondary.withValues(alpha: 0.55),
               ),
             ],
           ],
@@ -256,8 +337,8 @@ class AppleSettingsTile extends StatelessWidget {
           onTap!();
         },
         highlightColor: p.isLight
-            ? Colors.black.withValues(alpha: 0.05)
-            : Colors.white.withValues(alpha: 0.07),
+            ? Colors.black.withValues(alpha: 0.04)
+            : Colors.white.withValues(alpha: 0.06),
         splashColor: Colors.transparent,
         child: content,
       ),

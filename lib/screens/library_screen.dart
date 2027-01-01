@@ -13,6 +13,7 @@ import '../widgets/playlist_import_sheet.dart';
 import '../widgets/track_widgets.dart';
 import 'album_detail_screen.dart';
 import 'artist_profile_screen.dart';
+import 'listening_history_screen.dart';
 import 'now_playing_screen.dart';
 import 'wrapped_story_screen.dart';
 
@@ -312,6 +313,77 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       ),
     );
 
+    final historyCount =
+        state.history.isNotEmpty ? state.history.length : state.playRecords.length;
+    final historySubtitle = state.history.isNotEmpty
+        ? '$historyCount ${tr('bài', 'tracks')} · ${state.history.first.title}'
+        : (state.playRecords.isNotEmpty
+            ? '$historyCount ${tr('bài', 'tracks')} · ${state.playRecords.first.title}'
+            : tr('Xem lại bài hát bạn đã nghe gần đây', 'Browse recently played songs'));
+
+    final historyCard = TactileScaleButton(
+      pressedScale: 0.985,
+      onTap: () => openListeningHistoryScreen(context),
+      child: Container(
+        key: const Key('library_history_card'),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+        decoration: BoxDecoration(
+          color: p.panel,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                color: p.cardHover,
+                borderRadius: BorderRadius.circular(11),
+              ),
+              child: Icon(
+                CupertinoIcons.clock,
+                color: p.accent,
+                size: 20,
+              ),
+            ),
+            const SizedBox(width: 13),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    tr('Lịch sử nghe', 'Listening History'),
+                    style: TextStyle(
+                      fontSize: 15.5,
+                      fontWeight: FontWeight.w600,
+                      letterSpacing: -0.2,
+                      color: p.textPrimary,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    historySubtitle,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: p.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Icon(
+              CupertinoIcons.chevron_forward,
+              size: 15,
+              color: p.textSecondary.withValues(alpha: 0.6),
+            ),
+          ],
+        ),
+      ),
+    );
+
     return ListView(
       physics: const BouncingScrollPhysics(
         parent: AlwaysScrollableScrollPhysics(),
@@ -325,7 +397,9 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             Expanded(child: downloadsCard),
           ],
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 10),
+        historyCard,
+        const SizedBox(height: 10),
         importPlatformCard,
         if (state.followedArtists.isNotEmpty) ...[
           const SizedBox(height: 22),
@@ -668,7 +742,7 @@ class _PlatformDotBadge extends StatelessWidget {
   }
 }
 
-class _TrackCollectionPage extends ConsumerWidget {
+class _TrackCollectionPage extends ConsumerStatefulWidget {
   final String title;
   final String subtitle;
   final String? playlistId;
@@ -682,25 +756,50 @@ class _TrackCollectionPage extends ConsumerWidget {
   });
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_TrackCollectionPage> createState() =>
+      _TrackCollectionPageState();
+}
+
+class _TrackCollectionPageState extends ConsumerState<_TrackCollectionPage> {
+  final TextEditingController _filterCtrl = TextEditingController();
+  String _filterQuery = '';
+
+  @override
+  void dispose() {
+    _filterCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final p = context.palette;
     final state = ref.watch(appStateProvider);
 
-    final List<Track> tracks;
-    if (playlistId != null) {
+    final List<Track> allTracks;
+    if (widget.playlistId != null) {
       final pl = state.customPlaylists
-          .where((e) => e.id == playlistId)
+          .where((e) => e.id == widget.playlistId)
           .firstOrNull;
-      tracks = pl?.tracks ?? const [];
+      allTracks = pl?.tracks ?? const [];
     } else {
-      tracks = state.likedSongs;
+      allTracks = state.likedSongs;
     }
+
+    final q = _filterQuery.trim().toLowerCase();
+    final tracks = q.isEmpty
+        ? allTracks
+        : allTracks
+            .where((t) =>
+                t.title.toLowerCase().contains(q) ||
+                t.artist.toLowerCase().contains(q) ||
+                t.album.toLowerCase().contains(q))
+            .toList();
 
     return Scaffold(
       backgroundColor: p.canvas,
       appBar: AppBar(
         title: Text(
-          title,
+          widget.title,
           style: TextStyle(
             fontWeight: FontWeight.w700,
             fontSize: 17,
@@ -708,17 +807,18 @@ class _TrackCollectionPage extends ConsumerWidget {
           ),
         ),
         actions: [
-          if (tracks.isNotEmpty) ...[
+          if (allTracks.isNotEmpty) ...[
             IconButton(
               tooltip: 'Tải toàn bộ offline',
               onPressed: () {
-                final id = playlistId ?? 'col-${title.hashCode.abs()}';
+                final id =
+                    widget.playlistId ?? 'col-${widget.title.hashCode.abs()}';
                 state.downloadFullAlbum(
                   albumId: id,
-                  albumTitle: title,
-                  coverUrl: tracks.first.artworkUrl,
+                  albumTitle: widget.title,
+                  coverUrl: allTracks.first.artworkUrl,
                   artist: 'Playlist',
-                  tracks: tracks,
+                  tracks: allTracks,
                 );
               },
               icon: Icon(
@@ -729,10 +829,10 @@ class _TrackCollectionPage extends ConsumerWidget {
             ),
             TextButton.icon(
               onPressed: () =>
-                  state.playTrack(tracks.first, contextQueue: tracks),
+                  state.playTrack(allTracks.first, contextQueue: allTracks),
               icon: Icon(CupertinoIcons.play_fill, size: 14, color: p.accent),
               label: Text(
-                'Phát tất cả',
+                tr('Phát tất cả', 'Play All'),
                 style: TextStyle(color: p.accent, fontWeight: FontWeight.w700),
               ),
             ),
@@ -741,65 +841,124 @@ class _TrackCollectionPage extends ConsumerWidget {
       ),
       body: AmbientStudioBackdrop(
         child: ResponsiveCenter(
-          child: tracks.isEmpty
-              ? Center(
-                  child: Text(
-                    'Chưa có bài hát nào trong danh sách này.',
-                    style: TextStyle(color: p.textSecondary, fontSize: 14),
+          child: Column(
+            children: [
+              if (allTracks.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                  child: CupertinoSearchTextField(
+                    key: const Key('collection_filter_field'),
+                    controller: _filterCtrl,
+                    placeholder:
+                        tr('Tìm nhanh trong danh sách...', 'Filter tracks...'),
+                    backgroundColor: p.panel,
+                    style: TextStyle(color: p.textPrimary, fontSize: 14.5),
+                    placeholderStyle:
+                        TextStyle(color: p.textSecondary, fontSize: 14),
+                    itemColor: p.textSecondary,
+                    borderRadius: BorderRadius.circular(12),
+                    onChanged: (v) => setState(() => _filterQuery = v),
                   ),
-                )
-              : ListView.builder(
-                  itemExtent: 68.0,
-                  physics: const BouncingScrollPhysics(
-                    parent: AlwaysScrollableScrollPhysics(),
-                  ),
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
-                  itemCount: tracks.length,
-                  itemBuilder: (_, idx) {
-                    final t = tracks[idx];
-                    return TrackTile(
-                      track: t,
-                      contextQueue: tracks,
-                      onTapOverride: () {
-                        state.playTrack(t, contextQueue: tracks);
-                        openNowPlayingSheet(context);
-                      },
-                      trailing: playlistId != null
-                          ? IconButton(
-                              icon: Icon(
-                                CupertinoIcons.minus_circle,
-                                size: 19,
-                                color: p.textSecondary,
-                              ),
-                              onPressed: () => state.removeTrackFromPlaylist(
-                                playlistId!,
-                                t.id,
-                              ),
-                            )
-                          : null,
-                    );
-                  },
                 ),
+              Expanded(
+                child: tracks.isEmpty
+                    ? Center(
+                        child: Text(
+                          q.isNotEmpty
+                              ? tr('Không có bài hát khớp từ khóa.',
+                                  'No matching songs.')
+                              : tr('Chưa có bài hát nào trong danh sách này.',
+                                  'No songs in this list yet.'),
+                          style: TextStyle(color: p.textSecondary, fontSize: 14),
+                        ),
+                      )
+                    : ListView.builder(
+                        itemExtent: 68.0,
+                        physics: const BouncingScrollPhysics(
+                          parent: AlwaysScrollableScrollPhysics(),
+                        ),
+                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
+                        itemCount: tracks.length,
+                        itemBuilder: (_, idx) {
+                          final t = tracks[idx];
+                          return TrackTile(
+                            track: t,
+                            contextQueue: tracks,
+                            onTapOverride: () {
+                              state.playTrack(t, contextQueue: tracks);
+                              openNowPlayingSheet(context);
+                            },
+                            trailing: widget.playlistId != null
+                                ? IconButton(
+                                    icon: Icon(
+                                      CupertinoIcons.minus_circle,
+                                      size: 19,
+                                      color: p.textSecondary,
+                                    ),
+                                    onPressed: () =>
+                                        state.removeTrackFromPlaylist(
+                                      widget.playlistId!,
+                                      t.id,
+                                    ),
+                                  )
+                                : null,
+                          );
+                        },
+                      ),
+              ),
+            ],
+          ),
         ),
       ),
     );
   }
 }
 
-class _DownloadsPage extends ConsumerWidget {
+class _DownloadsPage extends ConsumerStatefulWidget {
   const _DownloadsPage();
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) {
+  ConsumerState<_DownloadsPage> createState() => _DownloadsPageState();
+}
+
+class _DownloadsPageState extends ConsumerState<_DownloadsPage> {
+  final TextEditingController _filterCtrl = TextEditingController();
+  String _filterQuery = '';
+
+  @override
+  void dispose() {
+    _filterCtrl.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
     final p = context.palette;
     final state = ref.watch(appStateProvider);
-    final tracks = state.downloads.map((d) => d.track).toList();
+    final q = _filterQuery.trim().toLowerCase();
+    final filteredDownloads = q.isEmpty
+        ? state.downloads
+        : state.downloads
+            .where((d) =>
+                d.track.title.toLowerCase().contains(q) ||
+                d.track.artist.toLowerCase().contains(q) ||
+                d.track.album.toLowerCase().contains(q))
+            .toList();
+    final filteredAlbums = q.isEmpty
+        ? state.offlineAlbums
+        : state.offlineAlbums
+            .where((a) =>
+                a.title.toLowerCase().contains(q) ||
+                a.artist.toLowerCase().contains(q))
+            .toList();
+    final tracks = filteredDownloads.map((d) => d.track).toList();
+    final hasAny = state.downloads.isNotEmpty || state.offlineAlbums.isNotEmpty;
 
     return Scaffold(
       backgroundColor: p.canvas,
       appBar: AppBar(
         title: Text(
-          'Downloads (Ngoại tuyến)',
+          tr('Tải ngoại tuyến', 'Offline Downloads'),
           style: TextStyle(
             fontWeight: FontWeight.w700,
             fontSize: 17,
@@ -813,7 +972,7 @@ class _DownloadsPage extends ConsumerWidget {
                   state.playTrack(tracks.first, contextQueue: tracks),
               icon: Icon(CupertinoIcons.play_fill, size: 14, color: p.accent),
               label: Text(
-                'Phát tất cả',
+                tr('Phát tất cả', 'Play All'),
                 style: TextStyle(color: p.accent, fontWeight: FontWeight.w700),
               ),
             ),
@@ -821,152 +980,193 @@ class _DownloadsPage extends ConsumerWidget {
       ),
       body: AmbientStudioBackdrop(
         child: ResponsiveCenter(
-          child: state.downloads.isEmpty && state.offlineAlbums.isEmpty
+          child: !hasAny
               ? Center(
                   child: Text(
-                    'Chưa có bài hát hoặc album nào được tải xuống ngoại tuyến.',
+                    tr('Chưa có bài hát hoặc album nào được tải xuống ngoại tuyến.',
+                        'No offline tracks or albums yet.'),
                     style: TextStyle(color: p.textSecondary, fontSize: 14),
                   ),
                 )
-              : ListView(
-                  physics: const BouncingScrollPhysics(
-                    parent: AlwaysScrollableScrollPhysics(),
-                  ),
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 120),
+              : Column(
                   children: [
-                    if (state.offlineAlbums.isNotEmpty) ...[
-                      Text(
-                        'Album đã tải (${state.offlineAlbums.length})',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -0.3,
-                          color: p.textPrimary,
-                        ),
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+                      child: CupertinoSearchTextField(
+                        key: const Key('downloads_filter_field'),
+                        controller: _filterCtrl,
+                        placeholder: tr(
+                            'Tìm nhanh bản tải xuống...', 'Filter downloads...'),
+                        backgroundColor: p.panel,
+                        style: TextStyle(color: p.textPrimary, fontSize: 14.5),
+                        placeholderStyle:
+                            TextStyle(color: p.textSecondary, fontSize: 14),
+                        itemColor: p.textSecondary,
+                        borderRadius: BorderRadius.circular(12),
+                        onChanged: (v) => setState(() => _filterQuery = v),
                       ),
-                      const SizedBox(height: 10),
-                      ...state.offlineAlbums.map((album) {
-                        final availableTracks =
-                            state.getOfflineAlbumTracks(album);
-                        final localArt = album.artworkLocalPath;
-                        final hasLocalArt =
-                            localArt != null && File(localArt).existsSync();
-                        return InteractiveHoverCard(
-                          margin: const EdgeInsets.only(bottom: 10),
-                          padding: const EdgeInsets.symmetric(
-                            horizontal: 12,
-                            vertical: 10,
-                          ),
-                          onTap: () => openAlbumDetailScreen(
-                            context,
-                            offlineAlbum: album,
-                          ),
-                          builder: (_, __) => Row(
-                            children: [
-                              ClipRRect(
-                                borderRadius: BorderRadius.circular(10),
-                                child: hasLocalArt
-                                    ? Image.file(
-                                        File(localArt),
-                                        width: 54,
-                                        height: 54,
-                                        fit: BoxFit.cover,
-                                      )
-                                    : ArtworkImage(
-                                        url: album.artworkUrl,
-                                        size: 54,
-                                        borderRadius: 10,
-                                        memCacheSize: 140,
-                                      ),
-                              ),
-                              const SizedBox(width: 12),
-                              Expanded(
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(
-                                      album.title,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 14.5,
-                                        fontWeight: FontWeight.w700,
-                                        color: p.textPrimary,
-                                      ),
-                                    ),
-                                    const SizedBox(height: 2),
-                                    Text(
-                                      '${album.artist} • ${availableTracks.length} bài ngoại tuyến',
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(
-                                        fontSize: 12,
-                                        color: p.textSecondary,
-                                      ),
-                                    ),
-                                  ],
-                                ),
-                              ),
-                              IconButton(
-                                icon: const Icon(
-                                  CupertinoIcons.trash,
-                                  size: 18,
-                                  color: Colors.redAccent,
-                                ),
-                                onPressed: () =>
-                                    state.deleteOfflineAlbum(album.albumId),
-                              ),
-                            ],
-                          ),
-                        );
-                      }),
-                      const SizedBox(height: 18),
-                    ],
-                    if (state.downloads.isNotEmpty) ...[
-                      Text(
-                        'Bài hát đã tải (${state.downloads.length})',
-                        style: TextStyle(
-                          fontSize: 16,
-                          fontWeight: FontWeight.w800,
-                          letterSpacing: -0.3,
-                          color: p.textPrimary,
-                        ),
-                      ),
-                      const SizedBox(height: 8),
-                      ...state.downloads.map((rec) {
-                        final mb =
-                            (rec.fileSize / (1024 * 1024)).toStringAsFixed(1);
-                        return TrackTile(
-                          track: rec.track,
-                          contextQueue: tracks,
-                          onTapOverride: () {
-                            state.playTrack(rec.track, contextQueue: tracks);
-                            openNowPlayingSheet(context);
-                          },
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Text(
-                                '$mb MB',
+                    ),
+                    Expanded(
+                      child: filteredAlbums.isEmpty && filteredDownloads.isEmpty
+                          ? Center(
+                              child: Text(
+                                tr('Không có bản tải khớp từ khóa.',
+                                    'No matching downloads.'),
                                 style: TextStyle(
-                                  fontSize: 11,
-                                  color: p.textSecondary,
-                                ),
+                                    color: p.textSecondary, fontSize: 14),
                               ),
-                              IconButton(
-                                icon: const Icon(
-                                  CupertinoIcons.trash,
-                                  size: 18,
-                                  color: Colors.redAccent,
-                                ),
-                                onPressed: () =>
-                                    state.deleteDownload(rec.track.id),
+                            )
+                          : ListView(
+                              physics: const BouncingScrollPhysics(
+                                parent: AlwaysScrollableScrollPhysics(),
                               ),
-                            ],
-                          ),
-                        );
-                      }),
-                    ],
+                              padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
+                              children: [
+                                if (filteredAlbums.isNotEmpty) ...[
+                                  Text(
+                                    'Album đã tải (${filteredAlbums.length})',
+                                    style: TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: -0.3,
+                                      color: p.textPrimary,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 10),
+                                  ...filteredAlbums.map((album) {
+                                    final availableTracks =
+                                        state.getOfflineAlbumTracks(album);
+                                    final localArt = album.artworkLocalPath;
+                                    final hasLocalArt = localArt != null &&
+                                        File(localArt).existsSync();
+                                    return InteractiveHoverCard(
+                                      margin: const EdgeInsets.only(bottom: 10),
+                                      padding: const EdgeInsets.symmetric(
+                                        horizontal: 12,
+                                        vertical: 10,
+                                      ),
+                                      onTap: () => openAlbumDetailScreen(
+                                        context,
+                                        offlineAlbum: album,
+                                      ),
+                                      builder: (_, __) => Row(
+                                        children: [
+                                          ClipRRect(
+                                            borderRadius:
+                                                BorderRadius.circular(10),
+                                            child: hasLocalArt
+                                                ? Image.file(
+                                                    File(localArt),
+                                                    width: 54,
+                                                    height: 54,
+                                                    fit: BoxFit.cover,
+                                                  )
+                                                : ArtworkImage(
+                                                    url: album.artworkUrl,
+                                                    size: 54,
+                                                    borderRadius: 10,
+                                                    memCacheSize: 140,
+                                                  ),
+                                          ),
+                                          const SizedBox(width: 12),
+                                          Expanded(
+                                            child: Column(
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                Text(
+                                                  album.title,
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 14.5,
+                                                    fontWeight: FontWeight.w700,
+                                                    color: p.textPrimary,
+                                                  ),
+                                                ),
+                                                const SizedBox(height: 2),
+                                                Text(
+                                                  '${album.artist} • ${availableTracks.length} bài ngoại tuyến',
+                                                  maxLines: 1,
+                                                  overflow:
+                                                      TextOverflow.ellipsis,
+                                                  style: TextStyle(
+                                                    fontSize: 12,
+                                                    color: p.textSecondary,
+                                                  ),
+                                                ),
+                                              ],
+                                            ),
+                                          ),
+                                          IconButton(
+                                            icon: const Icon(
+                                              CupertinoIcons.trash,
+                                              size: 18,
+                                              color: Colors.redAccent,
+                                            ),
+                                            onPressed: () =>
+                                                state.deleteOfflineAlbum(
+                                              album.albumId,
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  }),
+                                  const SizedBox(height: 18),
+                                ],
+                                if (filteredDownloads.isNotEmpty) ...[
+                                  Text(
+                                    'Bài hát đã tải (${filteredDownloads.length})',
+                                    style: TextStyle(
+                                      fontSize: 16,
+                                      fontWeight: FontWeight.w800,
+                                      letterSpacing: -0.3,
+                                      color: p.textPrimary,
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  ...filteredDownloads.map((rec) {
+                                    final mb = (rec.fileSize / (1024 * 1024))
+                                        .toStringAsFixed(1);
+                                    return TrackTile(
+                                      track: rec.track,
+                                      contextQueue: tracks,
+                                      onTapOverride: () {
+                                        state.playTrack(
+                                          rec.track,
+                                          contextQueue: tracks,
+                                        );
+                                        openNowPlayingSheet(context);
+                                      },
+                                      trailing: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            '$mb MB',
+                                            style: TextStyle(
+                                              fontSize: 11,
+                                              color: p.textSecondary,
+                                            ),
+                                          ),
+                                          IconButton(
+                                            icon: const Icon(
+                                              CupertinoIcons.trash,
+                                              size: 18,
+                                              color: Colors.redAccent,
+                                            ),
+                                            onPressed: () => state
+                                                .deleteDownload(rec.track.id),
+                                          ),
+                                        ],
+                                      ),
+                                    );
+                                  }),
+                                ],
+                              ],
+                            ),
+                    ),
                   ],
                 ),
         ),

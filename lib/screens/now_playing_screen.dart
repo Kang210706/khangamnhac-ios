@@ -146,13 +146,43 @@ class NowPlayingScreen extends ConsumerStatefulWidget {
   ConsumerState<NowPlayingScreen> createState() => _NowPlayingScreenState();
 }
 
-class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
+class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
+    with SingleTickerProviderStateMixin {
   final ValueNotifier<double> _artSwipeDx = ValueNotifier<double>(0.0);
+  late final AnimationController _heartCtrl;
+  bool _heartLikedState = true;
+  bool _showHeartOverlay = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _heartCtrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 650),
+    )..addStatusListener((status) {
+        if (status == AnimationStatus.completed && mounted) {
+          setState(() => _showHeartOverlay = false);
+        }
+      });
+  }
 
   @override
   void dispose() {
+    _heartCtrl.dispose();
     _artSwipeDx.dispose();
     super.dispose();
+  }
+
+  void _triggerDoubleTapLike(Track track) {
+    final state = ref.read(appStateProvider);
+    final willLike = !state.likedTrackIds.contains(track.id);
+    HapticFeedback.mediumImpact();
+    state.toggleLike(track);
+    setState(() {
+      _heartLikedState = willLike;
+      _showHeartOverlay = true;
+    });
+    _heartCtrl.forward(from: 0.0);
   }
 
   void _onArtHorizontalDragUpdate(DragUpdateDetails details) {
@@ -388,6 +418,8 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                               children: [
                                 GestureDetector(
                                   key: const ValueKey('artwork'),
+                                  onDoubleTap: () =>
+                                      _triggerDoubleTapLike(track),
                                   onHorizontalDragUpdate:
                                       _onArtHorizontalDragUpdate,
                                   onHorizontalDragEnd:
@@ -421,197 +453,112 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
                                               clipBehavior: Clip.none,
                                               alignment: Alignment.center,
                                               children: [
-                                                if (!lowEndMode)
-                                                  Positioned.fill(
-                                                    child: IgnorePointer(
-                                                      child: Transform.scale(
-                                                        scale: 1.24,
-                                                        child: AnimatedOpacity(
-                                                          opacity: isPlaying
-                                                              ? 1.0
-                                                              : 0.52,
-                                                          duration:
-                                                              disableAnimations
-                                                                  ? Duration.zero
-                                                                  : const Duration(
-                                                                      milliseconds:
-                                                                          380),
-                                                          curve: Curves
-                                                              .easeOutCubic,
-                                                          child: DecoratedBox(
-                                                            decoration:
-                                                                BoxDecoration(
-                                                              shape: BoxShape
-                                                                  .circle,
-                                                              gradient:
-                                                                  RadialGradient(
-                                                                colors: [
-                                                                  vibrant
-                                                                      .withValues(
-                                                                          alpha:
-                                                                              0.30),
-                                                                  dominant
-                                                                      .withValues(
-                                                                          alpha:
-                                                                              0.14),
-                                                                  Colors
-                                                                      .transparent,
-                                                                ],
-                                                                stops: const [
-                                                                  0.0,
-                                                                  0.48,
-                                                                  1.0,
-                                                                ],
-                                                              ),
-                                                            ),
-                                                          ),
-                                                        ),
-                                                      ),
-                                                    ),
-                                                  ),
-                                                if (!lowEndMode)
-                                                  Positioned.fill(
-                                                    left: -7,
-                                                    right: -7,
-                                                    top: -7,
-                                                    bottom: -7,
-                                                    child: IgnorePointer(
-                                                      child: AnimatedOpacity(
-                                                        opacity: isPlaying
-                                                            ? 0.90
-                                                            : 0.35,
-                                                        duration:
-                                                            disableAnimations
-                                                                ? Duration.zero
-                                                                : const Duration(
-                                                                    milliseconds:
-                                                                        320),
-                                                        curve:
-                                                            Curves.easeOutCubic,
-                                                        child: DecoratedBox(
-                                                          decoration:
-                                                              BoxDecoration(
-                                                            borderRadius:
-                                                                BorderRadius
-                                                                    .circular(
-                                                                        31),
-                                                            border: Border.all(
-                                                              color: vibrant
-                                                                  .withValues(
-                                                                      alpha:
-                                                                          0.28),
-                                                              width: 1.0,
-                                                            ),
-                                                          ),
-                                                        ),
-                                                      ),
-                                                    ),
-                                                  ),
-                                                AnimatedContainer(
-                                                  duration: disableAnimations
-                                                      ? Duration.zero
-                                                      : Duration(
-                                                          milliseconds:
-                                                              lowEndMode
-                                                                  ? 140
-                                                                  : 320,
-                                                        ),
-                                                  curve: Curves.easeOutCubic,
-                                                  padding:
-                                                      const EdgeInsets.all(5.5),
+                                                DecoratedBox(
                                                   decoration: BoxDecoration(
                                                     borderRadius:
                                                         BorderRadius.circular(
-                                                            24.5),
-                                                    gradient: LinearGradient(
-                                                      begin: Alignment.topLeft,
-                                                      end:
-                                                          Alignment.bottomRight,
-                                                      colors: [
-                                                        Colors.white.withValues(
-                                                          alpha: isPlaying
-                                                              ? 0.14
-                                                              : 0.07,
-                                                        ),
-                                                        dominant.withValues(
-                                                          alpha: isPlaying
-                                                              ? 0.16
-                                                              : 0.06,
-                                                        ),
-                                                      ],
-                                                    ),
-                                                    border: Border.all(
-                                                      color: (isPlaying
-                                                              ? Color.lerp(
-                                                                  Colors.white,
-                                                                  vibrant,
-                                                                  0.35)!
-                                                              : Colors.white)
-                                                          .withValues(
-                                                        alpha: isPlaying
-                                                            ? 0.24
-                                                            : 0.11,
-                                                      ),
-                                                      width: 1.0,
-                                                    ),
+                                                            16.0),
+                                                    boxShadow: lowEndMode
+                                                        ? null
+                                                        : [
+                                                            BoxShadow(
+                                                              color: Colors
+                                                                  .black
+                                                                  .withValues(
+                                                                      alpha: isPlaying
+                                                                          ? 0.48
+                                                                          : 0.28),
+                                                              blurRadius:
+                                                                  isPlaying
+                                                                      ? 28
+                                                                      : 16,
+                                                              offset:
+                                                                  const Offset(
+                                                                      0, 12),
+                                                            ),
+                                                          ],
                                                   ),
-                                                  child: DecoratedBox(
-                                                    decoration: BoxDecoration(
-                                                      borderRadius:
-                                                          BorderRadius.circular(
-                                                              20.0),
-                                                      border: Border.all(
-                                                        color: Colors.white
-                                                            .withValues(
-                                                          alpha: isPlaying
-                                                              ? 0.22
-                                                              : 0.14,
-                                                        ),
-                                                        width: 0.9,
-                                                      ),
-                                                      boxShadow: lowEndMode
-                                                          ? null
-                                                          : [
-                                                              BoxShadow(
-                                                                color: Colors
-                                                                    .black
-                                                                    .withValues(
-                                                                        alpha:
-                                                                            0.42),
-                                                                blurRadius: 20,
-                                                                offset:
-                                                                    const Offset(
-                                                                        0, 10),
-                                                              ),
-                                                            ],
-                                                    ),
-                                                    child: SciFiCoverTransition(
-                                                      url: bannerTrack
-                                                          .artworkUrl,
-                                                      trackKey: bannerTrack.id,
-                                                      size: maxArtSize,
-                                                      borderRadius: 19.0,
-                                                      highQuality: true,
-                                                      lowEndMode: lowEndMode,
-                                                      direction: transitionDir,
-                                                      accentColor: vibrant,
-                                                      honorFullDuration:
-                                                          isCrossfadeSynced,
-                                                      transitionDuration:
-                                                          Duration(
-                                                        milliseconds:
-                                                            isCrossfadeSynced
-                                                                ? bannerDurationMs
-                                                                : (lowEndMode
-                                                                    ? 550
-                                                                    : bannerDurationMs
-                                                                        .clamp(
-                                                                            1300,
-                                                                            1600)),
-                                                      ),
+                                                  child: SciFiCoverTransition(
+                                                    url: bannerTrack.artworkUrl,
+                                                    trackKey: bannerTrack.id,
+                                                    size: maxArtSize,
+                                                    borderRadius: 16.0,
+                                                    highQuality: true,
+                                                    lowEndMode: lowEndMode,
+                                                    direction: transitionDir,
+                                                    accentColor: vibrant,
+                                                    honorFullDuration:
+                                                        isCrossfadeSynced,
+                                                    transitionDuration:
+                                                        Duration(
+                                                      milliseconds:
+                                                          isCrossfadeSynced
+                                                              ? bannerDurationMs
+                                                              : (lowEndMode
+                                                                  ? 550
+                                                                  : bannerDurationMs
+                                                                      .clamp(
+                                                                          1300,
+                                                                          1600)),
                                                     ),
                                                   ),
                                                 ),
+                                                if (_showHeartOverlay)
+                                                  IgnorePointer(
+                                                    child: AnimatedBuilder(
+                                                      animation: _heartCtrl,
+                                                      builder: (_, __) {
+                                                        final t =
+                                                            _heartCtrl.value;
+                                                        final scale = t < 0.28
+                                                            ? 0.5 +
+                                                                (t / 0.28) *
+                                                                    0.72
+                                                            : (t < 0.5
+                                                                ? 1.22 -
+                                                                    ((t - 0.28) /
+                                                                            0.22) *
+                                                                        0.22
+                                                                : 1.0 +
+                                                                    (t - 0.5) *
+                                                                        0.12);
+                                                        final opacity = t < 0.65
+                                                            ? 1.0
+                                                            : (1.0 -
+                                                                    (t - 0.65) /
+                                                                        0.35)
+                                                                .clamp(
+                                                                    0.0, 1.0);
+                                                        return Opacity(
+                                                          opacity: opacity,
+                                                          child: Transform.scale(
+                                                            scale: scale,
+                                                            child: Icon(
+                                                              _heartLikedState
+                                                                  ? CupertinoIcons
+                                                                      .heart_fill
+                                                                  : CupertinoIcons
+                                                                      .heart_slash_fill,
+                                                              size: 84,
+                                                              color: _heartLikedState
+                                                                  ? const Color(
+                                                                      0xFFFA2D48)
+                                                                  : Colors
+                                                                      .white70,
+                                                              shadows: const [
+                                                                Shadow(
+                                                                  color: Colors
+                                                                      .black45,
+                                                                  blurRadius:
+                                                                      18,
+                                                                ),
+                                                              ],
+                                                            ),
+                                                          ),
+                                                        );
+                                                      },
+                                                    ),
+                                                  ),
                                               ],
                                             ),
                                           ),
@@ -1125,6 +1072,8 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen> {
             padding: EdgeInsets.only(top: topInset > 0 ? 16 : 24),
             child: ResponsiveCenter(
               maxWidth: 640,
+              alignment: Alignment.bottomCenter,
+              heightFactor: 1.0,
               child: Container(
                 height: MediaQuery.of(context).size.height * 0.72,
                 decoration: BoxDecoration(

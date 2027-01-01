@@ -9,6 +9,7 @@ import 'package:flutter/services.dart';
 import 'package:just_audio/just_audio.dart';
 import '../models/music_models.dart';
 import 'dsp_service.dart';
+import 'lockscreen_artwork_cache.dart';
 
 typedef AudioPlayerFactory = AudioPlayer Function();
 
@@ -51,6 +52,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   void Function(Track track)? onReadyForPreloadCallback;
   void Function(Track track, String reason, {Duration? resumePosition})?
       onPlaybackFailureCallback;
+  String? Function(String trackId)? resolveOfflineArtworkPath;
 
   final List<StreamSubscription<dynamic>> _sessionSubs = [];
   final List<StreamSubscription<dynamic>> _subsA = [];
@@ -93,9 +95,35 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   DateTime _lastNativeAdvanceAt = DateTime.fromMillisecondsSinceEpoch(0);
   bool _didCorrectPostAdvancePos = false;
 
-  MediaItem _buildMediaItem(Track track, Duration duration) {
-    final rawArt = track.artworkUrl.trim();
-    final parsedArt = rawArt.isNotEmpty ? Uri.tryParse(rawArt) : null;
+  MediaItem _buildMediaItem(
+    Track track,
+    Duration duration, {
+    String? localArtPath,
+  }) {
+    final resolvedLocal = localArtPath ??
+        resolveOfflineArtworkPath?.call(track.id) ??
+        LockscreenArtworkCache.instance.peekCachedPath(
+          track.id,
+          track.artworkUrl,
+        );
+    final hasValidLocal = resolvedLocal != null &&
+        resolvedLocal.isNotEmpty &&
+        File(resolvedLocal).existsSync();
+
+    if (hasValidLocal) {
+      return MediaItem(
+        id: track.id,
+        title: track.title,
+        artist: track.artist,
+        album: track.album,
+        duration: duration > Duration.zero ? duration : null,
+        artUri: Uri.file(resolvedLocal),
+        extras: {'artCacheFile': resolvedLocal},
+      );
+    }
+
+    final safeUrl = LockscreenArtworkCache.safeImmediateUrl(track.artworkUrl);
+    final parsedArt = Uri.tryParse(safeUrl);
     final safeArt = (parsedArt != null &&
             (parsedArt.scheme == 'http' ||
                 parsedArt.scheme == 'https' ||
@@ -111,6 +139,31 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
       duration: duration > Duration.zero ? duration : null,
       artUri: safeArt,
     );
+  }
+
+  void _publishMediaItem(Track track, Duration duration) {
+    final item = _buildMediaItem(track, duration);
+    mediaItem.add(item);
+    final hasLocalFile = item.extras?['artCacheFile'] is String;
+    if (!hasLocalFile) {
+      unawaited(_hydrateLockscreenArtwork(track));
+    }
+  }
+
+  Future<void> _hydrateLockscreenArtwork(Track track) async {
+    final offlinePath = resolveOfflineArtworkPath?.call(track.id);
+    final localPath = await LockscreenArtworkCache.instance.resolveLocalPath(
+      track,
+      offlineArtworkPath: offlinePath,
+    );
+    if (_disposed || localPath == null || _activeTrack?.id != track.id) return;
+    final current = mediaItem.value;
+    if (current != null &&
+        current.id == track.id &&
+        current.extras?['artCacheFile'] == localPath) {
+      return;
+    }
+    mediaItem.add(_buildMediaItem(track, _duration, localArtPath: localPath));
   }
 
   static Duration sanitizeDuration(Duration? raw, {int expectedSec = 0}) {
@@ -704,7 +757,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
         _emitBuffering(false);
         _emitPlaying(true);
 
-        mediaItem.add(_buildMediaItem(nextTrack, _duration));
+        _publishMediaItem(nextTrack, _duration);
         if (!_positionCtrl.isClosed) _positionCtrl.add(Duration.zero);
         if (!_durationCtrl.isClosed) {
           _durationCtrl.add(_duration);
@@ -1391,7 +1444,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
             _emitBuffering(false);
             _emitPlaying(true);
 
-            mediaItem.add(_buildMediaItem(track, _duration));
+            _publishMediaItem(track, _duration);
             if (!_positionCtrl.isClosed) _positionCtrl.add(_position);
             if (!_durationCtrl.isClosed) {
               _durationCtrl.add(_duration);
@@ -1499,7 +1552,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
           _duration = standbyDur;
           if (!_durationCtrl.isClosed) _durationCtrl.add(standbyDur);
         }
-        mediaItem.add(_buildMediaItem(track, _duration));
+        _publishMediaItem(track, _duration);
         _broadcastState();
         try {
           await _withControlTimeout(_activePlayer.setVolume(targetVolume));
@@ -1571,7 +1624,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
         return;
       }
 
-      mediaItem.add(_buildMediaItem(track, _duration));
+      _publishMediaItem(track, _duration);
       _broadcastState();
 
       try {
@@ -1870,7 +1923,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
 
   void syncLockScreenState() {
     if (_disposed || _activeTrack == null) return;
-    mediaItem.add(_buildMediaItem(_activeTrack!, _duration));
+    _publishMediaItem(_activeTrack!, _duration);
     _lastPositionBroadcastAt = DateTime.fromMillisecondsSinceEpoch(0);
     _broadcastState();
   }

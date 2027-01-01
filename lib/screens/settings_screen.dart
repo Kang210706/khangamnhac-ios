@@ -9,6 +9,7 @@ import '../services/sleep_timer_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/app_strings.dart';
 import '../widgets/auth_modal_sheet.dart';
+import '../widgets/crossfade_dialog.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/sleep_timer_sheet.dart';
 import 'settings/audio_effects_settings_page.dart';
@@ -21,8 +22,6 @@ export '../widgets/auth_modal_sheet.dart';
 
 class SettingsScreen extends ConsumerWidget {
   const SettingsScreen({super.key});
-
-  static const List<int> _crossfadePresets = [0, 3, 5, 8, 10];
 
   void _push(BuildContext context, Widget page) {
     Navigator.of(context).push(
@@ -41,6 +40,92 @@ class SettingsScreen extends ConsumerWidget {
     return tr('Tắt', 'Off');
   }
 
+  Future<void> _showLanguageDialog(BuildContext context, AppState state) {
+    return showAppleCenterDialog<void>(
+      context: context,
+      maxWidth: 320,
+      builder: (ctx) {
+        final p = ctx.palette;
+        Widget option(String code, String label) {
+          final selected = state.languageCode == code;
+          return Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: () {
+                HapticFeedback.selectionClick();
+                state.setLanguage(code);
+                Navigator.of(ctx).pop();
+              },
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 50),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          label,
+                          style: TextStyle(
+                            fontSize: 15.5,
+                            fontWeight:
+                                selected ? FontWeight.w600 : FontWeight.w500,
+                            color: selected ? p.accent : p.textPrimary,
+                          ),
+                        ),
+                      ),
+                      if (selected)
+                        Icon(
+                          CupertinoIcons.check_mark,
+                          size: 16,
+                          color: p.accent,
+                        ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(18, 18, 18, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                tr('Ngôn ngữ', 'Language'),
+                style: TextStyle(
+                  fontSize: 18,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.3,
+                  color: p.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 12),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(14),
+                child: ColoredBox(
+                  color: p.isLight
+                      ? Colors.black.withValues(alpha: 0.04)
+                      : Colors.white.withValues(alpha: 0.05),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      option('vi', 'Tiếng Việt'),
+                      Divider(height: 0.5, thickness: 0.5, color: p.border),
+                      option('en', 'English'),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final p = context.palette;
@@ -52,6 +137,8 @@ class SettingsScreen extends ConsumerWidget {
         File(avatarPath).existsSync();
     final enabledLyricsCount =
         state.lyricsSources.where((s) => s.enabled).length;
+    final crossfadeActive =
+        state.crossfadeEnabled && state.crossfadeDuration > 0;
 
     return AmbientStudioBackdrop(
       child: SafeArea(
@@ -64,7 +151,7 @@ class SettingsScreen extends ConsumerWidget {
             ),
             slivers: [
               SliverPadding(
-                padding: const EdgeInsets.fromLTRB(16, 14, 16, 16),
+                padding: const EdgeInsets.fromLTRB(16, 16, 16, 18),
                 sliver: SliverToBoxAdapter(
                   child: Text(
                     tr('Cài đặt', 'Settings'),
@@ -77,9 +164,9 @@ class SettingsScreen extends ConsumerWidget {
                 sliver: SliverToBoxAdapter(
                   child: Column(
                     children: [
-                      // Account Header Card
+                      // Account card
                       AppleGroupedSection(
-                        margin: const EdgeInsets.only(bottom: 22),
+                        margin: const EdgeInsets.only(bottom: 26),
                         dividerIndent: 16,
                         children: [
                           Material(
@@ -100,8 +187,8 @@ class SettingsScreen extends ConsumerWidget {
                               },
                               child: Padding(
                                 padding: const EdgeInsets.symmetric(
-                                  horizontal: 14,
-                                  vertical: 12,
+                                  horizontal: 16,
+                                  vertical: 14,
                                 ),
                                 child: Row(
                                   children: [
@@ -120,8 +207,8 @@ class SettingsScreen extends ConsumerWidget {
                                             )
                                           : Icon(
                                               CupertinoIcons.person_fill,
-                                              size: 24,
-                                              color: p.accent,
+                                              size: 22,
+                                              color: p.textSecondary,
                                             ),
                                     ),
                                     const SizedBox(width: 14),
@@ -139,6 +226,7 @@ class SettingsScreen extends ConsumerWidget {
                                             style: TextStyle(
                                               fontSize: 16.5,
                                               fontWeight: FontWeight.w600,
+                                              letterSpacing: -0.25,
                                               color: p.textPrimary,
                                             ),
                                           ),
@@ -147,8 +235,8 @@ class SettingsScreen extends ConsumerWidget {
                                             user?.email.isNotEmpty == true
                                                 ? user!.email
                                                 : tr(
-                                                    'Đồng bộ thư viện & hồ sơ',
-                                                    'Sync library & profile',
+                                                    'Đăng nhập để đồng bộ thư viện',
+                                                    'Sign in to sync library',
                                                   ),
                                             maxLines: 1,
                                             overflow: TextOverflow.ellipsis,
@@ -162,9 +250,9 @@ class SettingsScreen extends ConsumerWidget {
                                     ),
                                     Icon(
                                       CupertinoIcons.chevron_forward,
-                                      size: 16,
+                                      size: 15,
                                       color: p.textSecondary
-                                          .withValues(alpha: 0.65),
+                                          .withValues(alpha: 0.55),
                                     ),
                                   ],
                                 ),
@@ -174,17 +262,13 @@ class SettingsScreen extends ConsumerWidget {
                         ],
                       ),
 
-                      // Playback Section
+                      // Playback
                       AppleGroupedSection(
-                        header: tr('NGHE NHẠC', 'PLAYBACK'),
+                        header: tr('Nghe nhạc', 'Playback'),
                         children: [
                           AppleSettingsTile(
                             icon: CupertinoIcons.waveform,
-                            iconBgColor: p.accent,
-                            title: tr(
-                              'Chất lượng & Hiệu ứng âm thanh',
-                              'Audio & Effects',
-                            ),
+                            title: tr('Chất lượng & Hiệu ứng', 'Audio & Effects'),
                             valueText: state.dspConfig.hasAnyActive
                                 ? state.dspConfig.eqPreset
                                 : tr('Mặc định', 'Default'),
@@ -195,50 +279,18 @@ class SettingsScreen extends ConsumerWidget {
                             ),
                           ),
                           AppleSettingsTile(
+                            key: const Key('settings_crossfade_tile'),
                             icon: CupertinoIcons.shuffle,
-                            iconBgColor: const Color(0xFF5E5CE6),
                             title: 'Crossfade',
-                            trailing: CupertinoButton(
-                              padding: EdgeInsets.zero,
-                              minimumSize: const Size(0, 32),
-                              onPressed: () {
-                                HapticFeedback.selectionClick();
-                                final idx = _crossfadePresets
-                                    .indexOf(state.crossfadeDuration);
-                                final next = _crossfadePresets[
-                                    (idx + 1) % _crossfadePresets.length];
-                                state.setCrossfadeDuration(next);
-                              },
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text(
-                                    state.crossfadeDuration == 0
-                                        ? tr('Tắt', 'Off')
-                                        : '${state.crossfadeDuration}s',
-                                    style: TextStyle(
-                                      fontSize: 14.5,
-                                      fontWeight: FontWeight.w500,
-                                      color: p.textSecondary,
-                                    ),
-                                  ),
-                                  const SizedBox(width: 4),
-                                  Icon(
-                                    CupertinoIcons.chevron_up_chevron_down,
-                                    size: 14,
-                                    color: p.textSecondary,
-                                  ),
-                                ],
-                              ),
-                            ),
+                            valueText: crossfadeActive
+                                ? '${state.crossfadeDuration}s'
+                                : tr('Tắt', 'Off'),
+                            showChevron: true,
+                            onTap: () => showCrossfadeDialog(context),
                           ),
                           AppleSettingsTile(
                             icon: CupertinoIcons.infinite,
-                            iconBgColor: const Color(0xFF34C759),
-                            title: tr(
-                              'Tự động phát (Autoplay)',
-                              'Autoplay Radio',
-                            ),
+                            title: tr('Tự động phát', 'Autoplay'),
                             trailing: CupertinoSwitch(
                               value: state.autoplayRadioEnabled,
                               activeTrackColor: p.accent,
@@ -249,16 +301,15 @@ class SettingsScreen extends ConsumerWidget {
                             ),
                           ),
                           AppleSettingsTile(
-                            icon: CupertinoIcons.moon_fill,
-                            iconBgColor: const Color(0xFF0A84FF),
+                            key: const Key('settings_sleep_timer_tile'),
+                            icon: CupertinoIcons.moon,
                             title: tr('Hẹn giờ tắt nhạc', 'Sleep Timer'),
                             valueText: _sleepTimerLabel(state.sleepTimerState),
                             showChevron: true,
                             onTap: () => showSleepTimerSheet(context),
                           ),
                           AppleSettingsTile(
-                            icon: CupertinoIcons.quote_bubble_fill,
-                            iconBgColor: const Color(0xFFFF9500),
+                            icon: CupertinoIcons.quote_bubble,
                             title: tr('Nguồn lời bài hát', 'Lyrics Sources'),
                             valueText: '$enabledLyricsCount/7',
                             showChevron: true,
@@ -270,18 +321,15 @@ class SettingsScreen extends ConsumerWidget {
                         ],
                       ),
 
-                      // Appearance Section
+                      // Appearance
                       AppleGroupedSection(
-                        header: tr('GIAO DIỆN', 'APPEARANCE'),
+                        header: tr('Giao diện', 'Appearance'),
                         children: [
                           AppleSettingsTile(
                             icon: state.isLightTheme
-                                ? CupertinoIcons.sun_max_fill
-                                : CupertinoIcons.moon_stars_fill,
-                            iconBgColor: state.isLightTheme
-                                ? const Color(0xFFFF9500)
-                                : const Color(0xFF3A3A3C),
-                            title: tr('Giao diện sáng', 'Light Appearance'),
+                                ? CupertinoIcons.sun_max
+                                : CupertinoIcons.moon_stars,
+                            title: tr('Giao diện sáng', 'Light Mode'),
                             trailing: CupertinoSwitch(
                               value: state.isLightTheme,
                               activeTrackColor: p.accent,
@@ -292,27 +340,21 @@ class SettingsScreen extends ConsumerWidget {
                             ),
                           ),
                           AppleSettingsTile(
+                            key: const Key('settings_language_tile'),
                             icon: CupertinoIcons.globe,
-                            iconBgColor: const Color(0xFF30B0C7),
                             title: tr('Ngôn ngữ', 'Language'),
                             valueText: state.languageCode == 'en'
                                 ? 'English'
                                 : 'Tiếng Việt',
                             showChevron: true,
-                            onTap: () => state.setLanguage(
-                              state.languageCode == 'en' ? 'vi' : 'en',
-                            ),
+                            onTap: () => _showLanguageDialog(context, state),
                           ),
                           AppleSettingsTile(
                             icon: CupertinoIcons.speedometer,
-                            iconBgColor: const Color(0xFF636366),
-                            title: tr(
-                              'Chế độ tiết kiệm GPU',
-                              'Low-End GPU Mode',
-                            ),
+                            title: tr('Tiết kiệm GPU', 'Low-End Mode'),
                             subtitle: tr(
-                              'Tắt blur & giảm tải ảnh nền để mượt hơn',
-                              'Disable blur and trim cache for smoother UI',
+                              'Giảm hiệu ứng mờ để máy mượt hơn',
+                              'Reduce blur for smoother rendering',
                             ),
                             trailing: CupertinoSwitch(
                               value: state.lowEndMode,
@@ -326,17 +368,13 @@ class SettingsScreen extends ConsumerWidget {
                         ],
                       ),
 
-                      // Storage & Network
+                      // System
                       AppleGroupedSection(
-                        header: tr('LƯU TRỮ & MẠNG', 'STORAGE & NETWORK'),
+                        header: tr('Hệ thống', 'System'),
                         children: [
                           AppleSettingsTile(
-                            icon: CupertinoIcons.tray_full_fill,
-                            iconBgColor: const Color(0xFF0A84FF),
-                            title: tr(
-                              'Bộ nhớ đệm & Mạng',
-                              'Cache & Network',
-                            ),
+                            icon: CupertinoIcons.tray_full,
+                            title: tr('Lưu trữ & Mạng', 'Storage & Network'),
                             valueText: 'Rust LRU',
                             showChevron: true,
                             onTap: () => _push(
@@ -344,20 +382,9 @@ class SettingsScreen extends ConsumerWidget {
                               const StorageNetworkSettingsPage(),
                             ),
                           ),
-                        ],
-                      ),
-
-                      // Privacy & About
-                      AppleGroupedSection(
-                        header: tr('THÔNG TIN & PHÁP LÝ', 'ABOUT & PRIVACY'),
-                        children: [
                           AppleSettingsTile(
-                            icon: CupertinoIcons.shield_lefthalf_fill,
-                            iconBgColor: const Color(0xFF34C759),
-                            title: tr(
-                              'Quyền riêng tư & Giới thiệu',
-                              'Privacy & About',
-                            ),
+                            icon: CupertinoIcons.shield,
+                            title: tr('Quyền riêng tư & Giới thiệu', 'Privacy & About'),
                             valueText: 'v${AppUpdateService.currentVersion}',
                             showChevron: true,
                             onTap: () => _push(

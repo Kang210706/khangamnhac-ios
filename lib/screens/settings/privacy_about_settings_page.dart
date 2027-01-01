@@ -170,10 +170,7 @@ class _PrivacyAboutSettingsPageState
               header: tr('DỮ LIỆU & PHÁP LÝ (PDPL)', 'DATA & PRIVACY (PDPL)'),
               children: [
                 AppleSettingsTile(
-                  icon: CupertinoIcons.shield_lefthalf_fill,
-                  iconBgColor: accepted
-                      ? const Color(0xFF34C759)
-                      : const Color(0xFFFF9500),
+                  icon: CupertinoIcons.shield,
                   title: tr('Trạng thái đồng ý', 'Consent Status'),
                   valueText: accepted
                       ? (consentLabel.isNotEmpty
@@ -182,8 +179,7 @@ class _PrivacyAboutSettingsPageState
                       : tr('Chưa đồng ý', 'Not accepted'),
                 ),
                 AppleSettingsTile(
-                  icon: CupertinoIcons.doc_text_fill,
-                  iconBgColor: const Color(0xFF0A84FF),
+                  icon: CupertinoIcons.doc_text,
                   title: tr('Chính sách quyền riêng tư', 'Privacy Policy'),
                   showChevron: true,
                   onTap: () => showPrivacyPolicySheet(
@@ -193,7 +189,6 @@ class _PrivacyAboutSettingsPageState
                 ),
                 AppleSettingsTile(
                   icon: CupertinoIcons.doc_plaintext,
-                  iconBgColor: const Color(0xFF5E5CE6),
                   title: tr('Điều khoản sử dụng', 'Terms of Service'),
                   showChevron: true,
                   onTap: () => showPrivacyPolicySheet(
@@ -202,8 +197,7 @@ class _PrivacyAboutSettingsPageState
                   ),
                 ),
                 AppleSettingsTile(
-                  icon: CupertinoIcons.trash_fill,
-                  iconBgColor: const Color(0xFFFF453A),
+                  icon: CupertinoIcons.trash,
                   title: _withdrawing
                       ? tr('Đang xóa dữ liệu...', 'Deleting data...')
                       : tr('Rút đồng ý & Xóa dữ liệu Cloud', 'Withdraw & Delete Cloud Data'),
@@ -225,21 +219,18 @@ class _PrivacyAboutSettingsPageState
               ),
               children: [
                 AppleSettingsTile(
-                  icon: CupertinoIcons.info_circle_fill,
-                  iconBgColor: const Color(0xFF8E8E93),
+                  icon: CupertinoIcons.info_circle,
                   title: tr('Phiên bản', 'Version'),
                   valueText:
                       'v${AppUpdateService.currentVersion} (${AppUpdateService.currentBuildNumber})',
                 ),
                 AppleSettingsTile(
-                  icon: CupertinoIcons.bolt_fill,
-                  iconBgColor: p.accent,
+                  icon: CupertinoIcons.bolt,
                   title: tr('Kiến trúc lõi', 'Core Engine'),
                   valueText: 'Rust Core • 120Hz',
                 ),
                 AppleSettingsTile(
-                  icon: CupertinoIcons.arrow_down_doc_fill,
-                  iconBgColor: const Color(0xFF34C759),
+                  icon: CupertinoIcons.arrow_down_doc,
                   title: tr('Kiểm tra cập nhật', 'Check for Updates'),
                   subtitle: _updateMessage,
                   trailing: _checkingUpdate
@@ -249,8 +240,7 @@ class _PrivacyAboutSettingsPageState
                   onTap: _checkingUpdate ? null : _checkForUpdates,
                 ),
                 AppleSettingsTile(
-                  icon: CupertinoIcons.mail_solid,
-                  iconBgColor: const Color(0xFF0A84FF),
+                  icon: CupertinoIcons.mail,
                   title: tr('Email hỗ trợ', 'Support Email'),
                   subtitle: kPrivacySupportEmail,
                   showChevron: true,

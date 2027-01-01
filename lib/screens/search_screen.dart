@@ -10,6 +10,7 @@ import '../widgets/glass_components.dart';
 import '../widgets/track_widgets.dart';
 import 'album_detail_screen.dart';
 import 'artist_profile_screen.dart';
+import 'listening_history_screen.dart';
 import 'now_playing_screen.dart';
 
 class SearchScreen extends ConsumerStatefulWidget {
@@ -64,61 +65,34 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
                           style: AppleTypography.largeTitle(p.textPrimary),
                         ),
                         const SizedBox(height: 12),
-                        GlassContainer(
-                          borderRadius: 16,
-                          color: p.panel,
-                          borderColor: _controller.text.isNotEmpty
-                              ? p.borderGlow
-                              : p.border,
-                          borderWidth: 0.8,
-                          padding: const EdgeInsets.symmetric(horizontal: 6),
-                          child: SizedBox(
-                            height: 48,
-                            child: TextField(
-                              controller: _controller,
-                              onChanged: (v) {
-                                state.onSearchQueryChanged(v);
-                                setState(() {});
-                              },
-                              onSubmitted: (v) =>
-                                  state.performSearch(v, saveToHistory: true),
-                              style: TextStyle(
-                                color: p.textPrimary,
-                                fontSize: 14.5,
-                              ),
-                              decoration: InputDecoration(
-                                hintText: state.searchCategory == 'podcast'
-                                    ? tr('Tìm tập hoặc kênh Podcast...', 'Search podcasts...')
-                                    : tr('Bài hát, nghệ sĩ, album...', 'Songs, artists, albums...'),
-                                hintStyle: TextStyle(
-                                  color: p.textSecondary,
-                                  fontSize: 14,
-                                ),
-                                prefixIcon: Icon(
-                                  CupertinoIcons.search,
-                                  size: 19,
-                                  color: p.accent,
-                                ),
-                                suffixIcon: _controller.text.isNotEmpty
-                                    ? IconButton(
-                                        icon: Icon(
-                                          CupertinoIcons.clear_circled_solid,
-                                          size: 18,
-                                          color: p.textSecondary,
-                                        ),
-                                        onPressed: () {
-                                          _controller.clear();
-                                          state.onSearchQueryChanged('');
-                                          setState(() {});
-                                        },
-                                      )
-                                    : null,
-                                border: InputBorder.none,
-                                contentPadding:
-                                    const EdgeInsets.symmetric(vertical: 12),
-                              ),
-                            ),
+                        CupertinoSearchTextField(
+                          controller: _controller,
+                          placeholder: state.searchCategory == 'podcast'
+                              ? tr('Tìm tập hoặc kênh Podcast...', 'Search podcasts...')
+                              : tr('Bài hát, nghệ sĩ, album...', 'Songs, artists, albums...'),
+                          backgroundColor: p.panel,
+                          style: TextStyle(color: p.textPrimary, fontSize: 15),
+                          placeholderStyle: TextStyle(
+                            color: p.textSecondary,
+                            fontSize: 14.5,
                           ),
+                          itemColor: p.textSecondary,
+                          borderRadius: BorderRadius.circular(12),
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 11,
+                          ),
+                          onChanged: (v) {
+                            state.onSearchQueryChanged(v);
+                            setState(() {});
+                          },
+                          onSubmitted: (v) =>
+                              state.performSearch(v, saveToHistory: true),
+                          onSuffixTap: () {
+                            _controller.clear();
+                            state.onSearchQueryChanged('');
+                            setState(() {});
+                          },
                         ),
                         const SizedBox(height: 12),
                         SizedBox(
@@ -205,7 +179,14 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
     final p = context.palette;
 
     if (state.searchQuery.trim().isEmpty) {
-      final recentTracks = state.searchedPlayedTracks;
+      final seenRecent = <String>{};
+      final recentTracks = <Track>[];
+      for (final t in [...state.searchedPlayedTracks, ...state.history]) {
+        if (seenRecent.add(t.id)) {
+          recentTracks.add(t);
+          if (recentTracks.length >= 10) break;
+        }
+      }
       return ListView(
         physics: const BouncingScrollPhysics(
           parent: AlwaysScrollableScrollPhysics(),
@@ -213,40 +194,33 @@ class _SearchScreenState extends ConsumerState<SearchScreen> {
         padding: EdgeInsets.fromLTRB(hPad, 6, hPad, 150),
         children: [
           Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              Text(
-                'Đã tìm & nghe gần đây',
-                style: TextStyle(
-                  fontFamily: AppleTypography.displayFont,
-                  fontSize: 18,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: -0.35,
-                  color: p.textPrimary,
+              Expanded(
+                child: Text(
+                  tr('Nghe gần đây', 'Recently Played'),
+                  style: TextStyle(
+                    fontFamily: AppleTypography.displayFont,
+                    fontSize: 18.5,
+                    fontWeight: FontWeight.w700,
+                    letterSpacing: -0.35,
+                    color: p.textPrimary,
+                  ),
                 ),
               ),
-              if (recentTracks.isNotEmpty)
-                GestureDetector(
-                  onTap: () {
-                    HapticFeedback.lightImpact();
-                    state.clearSearchedPlayedTracks();
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 4,
-                      vertical: 4,
-                    ),
-                    child: Text(
-                      'Xóa',
-                      style: TextStyle(
-                        fontFamily: AppleTypography.textFont,
-                        fontSize: 13.5,
-                        fontWeight: FontWeight.w600,
-                        color: p.accent,
-                      ),
+              GestureDetector(
+                onTap: () => openListeningHistoryScreen(context),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                  child: Text(
+                    tr('Xem tất cả', 'See All'),
+                    style: TextStyle(
+                      fontSize: 14,
+                      fontWeight: FontWeight.w600,
+                      color: p.accent,
                     ),
                   ),
                 ),
+              ),
             ],
           ),
           const SizedBox(height: 12),

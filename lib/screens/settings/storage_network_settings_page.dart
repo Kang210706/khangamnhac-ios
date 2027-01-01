@@ -147,32 +147,28 @@ class _StorageNetworkSettingsPageState
               ),
               children: [
                 AppleSettingsTile(
-                  icon: Icons.memory_rounded,
-                  iconBgColor: const Color(0xFF5E5CE6),
+                  icon: CupertinoIcons.layers,
                   title: tr('Bộ nhớ đệm RAM', 'RAM Cache'),
                   valueText: _loading
                       ? '...'
                       : '${_fmtMb(_rustStats.ramBytes)} (${_rustStats.ramTracks})',
                 ),
                 AppleSettingsTile(
-                  icon: CupertinoIcons.tray_full_fill,
-                  iconBgColor: const Color(0xFF30B0C7),
+                  icon: CupertinoIcons.tray_full,
                   title: tr('Bộ nhớ đệm ổ đĩa (Disk)', 'Disk Cache'),
                   valueText: _loading
                       ? '...'
                       : '${_fmtMb(_rustStats.diskBytes)} (${_rustStats.diskTracks})',
                 ),
                 AppleSettingsTile(
-                  icon: CupertinoIcons.arrow_down_circle_fill,
-                  iconBgColor: const Color(0xFF34C759),
+                  icon: CupertinoIcons.arrow_down_circle,
                   title: tr('Nhạc tải ngoại tuyến', 'Offline Downloads'),
                   valueText: _loading
                       ? '...'
                       : '${_offlineMb.toStringAsFixed(1)} MB (${state.downloads.length})',
                 ),
                 AppleSettingsTile(
-                  icon: CupertinoIcons.trash_fill,
-                  iconBgColor: const Color(0xFFFF453A),
+                  icon: CupertinoIcons.trash,
                   title: _clearing
                       ? tr('Đang dọn bộ nhớ đệm...', 'Clearing cache...')
                       : tr('Xóa bộ nhớ đệm tạm thời', 'Clear Temporary Cache'),
@@ -193,7 +189,6 @@ class _StorageNetworkSettingsPageState
               children: [
                 AppleSettingsTile(
                   icon: CupertinoIcons.arrow_branch,
-                  iconBgColor: const Color(0xFFFF9500),
                   title: tr('Nguồn dự phòng SoundCloud', 'SoundCloud Fallback'),
                   trailing: CupertinoSwitch(
                     value: state.backupStreamEnabled,
@@ -203,7 +198,6 @@ class _StorageNetworkSettingsPageState
                 ),
                 AppleSettingsTile(
                   icon: CupertinoIcons.speedometer,
-                  iconBgColor: p.accent,
                   title: _testingNet
                       ? tr('Đang kiểm tra độ trễ...', 'Testing latency...')
                       : tr('Kiểm tra kết nối Rust Core', 'Test Rust Core Connection'),

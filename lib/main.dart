@@ -42,6 +42,8 @@ Future<void> main() async {
             androidNotificationChannelName: 'Khang Music',
             androidNotificationOngoing: false,
             androidStopForegroundOnPause: false,
+            artDownscaleWidth: 600,
+            artDownscaleHeight: 600,
           ),
         );
 

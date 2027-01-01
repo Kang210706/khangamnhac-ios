@@ -132,6 +132,7 @@ class AppState extends ChangeNotifier {
   static const String _kPlaylistsKey = 'khang_custom_playlists';
   static const String _kHistoryKey = 'khang_history';
   static const String _kPlayRecordsKey = 'khang_play_records';
+  static const String _kResumePlaybackKey = 'khang_resume_playback_v1';
   static const String _kFollowedArtistsKey = 'khang_followed_artists';
   static const String _kSettingsUpdatedAtKey = 'khang_settings_updated_at';
   static const String _kLegalConsentAcceptedKey = 'khang_legal_consent_accepted';
@@ -265,7 +266,67 @@ class AppState extends ChangeNotifier {
       List<LyricsSourceConfig>.from(LyricsService.defaultSources);
   final SleepTimerService _sleepTimer = SleepTimerService();
 
+  Duration _pendingResumePosition = Duration.zero;
+  bool _isRestoredPausedTrack = false;
+  int _lastResumeSavedAtMs = 0;
+
+  static String encodeResumeSnapshot({
+    required Track track,
+    required List<Track> queue,
+    required Duration position,
+    int? savedAtMs,
+  }) {
+    return jsonEncode({
+      'track': track.toJson(),
+      'queue': queue.take(30).map((t) => t.toJson()).toList(),
+      'positionMs': position.inMilliseconds.clamp(0, 86400000),
+      'savedAtMs': savedAtMs ?? DateTime.now().millisecondsSinceEpoch,
+    });
+  }
+
+  static ({Track track, List<Track> queue, Duration position})?
+      decodeResumeSnapshot(String? raw) {
+    if (raw == null || raw.isEmpty) return null;
+    try {
+      final map = jsonDecode(raw);
+      if (map is! Map) return null;
+      final trackRaw = map['track'];
+      if (trackRaw is! Map) return null;
+      final track = Track.fromJson(Map<String, dynamic>.from(trackRaw));
+      if (track.id.isEmpty) return null;
+      final qRaw = map['queue'];
+      final queue = qRaw is List
+          ? qRaw
+              .whereType<Map>()
+              .map((e) => Track.fromJson(Map<String, dynamic>.from(e)))
+              .where((t) => t.id.isNotEmpty)
+              .take(30)
+              .toList()
+          : <Track>[track];
+      final posMs = (map['positionMs'] is num)
+          ? (map['positionMs'] as num).toInt().clamp(0, 86400000)
+          : 0;
+      return (
+        track: track,
+        queue: queue.isEmpty ? <Track>[track] : queue,
+        position: Duration(milliseconds: posMs),
+      );
+    } catch (_) {
+      return null;
+    }
+  }
+
   AppState({required this.audioHandler}) {
+    audioHandler.resolveOfflineArtworkPath = (trackId) {
+      for (final d in _downloads) {
+        if (d.track.id == trackId &&
+            d.artworkPath != null &&
+            d.artworkPath!.isNotEmpty) {
+          return d.artworkPath;
+        }
+      }
+      return null;
+    };
     _hydrateHomeFromHiveSync();
     _bindAudioStreams();
     _bindSleepTimer();
@@ -544,6 +605,13 @@ class AppState extends ChangeNotifier {
           if (changed) notifyListeners();
         }
         _checkSponsorAndAutoCrossfade(pos);
+        final nowMs = DateTime.now().millisecondsSinceEpoch;
+        if (_isPlaying &&
+            _currentTrack != null &&
+            nowMs - _lastResumeSavedAtMs >= 5000) {
+          _lastResumeSavedAtMs = nowMs;
+          unawaited(_persistResumeSnapshot());
+        }
       }),
     );
 
@@ -623,6 +691,52 @@ class AppState extends ChangeNotifier {
     _customPlaylists = _decodePlaylistList(prefs.getString(_kPlaylistsKey));
     _followedArtists = _decodeArtistList(prefs.getString(_kFollowedArtistsKey));
     _playRecords = _decodePlayRecords(prefs.getString(_kPlayRecordsKey));
+    if (_currentTrack == null) {
+      final restored =
+          decodeResumeSnapshot(prefs.getString(_kResumePlaybackKey));
+      if (restored != null) {
+        _currentTrack = restored.track;
+        _queue = restored.queue;
+        _position = restored.position;
+        _pendingResumePosition = restored.position;
+        _isRestoredPausedTrack = true;
+        _isPlaying = false;
+        if (restored.track.duration > 0) {
+          _duration = Duration(seconds: restored.track.duration);
+        }
+      }
+    }
+  }
+
+  Future<void> _persistResumeSnapshot() async {
+    final track = _currentTrack;
+    if (track == null || track.id.isEmpty) return;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(
+        _kResumePlaybackKey,
+        encodeResumeSnapshot(
+          track: track,
+          queue: _queue.isNotEmpty ? _queue : [track],
+          position: _position,
+        ),
+      );
+    } catch (_) {}
+  }
+
+  void removeHistoryTrack(String trackId) {
+    _history = _history.where((t) => t.id != trackId).toList();
+    _playRecords = _playRecords.where((r) => r.trackId != trackId).toList();
+    notifyListeners();
+    unawaited(_persistLocalLibrary());
+  }
+
+  void clearListeningHistory() {
+    _history = [];
+    _playRecords = [];
+    notifyListeners();
+    unawaited(_persistLocalLibrary());
+    showNotice(tr('Đã xóa lịch sử nghe', 'Cleared listening history'));
   }
 
   List<Track> _decodeTrackList(String? raw) {
@@ -1638,8 +1752,8 @@ class AppState extends ChangeNotifier {
     if (!_autoplayRadioEnabled) return;
     final idx = _queue.indexWhere((t) => t.id == seedTrack.id);
     final remainingAfter = idx >= 0 ? (_queue.length - 1 - idx) : 0;
-    // Desktop 1:1 QueueCycle rule: only replenish when queue is genuinely empty (remaining == 0).
-    if (remainingAfter > 0) return;
+    // Replenish one track early so autoplay stays gapless without end-of-track stutter.
+    if (remainingAfter > 1) return;
     await _appendInfiniteRadioTracks(seedTrack, targetCount: 18);
   }
 
@@ -1783,6 +1897,8 @@ class AppState extends ChangeNotifier {
     final int currentSession = ++_playbackSessionId;
     ++_hardwareQueuePrefetchGen;
     _queuedShuffleNextId = null;
+    _isRestoredPausedTrack = false;
+    _pendingResumePosition = Duration.zero;
     _rapidSwitchDebounce?.cancel();
     _rapidSwitchDebounce = null;
     _completePendingRapidSwitch();
@@ -2559,6 +2675,7 @@ class AppState extends ChangeNotifier {
     if (_isAppInBackground) return;
     _isAppInBackground = true;
     audioHandler.setBackgroundMode(true);
+    unawaited(_persistResumeSnapshot());
     if (_isPlaying && _currentTrack != null) {
       final seed = _currentTrack!;
       audioHandler.beginBackgroundTransition();
@@ -2704,7 +2821,21 @@ class AppState extends ChangeNotifier {
 
   Future<void> togglePlayPause() async {
     HapticFeedback.lightImpact();
+    if (_isRestoredPausedTrack && _currentTrack != null) {
+      final track = _currentTrack!;
+      final resumeQueue = List<Track>.from(_queue);
+      final resumePos = _pendingResumePosition;
+      _isRestoredPausedTrack = false;
+      _pendingResumePosition = Duration.zero;
+      await playTrack(
+        track,
+        contextQueue: resumeQueue.isNotEmpty ? resumeQueue : [track],
+        initialPosition: resumePos > Duration.zero ? resumePos : null,
+      );
+      return;
+    }
     if (_isPlaying) {
+      unawaited(_persistResumeSnapshot());
       await audioHandler.pause();
     } else {
       await audioHandler.play();

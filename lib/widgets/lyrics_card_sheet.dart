@@ -382,6 +382,8 @@ class _LyricsCardSheetState extends State<LyricsCardSheet> {
 
     return ResponsiveCenter(
       maxWidth: 560,
+      alignment: Alignment.bottomCenter,
+      heightFactor: 1.0,
       child: FractionallySizedBox(
         heightFactor: 0.92,
         child: Container(

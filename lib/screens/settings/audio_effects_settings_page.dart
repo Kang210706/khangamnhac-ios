@@ -63,7 +63,6 @@ class AudioEffectsSettingsPage extends ConsumerWidget {
               children: [
                 AppleSettingsTile(
                   icon: CupertinoIcons.slider_horizontal_3,
-                  iconBgColor: p.accent,
                   title: tr('Bật Equalizer', 'Enable Equalizer'),
                   trailing: CupertinoSwitch(
                     value: dsp.eqEnabled,
@@ -176,7 +175,6 @@ class AudioEffectsSettingsPage extends ConsumerWidget {
               children: [
                 AppleSettingsTile(
                   icon: CupertinoIcons.sparkles,
-                  iconBgColor: const Color(0xFF5E5CE6),
                   title: tr('Vang không gian (Reverb)', 'Spatial Reverb'),
                   trailing: CupertinoSwitch(
                     value: dsp.reverbEnabled,
@@ -312,7 +310,6 @@ class AudioEffectsSettingsPage extends ConsumerWidget {
                 ),
                 AppleSettingsTile(
                   icon: CupertinoIcons.headphones,
-                  iconBgColor: const Color(0xFFFF9500),
                   title: tr('Âm thanh vòm 8D', '8D Spatial Audio'),
                   subtitle: tr('Xoay âm trường nhẹ quanh tai nghe', 'Gentle panning for headphones'),
                   trailing: CupertinoSwitch(
