@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/cupertino.dart';
@@ -6,6 +7,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
+import '../services/hive_cache_service.dart';
+import '../services/khang_jam_service.dart';
+import '../services/lyrics_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/high_res_artwork.dart';
 import 'glass_components.dart';
@@ -949,6 +953,41 @@ Future<void> showTrackOptionsSheet(
                         state.addToQueue(track);
                       },
                     ),
+                    if (KhangJamService.instance.isConnected)
+                      ListTile(
+                        leading: const Icon(
+                          CupertinoIcons.person_2_fill,
+                          color: Color(0xFF34C759),
+                        ),
+                        title: Text(
+                          'Thêm vào hàng đợi Jam',
+                          style: TextStyle(color: p.textPrimary, fontSize: 14),
+                        ),
+                        onTap: () {
+                          Navigator.pop(ctx);
+                          unawaited(
+                            KhangJamService.instance.broadcastQueueAdd(track),
+                          );
+                          state.addToQueue(track, showDefaultNotice: false);
+                          state.showNotice(
+                            'Đã thêm "${track.title}" vào hàng đợi Jam',
+                          );
+                        },
+                      ),
+                    ListTile(
+                      leading: Icon(
+                        Icons.edit_note_rounded,
+                        color: p.textPrimary,
+                      ),
+                      title: Text(
+                        'Thêm / Sửa lời bài hát',
+                        style: TextStyle(color: p.textPrimary, fontSize: 14),
+                      ),
+                      onTap: () {
+                        Navigator.pop(ctx);
+                        showCustomLyricsDialog(context, state, track);
+                      },
+                    ),
                     ListTile(
                       leading: Icon(
                         isDownloaded
@@ -981,6 +1020,134 @@ Future<void> showTrackOptionsSheet(
           );
     },
   );
+}
+
+Future<void> showCustomLyricsDialog(
+  BuildContext context,
+  AppState state,
+  Track track,
+) async {
+  final existing = HiveCacheService.getCustomLyrics(track.id) ?? '';
+  final ctrl = TextEditingController(text: existing);
+  final hasCustom = existing.trim().isNotEmpty;
+
+  await showAppleCenterDialog<void>(
+    context: context,
+    maxWidth: 420,
+    builder: (ctx) {
+      final p = ctx.palette;
+      return SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(20, 18, 20, 18),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              'Thêm / Sửa lời bài hát',
+              style: TextStyle(
+                fontFamily: AppleTypography.displayFont,
+                fontSize: 18,
+                fontWeight: FontWeight.w800,
+                color: p.textPrimary,
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              '${track.title} · Hỗ trợ lời thường hoặc LRC [mm:ss.xx]',
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 12.5, color: p.textSecondary),
+            ),
+            const SizedBox(height: 12),
+            TextField(
+              controller: ctrl,
+              minLines: 6,
+              maxLines: 11,
+              style: TextStyle(
+                fontSize: 13.5,
+                height: 1.45,
+                color: p.textPrimary,
+              ),
+              decoration: InputDecoration(
+                hintText: '[00:12.50] Dán lời bài hát tại đây...',
+                hintStyle: TextStyle(
+                  color: p.textSecondary.withValues(alpha: 0.55),
+                ),
+                filled: true,
+                fillColor: p.cardHover,
+                border: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: BorderSide(color: p.border, width: 0.6),
+                ),
+                enabledBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: BorderSide(color: p.border, width: 0.6),
+                ),
+                focusedBorder: OutlineInputBorder(
+                  borderRadius: BorderRadius.circular(14),
+                  borderSide: BorderSide(color: p.accent, width: 1.2),
+                ),
+              ),
+            ),
+            const SizedBox(height: 14),
+            Row(
+              children: [
+                if (hasCustom) ...[
+                  TextButton(
+                    style: TextButton.styleFrom(
+                      foregroundColor: const Color(0xFFFF453A),
+                    ),
+                    onPressed: () {
+                      Navigator.of(ctx).pop();
+                      unawaited(state.deleteCustomLyrics(track));
+                    },
+                    child: const Text(
+                      'Khôi phục gốc',
+                      style: TextStyle(fontWeight: FontWeight.w700),
+                    ),
+                  ),
+                ],
+                const Spacer(),
+                TextButton(
+                  onPressed: () => Navigator.of(ctx).pop(),
+                  child: Text(
+                    'Hủy',
+                    style: TextStyle(color: p.textSecondary),
+                  ),
+                ),
+                const SizedBox(width: 8),
+                FilledButton(
+                  style: FilledButton.styleFrom(
+                    backgroundColor: p.accent,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  onPressed: () {
+                    final content = ctrl.text.trim();
+                    Navigator.of(ctx).pop();
+                    if (content.isEmpty) {
+                      if (LyricsService.hasCustomLyrics(track.id)) {
+                        unawaited(state.deleteCustomLyrics(track));
+                      }
+                    } else {
+                      unawaited(state.saveCustomLyrics(track, content));
+                    }
+                  },
+                  child: const Text(
+                    'Lưu lời',
+                    style: TextStyle(fontWeight: FontWeight.w700),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+      );
+    },
+  );
+  ctrl.dispose();
 }
 
 Future<void> showAddToPlaylistSheet(

@@ -714,4 +714,87 @@ class HiveCacheService {
       await box.put('offset:$trackId', clamped);
     }
   }
+
+  static String? getCustomLyrics(String trackId) {
+    final box = _lyricsBox;
+    if (box == null || trackId.isEmpty) return null;
+    final raw = box.get('custom_lyric:$trackId');
+    if (raw is String && raw.trim().isNotEmpty) return raw;
+    return null;
+  }
+
+  static Future<void> saveCustomLyrics(String trackId, String content) async {
+    final box = _lyricsBox;
+    if (box == null || trackId.isEmpty) return;
+    final trimmed = content.trim();
+    if (trimmed.isEmpty) {
+      await box.delete('custom_lyric:$trackId');
+    } else {
+      await box.put('custom_lyric:$trackId', trimmed);
+    }
+  }
+
+  static Future<void> deleteCustomLyrics(String trackId) async {
+    final box = _lyricsBox;
+    if (box == null || trackId.isEmpty) return;
+    await box.delete('custom_lyric:$trackId');
+  }
+
+  static LyricsTranslationBundle? getLyricsTranslation(String cacheKey) {
+    final box = _lyricsBox;
+    if (box == null || cacheKey.isEmpty) return null;
+    final raw = box.get('tr_lyric:$cacheKey');
+    if (raw is! String || raw.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        return LyricsTranslationBundle.fromJson(
+          Map<String, dynamic>.from(decoded),
+        );
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static Future<void> saveLyricsTranslation(
+    String cacheKey,
+    LyricsTranslationBundle bundle,
+  ) async {
+    final box = _lyricsBox;
+    if (box == null || cacheKey.isEmpty) return;
+    await box.put('tr_lyric:$cacheKey', jsonEncode(bundle.toJson()));
+  }
+
+  static List<PodcastContinueEntry> getPodcastContinueEntries() {
+    final box = _homeFeedBox;
+    if (box == null) return const [];
+    final raw = box.get('podcast_continue_v1');
+    if (raw is! String || raw.isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! List) return const [];
+      final entries = decoded
+          .whereType<Map>()
+          .map(
+            (e) => PodcastContinueEntry.fromJson(Map<String, dynamic>.from(e)),
+          )
+          .where((e) => e.track.id.isNotEmpty && e.positionSeconds > 5)
+          .toList();
+      entries.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+      return entries.take(12).toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static Future<void> savePodcastContinueEntries(
+    List<PodcastContinueEntry> entries,
+  ) async {
+    final box = _homeFeedBox;
+    if (box == null) return;
+    final sorted = List<PodcastContinueEntry>.from(entries)
+      ..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+    final capped = sorted.take(12).map((e) => e.toJson()).toList();
+    await box.put('podcast_continue_v1', jsonEncode(capped));
+  }
 }

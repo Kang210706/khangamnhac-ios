@@ -3,10 +3,13 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+import '../../models/music_models.dart';
 import '../../providers/app_state.dart';
 import '../../services/hive_cache_service.dart';
 import '../../services/lyrics_service.dart';
 import '../../widgets/lyrics_card_sheet.dart';
+import '../../widgets/track_widgets.dart';
 
 /// Inline synced lyrics card extracted from `now_playing_screen.dart`.
 /// Persists per-track lyric sync offset (`-15s..+15s`) in Hive.
@@ -33,6 +36,66 @@ class _InlineSyncedLyricsCardState
   int _lastActiveIdx = -1;
   int _lyricOffsetMs = 0;
   String? _loadedOffsetTrackId;
+  bool _showTranslation = true;
+  bool _showRomanization = false;
+  LyricsTranslationBundle? _translationBundle;
+  String? _translationKey;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadBilingualPrefs());
+  }
+
+  Future<void> _loadBilingualPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      setState(() {
+        _showTranslation = prefs.getBool('khang_lyrics_bilingual_v1') ?? true;
+        _showRomanization = prefs.getBool('khang_lyrics_roman_v1') ?? false;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _toggleTranslation() async {
+    HapticFeedback.selectionClick();
+    final next = !_showTranslation;
+    setState(() => _showTranslation = next);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('khang_lyrics_bilingual_v1', next);
+    } catch (_) {}
+  }
+
+  Future<void> _toggleRomanization() async {
+    HapticFeedback.selectionClick();
+    final next = !_showRomanization;
+    setState(() => _showRomanization = next);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('khang_lyrics_roman_v1', next);
+    } catch (_) {}
+  }
+
+  void _ensureTranslation(Track? track, List<LyricLine> lines) {
+    if (track == null ||
+        lines.isEmpty ||
+        (!_showTranslation && !_showRomanization)) {
+      return;
+    }
+    final key = '${track.id}::${lines.length}';
+    if (_translationKey == key) return;
+    _translationKey = key;
+    final rawLines = lines.map((l) => l.text).toList();
+    unawaited(
+      LyricsService.fetchLyricsTranslation(track.id, rawLines).then((bundle) {
+        if (mounted && _translationKey == key && bundle != null) {
+          setState(() => _translationBundle = bundle);
+        }
+      }),
+    );
+  }
 
   @override
   void dispose() {
@@ -46,6 +109,8 @@ class _InlineSyncedLyricsCardState
     _loadedOffsetTrackId = trackId;
     _lyricOffsetMs = HiveCacheService.getLyricOffsetMs(trackId);
     _lastActiveIdx = -1;
+    _translationBundle = null;
+    _translationKey = null;
   }
 
   void _updateOffset(String? trackId, int nextOffset) {
@@ -82,6 +147,8 @@ class _InlineSyncedLyricsCardState
     );
     final track = ref.watch(currentTrackProvider);
     _syncOffsetForTrack(track?.id);
+    _ensureTranslation(track, lyrics.synced);
+    final hasRom = _translationBundle?.hasRomanization ?? false;
 
     final cardLines = extractLyricCardLines(lyrics);
     final pos = ref.watch(positionProvider).valueOrNull ?? Duration.zero;
@@ -153,22 +220,71 @@ class _InlineSyncedLyricsCardState
                         ),
                       ),
                       Expanded(
-                        child: AnimatedDefaultTextStyle(
-                          duration:
-                              Duration(milliseconds: lowEndMode ? 80 : 220),
-                          style: TextStyle(
-                            fontSize: isCurrent ? 20 : 15,
-                            height: 1.38,
-                            letterSpacing: isCurrent ? -0.2 : 0.0,
-                            fontWeight:
-                                isCurrent ? FontWeight.w800 : FontWeight.w600,
-                            color: isCurrent
-                                ? Colors.white
-                                : (isPast
-                                    ? Colors.white.withValues(alpha: 0.36)
-                                    : Colors.white.withValues(alpha: 0.66)),
-                          ),
-                          child: Text(line.text),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            AnimatedDefaultTextStyle(
+                              duration:
+                                  Duration(milliseconds: lowEndMode ? 80 : 220),
+                              style: TextStyle(
+                                fontSize: isCurrent ? 20 : 15,
+                                height: 1.38,
+                                letterSpacing: isCurrent ? -0.2 : 0.0,
+                                fontWeight: isCurrent
+                                    ? FontWeight.w800
+                                    : FontWeight.w600,
+                                color: isCurrent
+                                    ? Colors.white
+                                    : (isPast
+                                        ? Colors.white.withValues(alpha: 0.36)
+                                        : Colors.white.withValues(alpha: 0.66)),
+                              ),
+                              child: Text(line.text),
+                            ),
+                            if (_showRomanization &&
+                                _translationBundle != null &&
+                                idx < _translationBundle!.romanizedLines.length &&
+                                _translationBundle!.romanizedLines[idx]
+                                    .trim()
+                                    .isNotEmpty)
+                              Padding(
+                                padding: const EdgeInsets.only(top: 2),
+                                child: Text(
+                                  _translationBundle!.romanizedLines[idx],
+                                  style: TextStyle(
+                                    fontSize: isCurrent ? 12 : 11,
+                                    fontStyle: FontStyle.italic,
+                                    color: Colors.white.withValues(
+                                      alpha: isCurrent ? 0.62 : 0.36,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            if (_showTranslation &&
+                                _translationBundle != null &&
+                                idx <
+                                    _translationBundle!.translatedLines.length &&
+                                _translationBundle!.translatedLines[idx]
+                                    .trim()
+                                    .isNotEmpty &&
+                                _translationBundle!.translatedLines[idx]
+                                        .trim()
+                                        .toLowerCase() !=
+                                    line.text.trim().toLowerCase())
+                              Padding(
+                                padding: const EdgeInsets.only(top: 2),
+                                child: Text(
+                                  _translationBundle!.translatedLines[idx],
+                                  style: TextStyle(
+                                    fontSize: isCurrent ? 13.5 : 12,
+                                    fontWeight: FontWeight.w500,
+                                    color: Colors.white.withValues(
+                                      alpha: isCurrent ? 0.78 : 0.44,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                          ],
                         ),
                       ),
                     ],
@@ -231,45 +347,77 @@ class _InlineSyncedLyricsCardState
             ),
             if (lyrics.synced.isNotEmpty) ...[
               const SizedBox(height: 8),
-              Row(
-                children: [
-                  Text(
-                    'Đồng bộ lời:',
-                    style: TextStyle(
-                      fontSize: 11,
-                      fontWeight: FontWeight.w600,
-                      color: Colors.white.withValues(alpha: 0.56),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    Text(
+                      'Đồng bộ:',
+                      style: TextStyle(
+                        fontSize: 11,
+                        fontWeight: FontWeight.w600,
+                        color: Colors.white.withValues(alpha: 0.56),
+                      ),
                     ),
-                  ),
-                  const SizedBox(width: 8),
-                  _LyricOffsetChip(
-                    label: '-0.5s',
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      _updateOffset(track?.id, _lyricOffsetMs - 500);
-                    },
-                  ),
-                  const SizedBox(width: 5),
-                  _LyricOffsetChip(
-                    label: _lyricOffsetMs == 0
-                        ? '0.0s'
-                        : '${_lyricOffsetMs > 0 ? '+' : ''}${(_lyricOffsetMs / 1000).toStringAsFixed(1)}s',
-                    highlighted: _lyricOffsetMs != 0,
-                    accent: widget.accentColor,
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      _updateOffset(track?.id, 0);
-                    },
-                  ),
-                  const SizedBox(width: 5),
-                  _LyricOffsetChip(
-                    label: '+0.5s',
-                    onTap: () {
-                      HapticFeedback.selectionClick();
-                      _updateOffset(track?.id, _lyricOffsetMs + 500);
-                    },
-                  ),
-                ],
+                    const SizedBox(width: 6),
+                    _LyricOffsetChip(
+                      label: '-0.5s',
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        _updateOffset(track?.id, _lyricOffsetMs - 500);
+                      },
+                    ),
+                    const SizedBox(width: 4),
+                    _LyricOffsetChip(
+                      label: _lyricOffsetMs == 0
+                          ? '0.0s'
+                          : '${_lyricOffsetMs > 0 ? '+' : ''}${(_lyricOffsetMs / 1000).toStringAsFixed(1)}s',
+                      highlighted: _lyricOffsetMs != 0,
+                      accent: widget.accentColor,
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        _updateOffset(track?.id, 0);
+                      },
+                    ),
+                    const SizedBox(width: 4),
+                    _LyricOffsetChip(
+                      label: '+0.5s',
+                      onTap: () {
+                        HapticFeedback.selectionClick();
+                        _updateOffset(track?.id, _lyricOffsetMs + 500);
+                      },
+                    ),
+                    const SizedBox(width: 8),
+                    _LyricOffsetChip(
+                      label: 'Song ngữ',
+                      highlighted: _showTranslation,
+                      accent: widget.accentColor,
+                      onTap: _toggleTranslation,
+                    ),
+                    if (hasRom) ...[
+                      const SizedBox(width: 4),
+                      _LyricOffsetChip(
+                        label: 'Rom',
+                        highlighted: _showRomanization,
+                        accent: widget.accentColor,
+                        onTap: _toggleRomanization,
+                      ),
+                    ],
+                    if (track != null) ...[
+                      const SizedBox(width: 4),
+                      _LyricOffsetChip(
+                        label: lyrics.isCustom ? 'Sửa lời*' : 'Sửa lời',
+                        highlighted: lyrics.isCustom,
+                        accent: widget.accentColor,
+                        onTap: () => showCustomLyricsDialog(
+                          context,
+                          ref.read(appStateProvider),
+                          track,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ),
             ],
             const SizedBox(height: 8),
@@ -324,12 +472,29 @@ class _InlineSyncedLyricsCardState
             else
               Padding(
                 padding: const EdgeInsets.symmetric(vertical: 18),
-                child: Text(
-                  'Chưa có lời bài hát cho ca khúc này.',
-                  style: TextStyle(
-                    fontSize: 13,
-                    color: Colors.white.withValues(alpha: 0.55),
-                  ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(
+                        'Chưa có lời bài hát cho ca khúc này.',
+                        style: TextStyle(
+                          fontSize: 13,
+                          color: Colors.white.withValues(alpha: 0.55),
+                        ),
+                      ),
+                    ),
+                    if (track != null)
+                      _LyricOffsetChip(
+                        label: '+ Thêm lời',
+                        highlighted: true,
+                        accent: widget.accentColor,
+                        onTap: () => showCustomLyricsDialog(
+                          context,
+                          ref.read(appStateProvider),
+                          track,
+                        ),
+                      ),
+                  ],
                 ),
               ),
           ],

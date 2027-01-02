@@ -89,6 +89,31 @@ class RustLyricRecord {
   }
 }
 
+class RustLyricsTranslation {
+  final String detectedLang;
+  final List<String> translatedLines;
+  final List<String> romanizedLines;
+
+  const RustLyricsTranslation({
+    this.detectedLang = '',
+    this.translatedLines = const [],
+    this.romanizedLines = const [],
+  });
+
+  factory RustLyricsTranslation.fromJson(Map<String, dynamic> json) {
+    List<String> strList(dynamic raw) {
+      if (raw is! List) return const [];
+      return raw.map((e) => (e ?? '').toString()).toList();
+    }
+
+    return RustLyricsTranslation(
+      detectedLang: (json['detectedLang'] ?? '').toString(),
+      translatedLines: strList(json['translatedLines']),
+      romanizedLines: strList(json['romanizedLines']),
+    );
+  }
+}
+
 class RustTrackDetails {
   final String artistName;
   final String artistBanner;
@@ -583,6 +608,31 @@ class RustMusicEngine {
           .toList();
     } catch (_) {
       return const [];
+    }
+  }
+
+  Future<RustLyricsTranslation?> translateLyrics(
+    List<String> lines, {
+    required String targetLang,
+  }) async {
+    if (lines.isEmpty) return null;
+    final opts = await _authOptions(receiveTimeout: const Duration(seconds: 18));
+    if (opts == null) return null;
+    try {
+      final res = await _dio.post<dynamic>(
+        '${RustCoreBridge.instance.baseUrl}/api/lyrics/translate',
+        data: {
+          'lines': lines.take(400).toList(),
+          'targetLang': targetLang,
+        },
+        options: opts,
+      );
+      if (res.statusCode != 200 || res.data is! Map) return null;
+      return RustLyricsTranslation.fromJson(
+        Map<String, dynamic>.from(res.data as Map),
+      );
+    } catch (_) {
+      return null;
     }
   }
 

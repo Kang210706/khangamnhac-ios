@@ -16,6 +16,7 @@ import '../services/audio_handler.dart';
 import '../services/connectivity_service.dart';
 import '../services/dsp_service.dart';
 import '../services/hive_cache_service.dart';
+import '../services/khang_jam_service.dart';
 import '../services/lyrics_service.dart';
 import '../services/music_api_service.dart';
 import '../services/offline_download_service.dart';
@@ -326,6 +327,13 @@ class AppState extends ChangeNotifier {
   bool _isRestoredPausedTrack = false;
   int _lastResumeSavedAtMs = 0;
 
+  List<PodcastContinueEntry> _podcastContinueEntries = [];
+  int _lastPodcastSavedAtMs = 0;
+  Timer? _jamHeartbeatTimer;
+  bool _applyingRemoteJamSync = false;
+  String? _jamLoadingTrackId;
+  bool _lastJamIsHost = false;
+
   static String encodeResumeSnapshot({
     required Track track,
     required List<Track> queue,
@@ -386,6 +394,7 @@ class AppState extends ChangeNotifier {
     _hydrateHomeFromHiveSync();
     _bindAudioStreams();
     _bindSleepTimer();
+    _setupJamCallbacks();
     _connectivitySub = _connectivity.offlineStream.listen((_) {
       notifyListeners();
     });
@@ -493,6 +502,8 @@ class AppState extends ChangeNotifier {
 
   LyricsResult get currentLyrics => _currentLyrics;
   bool get isLoadingLyrics => _isLoadingLyrics;
+  List<PodcastContinueEntry> get podcastContinueEntries =>
+      List.unmodifiable(_podcastContinueEntries);
   List<Color> get meshColors => _meshColors;
   Color get dominantArtworkColor => _meshColors.first;
   String? get statusNotice => _statusNotice;
@@ -638,6 +649,9 @@ class AppState extends ChangeNotifier {
         if (_isPlaying != playing) {
           _isPlaying = playing;
           notifyListeners();
+          if (!_applyingRemoteJamSync && KhangJamService.instance.isHost) {
+            unawaited(_broadcastJamHostSync(isPlayingOverride: playing));
+          }
         }
       }),
     );
@@ -675,6 +689,7 @@ class AppState extends ChangeNotifier {
           _lastResumeSavedAtMs = nowMs;
           unawaited(_persistResumeSnapshot());
         }
+        _savePodcastProgressIfNeeded(pos, nowMs);
       }),
     );
 
@@ -695,8 +710,180 @@ class AppState extends ChangeNotifier {
     await _loadLocalState();
     _downloads = await OfflineDownloadService.loadDownloads();
     _offlineAlbums = HiveCacheService.getOfflineAlbumsSync();
+    _podcastContinueEntries = HiveCacheService.getPodcastContinueEntries();
     notifyListeners();
     _warmTopHomeTracks();
+  }
+
+  void _setupJamCallbacks() {
+    final jam = KhangJamService.instance;
+    jam.addListener(_onJamStateChanged);
+    jam.onSyncRequested = () {
+      if (jam.isHost) {
+        unawaited(_broadcastJamHostSync());
+      }
+    };
+    jam.onHostSyncReceived = (payload) {
+      unawaited(_handleJamHostSync(payload));
+    };
+    jam.onQueueAddReceived = (track, sender) {
+      addToQueue(track, showDefaultNotice: false);
+      showNotice('$sender đã thêm "${track.title}" vào hàng đợi Jam');
+    };
+    _onJamStateChanged();
+  }
+
+  void _onJamStateChanged() {
+    if (_disposed) return;
+    final jam = KhangJamService.instance;
+    final nowHost = jam.isHost;
+    if (nowHost != _lastJamIsHost) {
+      _lastJamIsHost = nowHost;
+      _jamHeartbeatTimer?.cancel();
+      _jamHeartbeatTimer = null;
+      if (nowHost) {
+        unawaited(_broadcastJamHostSync());
+        _jamHeartbeatTimer = Timer.periodic(
+          const Duration(seconds: 6),
+          (_) {
+            if (!_disposed && KhangJamService.instance.isHost) {
+              unawaited(_broadcastJamHostSync());
+            }
+          },
+        );
+      }
+    }
+  }
+
+  Future<void> _broadcastJamHostSync({
+    Track? trackOverride,
+    Duration? posOverride,
+    bool? isPlayingOverride,
+  }) async {
+    final jam = KhangJamService.instance;
+    if (!jam.isHost) return;
+    final track = trackOverride ?? _currentTrack;
+    final pos = posOverride ?? _position;
+    final playing = isPlayingOverride ?? _isPlaying;
+    await jam.broadcastHostSync(
+      track: track,
+      positionSeconds: pos.inMilliseconds / 1000.0,
+      isPlaying: playing,
+    );
+  }
+
+  Future<void> _handleJamHostSync(JamSyncPayload payload) async {
+    final jam = KhangJamService.instance;
+    if (!jam.isGuest || _disposed) return;
+    if (_applyingRemoteJamSync) return;
+    _applyingRemoteJamSync = true;
+    try {
+      final expectedSec = computeGuestExpectedPositionSeconds(
+        payload,
+        DateTime.now().millisecondsSinceEpoch,
+      );
+      final targetTrack = payload.track;
+      if (targetTrack == null) {
+        if (_isPlaying) {
+          await audioHandler.pause();
+        }
+        return;
+      }
+
+      final targetCid = canonicalJamTrackId(targetTrack.id);
+      final localCid = canonicalJamTrackId(_currentTrack?.id ?? '');
+
+      if (targetCid != localCid) {
+        if (_jamLoadingTrackId == targetCid && _isLoadingStream) return;
+        _jamLoadingTrackId = targetCid;
+        try {
+          await playTrack(
+            targetTrack,
+            isManualSwitch: false,
+            initialPosition: Duration(milliseconds: (expectedSec * 1000).round()),
+          );
+          if (_disposed || !jam.isGuest) return;
+          if (canonicalJamTrackId(_currentTrack?.id ?? '') != targetCid) return;
+          if (!payload.isPlaying && _isPlaying) {
+            await audioHandler.pause();
+          } else if (payload.isPlaying) {
+            final postExpectedSec = computeGuestExpectedPositionSeconds(
+              payload,
+              DateTime.now().millisecondsSinceEpoch,
+            );
+            final localSec = _position.inMilliseconds / 1000.0;
+            if (shouldGuestSeek(localSec, postExpectedSec, thresholdSeconds: 1.0)) {
+              await audioHandler.seek(
+                Duration(milliseconds: (postExpectedSec * 1000).round()),
+              );
+            }
+          }
+        } finally {
+          if (_jamLoadingTrackId == targetCid) {
+            _jamLoadingTrackId = null;
+          }
+        }
+        return;
+      }
+
+      // Same track: never disturb an active stream resolve.
+      if (_isLoadingStream) return;
+
+      if (payload.isPlaying && !_isPlaying) {
+        await audioHandler.play();
+      } else if (!payload.isPlaying && _isPlaying) {
+        await audioHandler.pause();
+      }
+
+      final localSec = _position.inMilliseconds / 1000.0;
+      if (shouldGuestSeek(localSec, expectedSec, thresholdSeconds: 1.0)) {
+        await audioHandler.seek(
+          Duration(milliseconds: (expectedSec * 1000).round()),
+        );
+      }
+    } finally {
+      _applyingRemoteJamSync = false;
+    }
+  }
+
+  void _savePodcastProgressIfNeeded(Duration pos, int nowMs) {
+    final track = _currentTrack;
+    if (!_isPlaying || track == null || !isPodcastTrack(track)) return;
+    if (nowMs - _lastPodcastSavedAtMs < 5000) return;
+
+    final posSec = pos.inSeconds;
+    final totalSec = _duration.inSeconds > 0 ? _duration.inSeconds : track.duration;
+    if (posSec <= 5 || totalSec <= 30) return;
+    _lastPodcastSavedAtMs = nowMs;
+
+    if (posSec >= totalSec - 15) {
+      unawaited(removePodcastContinue(track.id));
+      return;
+    }
+
+    final entry = PodcastContinueEntry(
+      track: track,
+      positionSeconds: posSec,
+      durationSeconds: totalSec,
+      updatedAt: nowMs,
+    );
+    final next = [
+      entry,
+      ..._podcastContinueEntries.where((e) => e.track.id != track.id),
+    ].take(12).toList();
+    _podcastContinueEntries = next;
+    notifyListeners();
+    unawaited(HiveCacheService.savePodcastContinueEntries(next));
+  }
+
+  Future<void> removePodcastContinue(String trackId) async {
+    final next = _podcastContinueEntries
+        .where((e) => e.track.id != trackId)
+        .toList();
+    if (next.length == _podcastContinueEntries.length) return;
+    _podcastContinueEntries = next;
+    notifyListeners();
+    await HiveCacheService.savePodcastContinueEntries(next);
   }
 
   void initCloudAuth() {
@@ -1896,6 +2083,20 @@ class AppState extends ChangeNotifier {
     int? transitionDirection,
     Duration? initialPosition,
   }) async {
+    Duration? effectiveInitialPosition = initialPosition;
+    if (effectiveInitialPosition == null &&
+        !_applyingRemoteJamSync &&
+        isPodcastTrack(track)) {
+      final saved = _podcastContinueEntries
+          .where((e) => e.track.id == track.id)
+          .firstOrNull;
+      if (saved != null &&
+          saved.positionSeconds > 5 &&
+          (saved.durationSeconds <= 0 ||
+              saved.positionSeconds < saved.durationSeconds - 15)) {
+        effectiveInitialPosition = Duration(seconds: saved.positionSeconds);
+      }
+    }
     final int currentRequestId = ++_playRequestId;
     final int currentSession = ++_playbackSessionId;
     ++_hardwareQueuePrefetchGen;
@@ -1962,7 +2163,7 @@ class AppState extends ChangeNotifier {
     _sessionPlayedIds.add(track.id);
     _isLoadingStream = !standbyHit && localPath == null;
     _isBuffering = !standbyHit && localPath == null;
-    _position = initialPosition ?? Duration.zero;
+    _position = effectiveInitialPosition ?? Duration.zero;
     _resolvedStreamDurationSec = 0;
     _duration =
         track.duration > 0 ? Duration(seconds: track.duration) : Duration.zero;
@@ -1971,6 +2172,15 @@ class AppState extends ChangeNotifier {
     _autoCrossfadeTriggered = false;
     _prebufferTriggeredForCurrentTrack = false;
     notifyListeners();
+    if (!_applyingRemoteJamSync && KhangJamService.instance.isHost) {
+      unawaited(
+        _broadcastJamHostSync(
+          trackOverride: track,
+          posOverride: effectiveInitialPosition ?? Duration.zero,
+          isPlayingOverride: true,
+        ),
+      );
+    }
 
     final now = DateTime.now();
     final isRapidTap = isManualSwitch &&
@@ -2003,7 +2213,7 @@ class AppState extends ChangeNotifier {
             preferMuxed: preferMuxed,
             isManualSwitch: isManualSwitch,
             quickFadeOut: false,
-            initialPosition: initialPosition,
+            initialPosition: effectiveInitialPosition,
           );
         } finally {
           if (!completer.isCompleted) completer.complete();
@@ -2022,7 +2232,7 @@ class AppState extends ChangeNotifier {
       preferMuxed: preferMuxed,
       isManualSwitch: isManualSwitch,
       quickFadeOut: false,
-      initialPosition: initialPosition,
+      initialPosition: effectiveInitialPosition,
     );
   }
 
@@ -2219,6 +2429,7 @@ class AppState extends ChangeNotifier {
     Track track,
     int requestId,
   ) async {
+    if (KhangJamService.instance.isGuest) return;
     final rawId = track.id.startsWith('yt-') ? track.id.substring(3) : track.id;
     final videoId = RegExp(r'^[a-zA-Z0-9_-]{11}$').hasMatch(rawId) ? rawId : null;
     if (videoId == null || videoId.isEmpty) return;
@@ -2251,6 +2462,7 @@ class AppState extends ChangeNotifier {
   void _checkSponsorAndAutoCrossfade(Duration pos) {
     final track = _currentTrack;
     if (track == null || !_isPlaying) return;
+    if (KhangJamService.instance.isGuest) return;
 
     if (_skipSponsorIntroEnabled && _activeSponsorSegments.isNotEmpty) {
       final posSec = pos.inMilliseconds / 1000.0;
@@ -2714,6 +2926,9 @@ class AppState extends ChangeNotifier {
     audioHandler.syncLockScreenState();
     unawaited(RustCoreBridge.instance.ensureAlive());
     unawaited(_connectivity.checkNow());
+    if (KhangJamService.instance.isGuest) {
+      unawaited(KhangJamService.instance.requestSync());
+    }
     notifyListeners();
   }
 
@@ -2820,6 +3035,29 @@ class AppState extends ChangeNotifier {
     }
   }
 
+  Future<void> reloadCurrentLyrics() async {
+    final track = _currentTrack;
+    if (track != null) {
+      await _loadLyricsForTrack(track);
+    }
+  }
+
+  Future<void> saveCustomLyrics(Track track, String content) async {
+    await LyricsService.saveCustomLyrics(track.id, content);
+    if (_currentTrack?.id == track.id) {
+      await _loadLyricsForTrack(track);
+    }
+    showNotice('Đã lưu lời bài hát tùy chỉnh');
+  }
+
+  Future<void> deleteCustomLyrics(Track track) async {
+    await LyricsService.deleteCustomLyrics(track.id);
+    if (_currentTrack?.id == track.id) {
+      await _loadLyricsForTrack(track);
+    }
+    showNotice('Đã khôi phục lời bài hát tự động');
+  }
+
   Future<void> _extractMeshColors(Track track) async {
     final cached = HiveCacheService.getPaletteColors(track.id);
     if (cached != null) {
@@ -2875,6 +3113,9 @@ class AppState extends ChangeNotifier {
 
   Future<void> seekTo(Duration pos) async {
     await audioHandler.seek(pos);
+    if (!_applyingRemoteJamSync && KhangJamService.instance.isHost) {
+      unawaited(_broadcastJamHostSync(posOverride: pos));
+    }
   }
 
   void setBackupStreamEnabled(bool enabled) {
@@ -3040,11 +3281,14 @@ class AppState extends ChangeNotifier {
     notifyListeners();
   }
 
-  void addToQueue(Track track) {
-    if (!_queue.any((t) => t.id == track.id)) {
+  void addToQueue(Track track, {bool showDefaultNotice = true}) {
+    final cid = canonicalJamTrackId(track.id);
+    if (!_queue.any((t) => canonicalJamTrackId(t.id) == cid)) {
       _queue = [..._queue, track];
       notifyListeners();
-      showNotice('Đã thêm "${track.title}" vào danh sách chờ');
+      if (showDefaultNotice) {
+        showNotice('Đã thêm "${track.title}" vào danh sách chờ');
+      }
     }
   }
 
@@ -3112,6 +3356,10 @@ class AppState extends ChangeNotifier {
   }
 
   void _handleTrackCompleted() {
+    final finishedTrack = _currentTrack;
+    if (finishedTrack != null && isPodcastTrack(finishedTrack)) {
+      unawaited(removePodcastContinue(finishedTrack.id));
+    }
     if (_sleepTimer.handleTrackCompleted()) {
       unawaited(audioHandler.pause());
       return;
@@ -3424,6 +3672,12 @@ class AppState extends ChangeNotifier {
     }
     _noticeTimer?.cancel();
     _prefetchTimer?.cancel();
+    _jamHeartbeatTimer?.cancel();
+    final jam = KhangJamService.instance;
+    jam.removeListener(_onJamStateChanged);
+    jam.onSyncRequested = null;
+    jam.onHostSyncReceived = null;
+    jam.onQueueAddReceived = null;
     _connectivitySub?.cancel();
     _connectivity.dispose();
     _sleepTimer.dispose();

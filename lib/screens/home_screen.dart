@@ -7,6 +7,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
+import '../services/khang_jam_service.dart';
+import '../services/taste_discovery_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/app_strings.dart';
 import '../widgets/glass_components.dart';
@@ -14,6 +16,7 @@ import '../widgets/khang_logo.dart';
 import '../widgets/scifi_cover_transition.dart';
 import '../widgets/track_widgets.dart';
 import 'album_detail_screen.dart';
+import 'jam_room_screen.dart';
 import 'listening_history_screen.dart';
 import 'user_profile_screen.dart';
 
@@ -68,6 +71,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     );
     final likedSongs = ref.watch(
       appStateProvider.select((s) => s.likedSongs),
+    );
+    final podcastContinueEntries = ref.watch(
+      appStateProvider.select((s) => s.podcastContinueEntries),
+    );
+    final followedArtists = ref.watch(
+      appStateProvider.select((s) => s.followedArtists),
+    );
+    final isJamConnected = ref.watch(
+      jamProvider.select((j) => j.isConnected),
     );
     final avatarPath = ref.watch(
       appStateProvider.select((s) => s.userAvatarPath),
@@ -227,6 +239,14 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                               ),
                               const SizedBox(width: 8),
                               _HeaderQuickAction(
+                                key: const Key('home_jam_button'),
+                                icon: CupertinoIcons.person_2_fill,
+                                tooltip: tr('Khang Jam', 'Khang Jam'),
+                                showLiveDot: isJamConnected,
+                                onTap: () => openJamRoomScreen(context),
+                              ),
+                              const SizedBox(width: 8),
+                              _HeaderQuickAction(
                                 icon: CupertinoIcons.clock,
                                 tooltip: tr('Lịch sử nghe', 'Listening History'),
                                 onTap: () => openListeningHistoryScreen(context),
@@ -318,6 +338,15 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                         ),
                       )
                     else ...[
+                      if (podcastContinueEntries.isNotEmpty)
+                        SliverPadding(
+                          padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
+                          sliver: SliverToBoxAdapter(
+                            child: _ContinueListeningPodcastsShelf(
+                              entries: podcastContinueEntries,
+                            ),
+                          ),
+                        ),
                       SliverPadding(
                         padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
                         sliver: SliverToBoxAdapter(
@@ -444,6 +473,26 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             title: 'Gợi ý theo gu của bạn',
                             tracks: recommendedTracks.take(10).toList(),
                             isWide: isWide,
+                          ),
+                        ),
+                      ),
+                    if (!isMusicOnly && podcastContinueEntries.isNotEmpty)
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
+                        sliver: SliverToBoxAdapter(
+                          child: _ContinueListeningPodcastsShelf(
+                            entries: podcastContinueEntries,
+                          ),
+                        ),
+                      ),
+                    if (!isPodcastOnly)
+                      SliverPadding(
+                        padding: EdgeInsets.fromLTRB(hPad, 0, hPad, 24),
+                        sliver: SliverToBoxAdapter(
+                          child: _TasteDiscoverySection(
+                            history: history,
+                            likedSongs: likedSongs,
+                            followedArtists: followedArtists,
                           ),
                         ),
                       ),
@@ -685,11 +734,14 @@ class _HeaderQuickAction extends StatefulWidget {
   final IconData icon;
   final String tooltip;
   final VoidCallback? onTap;
+  final bool showLiveDot;
 
   const _HeaderQuickAction({
+    super.key,
     required this.icon,
     required this.tooltip,
     this.onTap,
+    this.showLiveDot = false,
   });
 
   @override
@@ -722,20 +774,43 @@ class _HeaderQuickActionState extends State<_HeaderQuickAction> {
             scale: _pressed ? 0.94 : (_hovered ? 1.06 : 1.0),
             duration: kMicroDuration,
             curve: kMicroCurve,
-            child: AnimatedContainer(
-              duration: kMicroDuration,
-              curve: kMicroCurve,
-              width: 36,
-              height: 36,
-              decoration: BoxDecoration(
-                shape: BoxShape.circle,
-                color: active ? p.accent.withValues(alpha: 0.14) : p.panel,
-              ),
-              child: Icon(
-                widget.icon,
-                size: 17,
-                color: active ? p.accent : p.textPrimary,
-              ),
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                AnimatedContainer(
+                  duration: kMicroDuration,
+                  curve: kMicroCurve,
+                  width: 36,
+                  height: 36,
+                  decoration: BoxDecoration(
+                    shape: BoxShape.circle,
+                    color: widget.showLiveDot
+                        ? const Color(0xFF34C759).withValues(alpha: 0.16)
+                        : (active ? p.accent.withValues(alpha: 0.14) : p.panel),
+                  ),
+                  child: Icon(
+                    widget.icon,
+                    size: 17,
+                    color: widget.showLiveDot
+                        ? const Color(0xFF34C759)
+                        : (active ? p.accent : p.textPrimary),
+                  ),
+                ),
+                if (widget.showLiveDot)
+                  Positioned(
+                    top: 1,
+                    right: 1,
+                    child: Container(
+                      width: 9,
+                      height: 9,
+                      decoration: BoxDecoration(
+                        shape: BoxShape.circle,
+                        color: const Color(0xFF34C759),
+                        border: Border.all(color: p.canvas, width: 1.5),
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
         ),
@@ -1228,6 +1303,315 @@ class _DesktopTrendingVPopCardState
           ],
         ),
       ),
+    );
+  }
+}
+
+class _ContinueListeningPodcastsShelf extends ConsumerWidget {
+  final List<PodcastContinueEntry> entries;
+
+  const _ContinueListeningPodcastsShelf({required this.entries});
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final p = context.palette;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          tr('Tiếp tục nghe Podcast', 'Continue Listening'),
+          style: AppleTypography.sectionTitle(p.textPrimary),
+        ),
+        const SizedBox(height: 12),
+        SizedBox(
+          height: 102,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            physics: const BouncingScrollPhysics(),
+            itemCount: entries.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 12),
+            itemBuilder: (_, idx) {
+              final entry = entries[idx];
+              final remMin = entry.remainingMinutes;
+              return GestureDetector(
+                onTap: () {
+                  HapticFeedback.lightImpact();
+                  unawaited(
+                    ref.read(appStateProvider).playTrack(
+                          entry.track,
+                          initialPosition:
+                              Duration(seconds: entry.positionSeconds),
+                        ),
+                  );
+                },
+                child: Container(
+                  width: 268,
+                  padding: const EdgeInsets.all(10),
+                  decoration: BoxDecoration(
+                    color: p.panel,
+                    borderRadius: BorderRadius.circular(16),
+                    border: Border.all(color: p.border, width: 0.6),
+                  ),
+                  child: Row(
+                    children: [
+                      ArtworkImage(
+                        url: entry.track.artworkUrl,
+                        size: 76,
+                        borderRadius: 11,
+                        memCacheSize: 180,
+                      ),
+                      const SizedBox(width: 11),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          mainAxisAlignment: MainAxisAlignment.center,
+                          children: [
+                            Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
+                                  child: Text(
+                                    entry.track.title,
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      fontSize: 13.5,
+                                      fontWeight: FontWeight.w700,
+                                      height: 1.2,
+                                      color: p.textPrimary,
+                                    ),
+                                  ),
+                                ),
+                                GestureDetector(
+                                  behavior: HitTestBehavior.opaque,
+                                  onTap: () {
+                                    HapticFeedback.selectionClick();
+                                    unawaited(
+                                      ref
+                                          .read(appStateProvider)
+                                          .removePodcastContinue(entry.track.id),
+                                    );
+                                  },
+                                  child: Padding(
+                                    padding: const EdgeInsets.only(left: 4),
+                                    child: Icon(
+                                      CupertinoIcons.xmark,
+                                      size: 14,
+                                      color: p.textSecondary,
+                                    ),
+                                  ),
+                                ),
+                              ],
+                            ),
+                            const Spacer(),
+                            ClipRRect(
+                              borderRadius: BorderRadius.circular(4),
+                              child: LinearProgressIndicator(
+                                value: entry.progress,
+                                minHeight: 3.5,
+                                backgroundColor: p.border,
+                                valueColor:
+                                    AlwaysStoppedAnimation<Color>(p.accent),
+                              ),
+                            ),
+                            const SizedBox(height: 5),
+                            Text(
+                              remMin > 0
+                                  ? tr('Còn $remMin phút', '$remMin min left')
+                                  : tr('Sắp hết tập', 'Almost done'),
+                              style: TextStyle(
+                                fontSize: 11.5,
+                                fontWeight: FontWeight.w600,
+                                color: p.textSecondary,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _TasteDiscoverySection extends ConsumerStatefulWidget {
+  final List<Track> history;
+  final List<Track> likedSongs;
+  final List<FollowedArtist> followedArtists;
+
+  const _TasteDiscoverySection({
+    required this.history,
+    required this.likedSongs,
+    required this.followedArtists,
+  });
+
+  @override
+  ConsumerState<_TasteDiscoverySection> createState() =>
+      _TasteDiscoverySectionState();
+}
+
+class _TasteDiscoverySectionState
+    extends ConsumerState<_TasteDiscoverySection> {
+  DiscoveryGenreId _selectedGenre = DiscoveryGenreId.forYou;
+  List<Track> _tracks = const [];
+  bool _loading = false;
+  bool _didInit = false;
+  Timer? _lazyTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    // Lazy-load after Home paints so startup never slows down.
+    _lazyTimer = Timer(const Duration(milliseconds: 1100), () {
+      if (mounted && !_didInit) {
+        _didInit = true;
+        unawaited(_loadGenre(_selectedGenre, forceRefresh: false));
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _lazyTimer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _loadGenre(
+    DiscoveryGenreId genreId, {
+    required bool forceRefresh,
+  }) async {
+    if (!mounted) return;
+    setState(() {
+      _selectedGenre = genreId;
+      _loading = true;
+    });
+    final seeds = TasteDiscoveryService.extractTasteSeedArtists(
+      history: widget.history,
+      likedSongs: widget.likedSongs,
+      followedArtists: widget.followedArtists,
+    );
+    final res = await TasteDiscoveryService.fetchDiscoveryGenreTracks(
+      genreId,
+      seeds,
+      forceRefresh: forceRefresh,
+    );
+    if (!mounted || _selectedGenre != genreId) return;
+    setState(() {
+      _tracks = res;
+      _loading = false;
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final p = context.palette;
+    final isEn = ref.watch(appStateProvider.select((s) => s.languageCode)) == 'en';
+    final vibe = TasteDiscoveryService.getTimeVibe();
+
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Row(
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    (isEn ? vibe.labelEn : vibe.labelVi).toUpperCase(),
+                    style: TextStyle(
+                      fontSize: 10.5,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: 1.2,
+                      color: p.accent,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    isEn ? 'Discover by Mood' : 'Khám phá theo gu',
+                    style: AppleTypography.sectionTitle(p.textPrimary),
+                  ),
+                ],
+              ),
+            ),
+            IconButton(
+              icon: _loading
+                  ? SizedBox(
+                      width: 16,
+                      height: 16,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: p.accent,
+                      ),
+                    )
+                  : Icon(
+                      CupertinoIcons.refresh,
+                      size: 18,
+                      color: p.textSecondary,
+                    ),
+              onPressed: _loading
+                  ? null
+                  : () {
+                      HapticFeedback.selectionClick();
+                      unawaited(
+                        _loadGenre(_selectedGenre, forceRefresh: true),
+                      );
+                    },
+            ),
+          ],
+        ),
+        const SizedBox(height: 10),
+        SizedBox(
+          height: 36,
+          child: ListView.separated(
+            scrollDirection: Axis.horizontal,
+            clipBehavior: Clip.none,
+            itemCount: TasteDiscoveryService.genres.length,
+            separatorBuilder: (_, __) => const SizedBox(width: 8),
+            itemBuilder: (_, idx) {
+              final g = TasteDiscoveryService.genres[idx];
+              return InteractiveFilterChip(
+                label: isEn ? g.labelEn : g.labelVi,
+                selected: _selectedGenre == g.id,
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  _didInit = true;
+                  unawaited(_loadGenre(g.id, forceRefresh: false));
+                },
+              );
+            },
+          ),
+        ),
+        const SizedBox(height: 12),
+        if (_loading && _tracks.isEmpty)
+          SizedBox(
+            height: 72,
+            child: Center(
+              child: CircularProgressIndicator(strokeWidth: 2, color: p.accent),
+            ),
+          )
+        else if (_tracks.isNotEmpty)
+          SizedBox(
+            height: 196,
+            child: ListView.separated(
+              clipBehavior: Clip.none,
+              scrollDirection: Axis.horizontal,
+              itemCount: _tracks.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 12),
+              itemBuilder: (_, idx) => AlbumMediaCard(
+                track: _tracks[idx],
+                contextQueue: _tracks,
+                width: 144,
+              ),
+            ),
+          ),
+      ],
     );
   }
 }

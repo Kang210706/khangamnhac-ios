@@ -643,6 +643,28 @@ async fn api_lyrics(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TranslateLyricsBody {
+    lines: Vec<String>,
+    #[serde(default)]
+    target_lang: Option<String>,
+}
+
+async fn api_lyrics_translate(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<TranslateLyricsBody>,
+) -> Response {
+    if !check_api_token(&state, &headers) {
+        return unauthorized();
+    }
+    let lines: Vec<String> = body.lines.into_iter().take(400).collect();
+    let target = body.target_lang.as_deref().unwrap_or("vi");
+    let res = lyrics::translate_lyrics(&state, lines, target).await;
+    (StatusCode::OK, Json(res)).into_response()
+}
+
+#[derive(Deserialize)]
 struct ImportBody {
     url: String,
 }
@@ -758,6 +780,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/podcasts", get(api_podcasts))
         .route("/api/track-details", post(api_track_details))
         .route("/api/lyrics", post(api_lyrics))
+        .route("/api/lyrics/translate", post(api_lyrics_translate))
         .route("/api/import-playlist", post(api_import_playlist))
         .route("/api/network/test", get(api_network_test))
         .route("/api/network/backup", post(api_network_backup))

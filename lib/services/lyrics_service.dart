@@ -89,11 +89,32 @@ class LyricsService {
   static List<LyricLine> parseLrc(String lrcText) {
     final parsed = <({Duration timestamp, String text})>[];
     final timeRegex = RegExp(r'\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?\]');
+    final wordTagRegex = RegExp(r'<\d{1,2}:\d{2}(?:\.\d{1,3})?>');
+    final offsetTagRegex = RegExp(
+      r'^\[offset:\s*([+-]?\d+)\s*\]$',
+      caseSensitive: false,
+    );
 
-    for (final rawLine in lrcText.split('\n')) {
+    final lines = lrcText.split('\n');
+    int lrcOffsetMs = 0;
+    for (final rawLine in lines) {
+      final offMatch = offsetTagRegex.firstMatch(rawLine.trim());
+      if (offMatch != null) {
+        final ms = int.tryParse(offMatch.group(1) ?? '0') ?? 0;
+        if (ms.abs() <= 30000) {
+          lrcOffsetMs = ms;
+        }
+        break;
+      }
+    }
+
+    for (final rawLine in lines) {
       final matches = timeRegex.allMatches(rawLine).toList();
       if (matches.isEmpty) continue;
-      final cleaned = rawLine.replaceAll(timeRegex, '').trim();
+      final cleaned = rawLine
+          .replaceAll(timeRegex, '')
+          .replaceAll(wordTagRegex, '')
+          .trim();
       final displayText = cleaned.isEmpty ? '•••' : cleaned;
 
       for (final match in matches) {
@@ -111,12 +132,12 @@ class LyricsService {
             millis = parsedMs;
           }
         }
-        final ts = Duration(
-          minutes: mins,
-          seconds: secs,
-          milliseconds: millis,
-        );
-        parsed.add((timestamp: ts, text: displayText));
+        final rawTotalMs = mins * 60000 + secs * 1000 + millis;
+        final shiftedMs = (rawTotalMs - lrcOffsetMs).clamp(0, 86400000);
+        parsed.add((
+          timestamp: Duration(milliseconds: shiftedMs),
+          text: displayText,
+        ));
       }
     }
 
@@ -199,7 +220,71 @@ class LyricsService {
     return const LyricsResult();
   }
 
+  static bool hasCustomLyrics(String trackId) {
+    return HiveCacheService.getCustomLyrics(trackId) != null;
+  }
+
+  static Future<void> saveCustomLyrics(String trackId, String content) async {
+    await HiveCacheService.saveCustomLyrics(trackId, content);
+    _memoryCache.removeWhere((key, _) => key.contains(':$trackId:'));
+  }
+
+  static Future<void> deleteCustomLyrics(String trackId) async {
+    await HiveCacheService.deleteCustomLyrics(trackId);
+    _memoryCache.removeWhere((key, _) => key.contains(':$trackId:'));
+  }
+
+  static final RegExp _viDiacriticsRegex = RegExp(
+    r'[àáạảãâầấậẩẫăằắặẳẵèéẹẻẽêềếệểễìíịỉĩòóọỏõôồốộổỗơờớợởỡùúụủũưừứựửữỳýỵỷỹđ]',
+    caseSensitive: false,
+  );
+
+  static bool isLikelyVietnameseLyrics(List<String> lines) {
+    final sample = lines.take(12).join(' ');
+    return _viDiacriticsRegex.allMatches(sample).length >= 6;
+  }
+
+  static Future<LyricsTranslationBundle?> fetchLyricsTranslation(
+    String trackId,
+    List<String> lines,
+  ) async {
+    if (trackId.isEmpty || lines.isEmpty) return null;
+    final targetLang = isLikelyVietnameseLyrics(lines) ? 'en' : 'vi';
+    final cacheKey = '$trackId::$targetLang::${lines.length}';
+
+    final cached = HiveCacheService.getLyricsTranslation(cacheKey);
+    if (cached != null && cached.translatedLines.length == lines.length) {
+      return cached;
+    }
+
+    final res = await RustMusicEngine.instance.translateLyrics(
+      lines,
+      targetLang: targetLang,
+    );
+    if (res == null || res.translatedLines.isEmpty) return null;
+    final bundle = LyricsTranslationBundle(
+      detectedLang: res.detectedLang,
+      targetLang: targetLang,
+      translatedLines: res.translatedLines,
+      romanizedLines: res.romanizedLines,
+    );
+    if (bundle.translatedLines.length == lines.length) {
+      await HiveCacheService.saveLyricsTranslation(cacheKey, bundle);
+    }
+    return bundle;
+  }
+
   static Future<LyricsResult> fetchLyrics(Track track) async {
+    // Priority 0: User-supplied custom lyrics in Hive
+    final customRaw = HiveCacheService.getCustomLyrics(track.id);
+    if (customRaw != null && customRaw.trim().isNotEmpty) {
+      final parsed = parseLrc(customRaw);
+      if (parsed.isNotEmpty) {
+        return LyricsResult(synced: parsed, isCustom: true);
+      }
+      return LyricsResult(plain: customRaw.trim(), isCustom: true);
+    }
+
     final cacheKey = 'v3:${track.id}:${_sources.map((s) => '${s.id}:${s.enabled ? 1 : 0}').join(',')}';
     if (_memoryCache.containsKey(cacheKey)) {
       return _memoryCache[cacheKey]!;

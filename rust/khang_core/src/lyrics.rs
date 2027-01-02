@@ -957,9 +957,202 @@ pub async fn fetch_lyrics(
     out
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TranslateLyricsResult {
+    pub detected_lang: String,
+    pub translated_lines: Vec<String>,
+    pub romanized_lines: Vec<String>,
+}
+
+fn parse_gtx_response(json: &Value) -> (String, String, String) {
+    let detected = json
+        .get(2)
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    let mut translated = String::new();
+    let mut romanized = String::new();
+    if let Some(segs) = json.get(0).and_then(|v| v.as_array()) {
+        for seg in segs {
+            if let Some(t) = seg.get(0).and_then(|v| v.as_str()) {
+                translated.push_str(t);
+            }
+            if let Some(rm) = seg.get(3).and_then(|v| v.as_str()) {
+                let rmt = rm.trim();
+                if !rmt.is_empty() {
+                    if !romanized.is_empty() {
+                        romanized.push(' ');
+                    }
+                    romanized.push_str(rmt);
+                }
+            }
+        }
+    }
+    (detected, translated, romanized)
+}
+
+pub async fn translate_lyrics(
+    state: &Arc<AppState>,
+    lines: Vec<String>,
+    target_lang: &str,
+) -> TranslateLyricsResult {
+    let target = if target_lang.trim().is_empty() {
+        "vi"
+    } else {
+        target_lang.trim()
+    };
+    let n = lines.len();
+    let mut translated_lines = vec![String::new(); n];
+    let mut romanized_lines = vec![String::new(); n];
+    let mut detected_lang = String::new();
+
+    if n == 0 {
+        return TranslateLyricsResult {
+            detected_lang,
+            translated_lines,
+            romanized_lines,
+        };
+    }
+
+    let non_empty: Vec<(usize, &str)> = lines
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| {
+            let t = s.trim();
+            if t.is_empty() {
+                None
+            } else {
+                Some((i, t))
+            }
+        })
+        .collect();
+
+    if non_empty.is_empty() {
+        return TranslateLyricsResult {
+            detected_lang,
+            translated_lines,
+            romanized_lines,
+        };
+    }
+
+    let client = state.client().await;
+    // Split into safe chunks <= 28 lines or <= 1700 chars so GTX URL never hits length limits
+    let mut chunks: Vec<Vec<(usize, &str)>> = Vec::new();
+    let mut cur: Vec<(usize, &str)> = Vec::new();
+    let mut cur_len = 0usize;
+    for item in non_empty {
+        let item_len = item.1.chars().count() + 1;
+        if !cur.is_empty() && (cur.len() >= 28 || cur_len + item_len > 1700) {
+            chunks.push(cur);
+            cur = Vec::new();
+            cur_len = 0;
+        }
+        cur_len += item_len;
+        cur.push(item);
+    }
+    if !cur.is_empty() {
+        chunks.push(cur);
+    }
+
+    for chunk in chunks {
+        let joined = chunk
+            .iter()
+            .map(|(_, s)| s.replace('\n', " "))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let url = format!(
+            "https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl={}&dt=t&dt=rm&q={}",
+            urlencoding::encode(target),
+            urlencoding::encode(&joined)
+        );
+        let Ok(res) = client
+            .get(&url)
+            .header("User-Agent", "Mozilla/5.0")
+            .timeout(Duration::from_secs(7))
+            .send()
+            .await
+        else {
+            continue;
+        };
+        if !res.status().is_success() {
+            continue;
+        }
+        let Ok(json) = res.json::<Value>().await else {
+            continue;
+        };
+        let (det, trans_all, rom_all) = parse_gtx_response(&json);
+        if detected_lang.is_empty() && !det.is_empty() {
+            detected_lang = det;
+        }
+        let t_parts: Vec<&str> = trans_all.split('\n').collect();
+        for (pos, (orig_idx, _)) in chunk.iter().enumerate() {
+            if let Some(tp) = t_parts.get(pos) {
+                translated_lines[*orig_idx] = tp.trim().to_string();
+            }
+        }
+        // Per-line romanization when segment count aligns or single-line returned
+        if !rom_all.is_empty() {
+            if let Some(segs) = json.get(0).and_then(|v| v.as_array()) {
+                let mut rom_per_line: Vec<String> = vec![String::new(); chunk.len()];
+                let mut line_cursor = 0usize;
+                for seg in segs {
+                    let src_part = seg.get(1).and_then(|v| v.as_str()).unwrap_or("");
+                    let rm_part = seg.get(3).and_then(|v| v.as_str()).unwrap_or("").trim();
+                    if !rm_part.is_empty() && line_cursor < rom_per_line.len() {
+                        if !rom_per_line[line_cursor].is_empty() {
+                            rom_per_line[line_cursor].push(' ');
+                        }
+                        rom_per_line[line_cursor].push_str(rm_part);
+                    }
+                    line_cursor += src_part.matches('\n').count();
+                }
+                for (pos, (orig_idx, _)) in chunk.iter().enumerate() {
+                    romanized_lines[*orig_idx] = rom_per_line[pos].trim().to_string();
+                }
+            }
+        }
+    }
+
+    TranslateLyricsResult {
+        detected_lang,
+        translated_lines,
+        romanized_lines,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_parse_gtx_translate_response() {
+        let vi_to_en = serde_json::json!([
+            [
+                ["One rainy afternoon\n", "Một chiều mưa\n", null, null],
+                ["We have to lose each other", "Đành phải mất nhau", null, null]
+            ],
+            null,
+            "vi"
+        ]);
+        let (det, tr, rm) = parse_gtx_response(&vi_to_en);
+        assert_eq!(det, "vi");
+        assert_eq!(tr, "One rainy afternoon\nWe have to lose each other");
+        assert_eq!(rm, "");
+
+        let ko_to_vi = serde_json::json!([
+            [
+                ["Chúng ta đã yêu nhau\n", "사랑을 했다\n", null, null],
+                [null, null, null, "salang-eul haessda"]
+            ],
+            null,
+            "ko"
+        ]);
+        let (det2, tr2, rm2) = parse_gtx_response(&ko_to_vi);
+        assert_eq!(det2, "ko");
+        assert!(tr2.contains("Chúng ta đã yêu nhau"));
+        assert_eq!(rm2, "salang-eul haessda");
+    }
 
     #[test]
     fn test_clean_yt_title_strips_pipe_artist_and_mv_tags() {

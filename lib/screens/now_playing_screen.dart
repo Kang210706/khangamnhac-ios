@@ -6,10 +6,12 @@ import 'package:flutter/material.dart' hide RepeatMode;
 import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../services/artist_info_service.dart';
 import '../services/hive_cache_service.dart';
+import '../services/khang_jam_service.dart';
 import '../services/lyrics_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/app_strings.dart';
@@ -19,6 +21,7 @@ import '../widgets/scifi_cover_transition.dart';
 import '../widgets/sleep_timer_sheet.dart';
 import '../widgets/track_widgets.dart';
 import 'artist_profile_screen.dart';
+import 'jam_room_screen.dart';
 import 'now_playing/now_playing_lyrics_view.dart';
 import 'now_playing/now_playing_queue_sheet.dart';
 
@@ -980,46 +983,71 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
                                   ],
                                 ),
                                 const SizedBox(height: 18),
-                                Row(
-                                  mainAxisAlignment:
-                                      MainAxisAlignment.spaceEvenly,
-                                  children: [
-                                    _AirPlayButtonPill(accentColor: p.accent),
-                                    _nowPlayingActionPill(
-                                      key: const Key('now_playing_speed_button'),
-                                      icon: CupertinoIcons.gauge,
-                                      label: speedLabel,
-                                      active: (playbackSpeed - 1.0).abs() > 0.01,
-                                      accentColor: p.accent,
-                                      onTap: () {
-                                        HapticFeedback.lightImpact();
-                                        _showPlaybackSpeedDialog(context);
-                                      },
-                                    ),
-                                    _nowPlayingActionPill(
-                                      icon: sleepTimer.isActive
-                                          ? Icons.timer_rounded
-                                          : Icons.bedtime_rounded,
-                                      label: sleepTimer.isActive
-                                          ? sleepTimer.formattedLabel
-                                          : 'Hẹn giờ',
-                                      active: sleepTimer.isActive,
-                                      accentColor: p.accent,
-                                      onTap: () {
-                                        HapticFeedback.lightImpact();
-                                        showSleepTimerSheet(context);
-                                      },
-                                    ),
-                                    _nowPlayingActionPill(
-                                      icon: Icons.queue_music_rounded,
-                                      label: 'Chờ ($queueLength)',
-                                      active: false,
-                                      onTap: () {
-                                        HapticFeedback.lightImpact();
-                                        showNowPlayingQueueSheet(context);
-                                      },
-                                    ),
-                                  ],
+                                SingleChildScrollView(
+                                  scrollDirection: Axis.horizontal,
+                                  child: Row(
+                                    mainAxisAlignment:
+                                        MainAxisAlignment.center,
+                                    children: [
+                                      _AirPlayButtonPill(accentColor: p.accent),
+                                      const SizedBox(width: 8),
+                                      Consumer(
+                                        builder: (_, ref, __) {
+                                          final jam = ref.watch(jamProvider);
+                                          final connected = jam.isConnected;
+                                          return _nowPlayingActionPill(
+                                            key: const Key('now_playing_jam_button'),
+                                            icon: CupertinoIcons.person_2_fill,
+                                            label: connected
+                                                ? '${jam.roomCode ?? 'Jam'} · ${jam.memberCount}'
+                                                : 'Jam',
+                                            active: connected,
+                                            accentColor: connected
+                                                ? const Color(0xFF34C759)
+                                                : p.accent,
+                                            onTap: () => openJamRoomScreen(context),
+                                          );
+                                        },
+                                      ),
+                                      const SizedBox(width: 8),
+                                      _nowPlayingActionPill(
+                                        key: const Key('now_playing_speed_button'),
+                                        icon: CupertinoIcons.gauge,
+                                        label: speedLabel,
+                                        active: (playbackSpeed - 1.0).abs() > 0.01,
+                                        accentColor: p.accent,
+                                        onTap: () {
+                                          HapticFeedback.lightImpact();
+                                          _showPlaybackSpeedDialog(context);
+                                        },
+                                      ),
+                                      const SizedBox(width: 8),
+                                      _nowPlayingActionPill(
+                                        icon: sleepTimer.isActive
+                                            ? Icons.timer_rounded
+                                            : Icons.bedtime_rounded,
+                                        label: sleepTimer.isActive
+                                            ? sleepTimer.formattedLabel
+                                            : 'Hẹn giờ',
+                                        active: sleepTimer.isActive,
+                                        accentColor: p.accent,
+                                        onTap: () {
+                                          HapticFeedback.lightImpact();
+                                          showSleepTimerSheet(context);
+                                        },
+                                      ),
+                                      const SizedBox(width: 8),
+                                      _nowPlayingActionPill(
+                                        icon: Icons.queue_music_rounded,
+                                        label: 'Chờ ($queueLength)',
+                                        active: false,
+                                        onTap: () {
+                                          HapticFeedback.lightImpact();
+                                          showNowPlayingQueueSheet(context);
+                                        },
+                                      ),
+                                    ],
+                                  ),
                                 ),
                                 const SizedBox(height: 24),
                                 RepaintBoundary(
@@ -1588,6 +1616,66 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView> {
   int? _pendingSeekIdx;
   bool _manualScrollPaused = false;
   Timer? _pendingSeekTimer;
+  bool _showTranslation = true;
+  bool _showRomanization = false;
+  LyricsTranslationBundle? _translationBundle;
+  String? _translationKey;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_loadBilingualPrefs());
+  }
+
+  Future<void> _loadBilingualPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      setState(() {
+        _showTranslation = prefs.getBool('khang_lyrics_bilingual_v1') ?? true;
+        _showRomanization = prefs.getBool('khang_lyrics_roman_v1') ?? false;
+      });
+    } catch (_) {}
+  }
+
+  Future<void> _toggleTranslation() async {
+    HapticFeedback.selectionClick();
+    final next = !_showTranslation;
+    setState(() => _showTranslation = next);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('khang_lyrics_bilingual_v1', next);
+    } catch (_) {}
+  }
+
+  Future<void> _toggleRomanization() async {
+    HapticFeedback.selectionClick();
+    final next = !_showRomanization;
+    setState(() => _showRomanization = next);
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool('khang_lyrics_roman_v1', next);
+    } catch (_) {}
+  }
+
+  void _ensureTranslation(Track? track, List<LyricLine> lines) {
+    if (track == null ||
+        lines.isEmpty ||
+        (!_showTranslation && !_showRomanization)) {
+      return;
+    }
+    final key = '${track.id}::${lines.length}';
+    if (_translationKey == key) return;
+    _translationKey = key;
+    final rawLines = lines.map((l) => l.text).toList();
+    unawaited(
+      LyricsService.fetchLyricsTranslation(track.id, rawLines).then((bundle) {
+        if (mounted && _translationKey == key && bundle != null) {
+          setState(() => _translationBundle = bundle);
+        }
+      }),
+    );
+  }
 
   @override
   void dispose() {
@@ -1665,6 +1753,8 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView> {
     }
 
     if (lyrics.synced.isNotEmpty) {
+      _ensureTranslation(track, lyrics.synced);
+      final hasRom = _translationBundle?.hasRomanization ?? false;
       final computedIdx = LyricsService.findActiveLineIndex(
         lyrics.synced,
         pos,
@@ -1680,38 +1770,147 @@ class _SyncedLyricsViewState extends ConsumerState<_SyncedLyricsView> {
 
       return Stack(
         children: [
-          NotificationListener<UserScrollNotification>(
-            onNotification: (n) {
-              if (!_manualScrollPaused) {
-                setState(() => _manualScrollPaused = true);
-              }
-              return false;
-            },
-            child: ListView.builder(
-              controller: _lyricsScroll,
-              physics: const BouncingScrollPhysics(
-                parent: AlwaysScrollableScrollPhysics(),
+          Column(
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(bottom: 6),
+                child: Row(
+                  children: [
+                    GestureDetector(
+                      onTap: _toggleTranslation,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                          horizontal: 10,
+                          vertical: 5,
+                        ),
+                        decoration: BoxDecoration(
+                          color: _showTranslation
+                              ? context.palette.accent.withValues(alpha: 0.24)
+                              : Colors.white.withValues(alpha: 0.10),
+                          borderRadius: BorderRadius.circular(999),
+                        ),
+                        child: Text(
+                          'Song ngữ',
+                          style: TextStyle(
+                            fontSize: 11.5,
+                            fontWeight: FontWeight.w700,
+                            color: _showTranslation
+                                ? context.palette.accent
+                                : Colors.white70,
+                          ),
+                        ),
+                      ),
+                    ),
+                    if (hasRom) ...[
+                      const SizedBox(width: 6),
+                      GestureDetector(
+                        onTap: _toggleRomanization,
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: _showRomanization
+                                ? context.palette.accent.withValues(alpha: 0.24)
+                                : Colors.white.withValues(alpha: 0.10),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            'Rom',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: _showRomanization
+                                  ? context.palette.accent
+                                  : Colors.white70,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ],
+                    const Spacer(),
+                    if (track != null)
+                      GestureDetector(
+                        onTap: () => showCustomLyricsDialog(
+                          context,
+                          ref.read(appStateProvider),
+                          track,
+                        ),
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 10,
+                            vertical: 5,
+                          ),
+                          decoration: BoxDecoration(
+                            color: lyrics.isCustom
+                                ? context.palette.accent.withValues(alpha: 0.24)
+                                : Colors.white.withValues(alpha: 0.10),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            lyrics.isCustom ? 'Sửa lời*' : 'Sửa lời',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w700,
+                              color: lyrics.isCustom
+                                  ? context.palette.accent
+                                  : Colors.white70,
+                            ),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
-              padding: const EdgeInsets.symmetric(vertical: 120),
-              itemCount: lyrics.synced.length,
-              itemBuilder: (_, idx) {
-                final line = lyrics.synced[idx];
-                return RepaintBoundary(
-                  key: _keyForIndex(idx),
-                  child: SyncedLyricsActiveLine(
-                    line: line,
-                    isActive: idx == activeIdx,
-                    isPast: idx < activeIdx,
-                    onTap: () {
-                      if (_manualScrollPaused) {
-                        setState(() => _manualScrollPaused = false);
-                      }
-                      unawaited(_onTapLine(idx, line));
+              Expanded(
+                child: NotificationListener<UserScrollNotification>(
+                  onNotification: (n) {
+                    if (!_manualScrollPaused) {
+                      setState(() => _manualScrollPaused = true);
+                    }
+                    return false;
+                  },
+                  child: ListView.builder(
+                    controller: _lyricsScroll,
+                    physics: const BouncingScrollPhysics(
+                      parent: AlwaysScrollableScrollPhysics(),
+                    ),
+                    padding: const EdgeInsets.symmetric(vertical: 110),
+                    itemCount: lyrics.synced.length,
+                    itemBuilder: (_, idx) {
+                      final line = lyrics.synced[idx];
+                      final rom = (_showRomanization &&
+                              _translationBundle != null &&
+                              idx < _translationBundle!.romanizedLines.length)
+                          ? _translationBundle!.romanizedLines[idx]
+                          : null;
+                      final trLine = (_showTranslation &&
+                              _translationBundle != null &&
+                              idx < _translationBundle!.translatedLines.length)
+                          ? _translationBundle!.translatedLines[idx]
+                          : null;
+                      return RepaintBoundary(
+                        key: _keyForIndex(idx),
+                        child: SyncedLyricsActiveLine(
+                          line: line,
+                          romanized: rom,
+                          translated: trLine,
+                          isActive: idx == activeIdx,
+                          isPast: idx < activeIdx,
+                          onTap: () {
+                            if (_manualScrollPaused) {
+                              setState(() => _manualScrollPaused = false);
+                            }
+                            unawaited(_onTapLine(idx, line));
+                          },
+                        ),
+                      );
                     },
                   ),
-                );
-              },
-            ),
+                ),
+              ),
+            ],
           ),
           if (_manualScrollPaused)
             Positioned(
@@ -2279,6 +2478,8 @@ class _AirPlayButtonPillState extends State<_AirPlayButtonPill> {
 
 class SyncedLyricsActiveLine extends StatelessWidget {
   final LyricLine line;
+  final String? romanized;
+  final String? translated;
   final bool isActive;
   final bool isPast;
   final VoidCallback onTap;
@@ -2286,6 +2487,8 @@ class SyncedLyricsActiveLine extends StatelessWidget {
   const SyncedLyricsActiveLine({
     super.key,
     required this.line,
+    this.romanized,
+    this.translated,
     required this.isActive,
     required this.isPast,
     required this.onTap,
@@ -2293,24 +2496,61 @@ class SyncedLyricsActiveLine extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final showRom = romanized != null && romanized!.trim().isNotEmpty;
+    final showTr = translated != null &&
+        translated!.trim().isNotEmpty &&
+        translated!.trim().toLowerCase() != line.text.trim().toLowerCase();
     return GestureDetector(
       onTap: onTap,
       child: Padding(
         padding: const EdgeInsets.symmetric(vertical: 11),
-        child: AnimatedDefaultTextStyle(
-          duration: const Duration(milliseconds: 220),
-          curve: Curves.easeOutCubic,
-          style: TextStyle(
-            fontFamily: AppleTypography.displayFont,
-            fontSize: isActive ? 25 : 20,
-            fontWeight: FontWeight.w700,
-            height: 1.32,
-            letterSpacing: -0.4,
-            color: isActive
-                ? Colors.white
-                : Colors.white.withValues(alpha: isPast ? 0.30 : 0.45),
-          ),
-          child: Text(line.text),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            AnimatedDefaultTextStyle(
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOutCubic,
+              style: TextStyle(
+                fontFamily: AppleTypography.displayFont,
+                fontSize: isActive ? 25 : 20,
+                fontWeight: FontWeight.w700,
+                height: 1.32,
+                letterSpacing: -0.4,
+                color: isActive
+                    ? Colors.white
+                    : Colors.white.withValues(alpha: isPast ? 0.30 : 0.45),
+              ),
+              child: Text(line.text),
+            ),
+            if (showRom)
+              Padding(
+                padding: const EdgeInsets.only(top: 3),
+                child: Text(
+                  romanized!,
+                  style: TextStyle(
+                    fontSize: isActive ? 13.5 : 12,
+                    fontStyle: FontStyle.italic,
+                    color: Colors.white.withValues(
+                      alpha: isActive ? 0.65 : (isPast ? 0.25 : 0.38),
+                    ),
+                  ),
+                ),
+              ),
+            if (showTr)
+              Padding(
+                padding: const EdgeInsets.only(top: 3),
+                child: Text(
+                  translated!,
+                  style: TextStyle(
+                    fontSize: isActive ? 16 : 13.5,
+                    fontWeight: FontWeight.w500,
+                    color: Colors.white.withValues(
+                      alpha: isActive ? 0.80 : (isPast ? 0.28 : 0.42),
+                    ),
+                  ),
+                ),
+              ),
+          ],
         ),
       ),
     );

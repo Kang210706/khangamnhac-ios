@@ -18,6 +18,8 @@ import 'album_detail_screen.dart';
 import 'artist_profile_screen.dart';
 import 'listening_history_screen.dart';
 import 'now_playing_screen.dart';
+import '../services/khang_jam_service.dart';
+import 'jam_room_screen.dart';
 import 'wrapped_story_screen.dart';
 
 Future<void> openOfflineDownloadsScreen(BuildContext context) {
@@ -390,6 +392,109 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
       ),
     );
 
+    final jamSnap = ref.watch(jamProvider).snapshot;
+    final jamConnected = jamSnap.isConnected && jamSnap.roomCode != null;
+    final jamCard = TactileScaleButton(
+      pressedScale: 0.985,
+      onTap: () => openJamRoomScreen(context),
+      child: Container(
+        key: const Key('library_jam_card'),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+        decoration: BoxDecoration(
+          color: p.panel,
+          borderRadius: BorderRadius.circular(16),
+          border: jamConnected
+              ? Border.all(
+                  color: const Color(0xFF34C759).withValues(alpha: 0.45),
+                  width: 0.8,
+                )
+              : null,
+        ),
+        child: Row(
+          children: [
+            Container(
+              width: 42,
+              height: 42,
+              decoration: BoxDecoration(
+                color: jamConnected
+                    ? const Color(0xFF34C759).withValues(alpha: 0.16)
+                    : p.cardHover,
+                borderRadius: BorderRadius.circular(11),
+              ),
+              child: Icon(
+                CupertinoIcons.person_2_fill,
+                color: jamConnected ? const Color(0xFF34C759) : p.accent,
+                size: 20,
+              ),
+            ),
+            const SizedBox(width: 13),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Text(
+                        'Khang Jam',
+                        style: TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w600,
+                          letterSpacing: -0.2,
+                          color: p.textPrimary,
+                        ),
+                      ),
+                      if (jamConnected) ...[
+                        const SizedBox(width: 7),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: const Color(0xFF34C759).withValues(alpha: 0.18),
+                            borderRadius: BorderRadius.circular(999),
+                          ),
+                          child: Text(
+                            '${jamSnap.roomCode} · ${jamSnap.members.length}',
+                            style: const TextStyle(
+                              fontSize: 10.5,
+                              fontWeight: FontWeight.w800,
+                              color: Color(0xFF34C759),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    jamConnected
+                        ? tr('Đang phát chung cùng phòng', 'Listening together live')
+                        : tr(
+                            'Nghe nhạc chung đồng bộ với Desktop',
+                            'Listen together synced with Desktop',
+                          ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 12.5,
+                      color: p.textSecondary,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Icon(
+              CupertinoIcons.chevron_forward,
+              size: 15,
+              color: p.textSecondary.withValues(alpha: 0.6),
+            ),
+          ],
+        ),
+      ),
+    );
+
     return ListView(
       physics: const BouncingScrollPhysics(
         parent: AlwaysScrollableScrollPhysics(),
@@ -403,6 +508,8 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
             Expanded(child: downloadsCard),
           ],
         ),
+        const SizedBox(height: 10),
+        jamCard,
         const SizedBox(height: 10),
         historyCard,
         const SizedBox(height: 10),

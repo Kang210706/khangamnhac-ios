@@ -455,13 +455,101 @@ class LyricLine {
 class LyricsResult {
   final List<LyricLine> synced;
   final String? plain;
+  final bool isCustom;
 
   const LyricsResult({
     this.synced = const [],
     this.plain,
+    this.isCustom = false,
   });
 
   bool get isEmpty => synced.isEmpty && (plain == null || plain!.trim().isEmpty);
+}
+
+class LyricsTranslationBundle {
+  final String detectedLang;
+  final String targetLang;
+  final List<String> translatedLines;
+  final List<String> romanizedLines;
+
+  const LyricsTranslationBundle({
+    this.detectedLang = '',
+    required this.targetLang,
+    this.translatedLines = const [],
+    this.romanizedLines = const [],
+  });
+
+  bool get hasRomanization => romanizedLines.any((r) => r.trim().isNotEmpty);
+
+  factory LyricsTranslationBundle.fromJson(Map<String, dynamic> json) {
+    List<String> strList(dynamic raw) {
+      if (raw is! List) return const [];
+      return raw.map((e) => (e ?? '').toString()).toList();
+    }
+
+    return LyricsTranslationBundle(
+      detectedLang: (json['detectedLang'] ?? '').toString(),
+      targetLang: (json['targetLang'] ?? 'vi').toString(),
+      translatedLines: strList(json['translatedLines']),
+      romanizedLines: strList(json['romanizedLines']),
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'detectedLang': detectedLang,
+        'targetLang': targetLang,
+        'translatedLines': translatedLines,
+        'romanizedLines': romanizedLines,
+      };
+}
+
+class PodcastContinueEntry {
+  final Track track;
+  final int positionSeconds;
+  final int durationSeconds;
+  final int updatedAt;
+
+  const PodcastContinueEntry({
+    required this.track,
+    required this.positionSeconds,
+    required this.durationSeconds,
+    required this.updatedAt,
+  });
+
+  double get progress {
+    if (durationSeconds <= 0) return 0.0;
+    return (positionSeconds / durationSeconds).clamp(0.0, 1.0);
+  }
+
+  int get remainingMinutes {
+    final rem = durationSeconds - positionSeconds;
+    if (rem <= 0) return 0;
+    return (rem / 60).ceil();
+  }
+
+  factory PodcastContinueEntry.fromJson(Map<String, dynamic> json) {
+    return PodcastContinueEntry(
+      track: Track.fromJson(
+        Map<String, dynamic>.from((json['track'] as Map?) ?? const {}),
+      ),
+      positionSeconds: json['positionSeconds'] is num
+          ? (json['positionSeconds'] as num).toInt()
+          : 0,
+      durationSeconds: json['durationSeconds'] is num
+          ? (json['durationSeconds'] as num).toInt()
+          : 0,
+      updatedAt: json['updatedAt'] is num
+          ? (json['updatedAt'] as num).toInt()
+          : 0,
+    );
+  }
+
+  Map<String, dynamic> toJson() => {
+        'track': track.toJson(),
+        'positionSeconds': positionSeconds,
+        'durationSeconds': durationSeconds,
+        'updatedAt': updatedAt,
+      };
 }
 
 class ArtistSearchResult {
