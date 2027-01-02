@@ -8,12 +8,12 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:palette_generator/palette_generator.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import '../models/music_models.dart';
 import '../services/album_download_service.dart';
 import '../services/audio_handler.dart';
+import '../services/connectivity_service.dart';
 import '../services/dsp_service.dart';
 import '../services/hive_cache_service.dart';
 import '../services/lyrics_service.dart';
@@ -25,12 +25,15 @@ import '../services/rust_core_bridge.dart';
 import '../services/rust_music_engine.dart';
 import '../services/sleep_timer_service.dart';
 import '../utils/app_strings.dart';
+import '../utils/artwork_color_extractor.dart';
 import '../services/soundcloud_service.dart';
 import '../services/sponsorblock_service.dart';
 import '../services/supabase_sync_service.dart';
 import '../utils/privacy_legal_texts.dart';
 import '../utils/queue_cycle.dart';
 import '../utils/search_matcher.dart';
+
+part 'app_state_library_part.dart';
 
 final appStateProvider = ChangeNotifierProvider<AppState>((ref) {
   throw UnimplementedError('appStateProvider must be overridden in ProviderScope');
@@ -133,6 +136,22 @@ class AppState extends ChangeNotifier {
   static const String _kHistoryKey = 'khang_history';
   static const String _kPlayRecordsKey = 'khang_play_records';
   static const String _kResumePlaybackKey = 'khang_resume_playback_v1';
+  static const String _kPodcastSpeedKey = 'khang_podcast_speed_v1';
+  static const List<double> playbackSpeedPresets = [
+    0.75,
+    1.0,
+    1.25,
+    1.5,
+    1.75,
+    2.0,
+  ];
+
+  static bool isPodcastTrack(Track? track) {
+    if (track == null) return false;
+    final g = (track.genre ?? '').trim().toLowerCase();
+    final a = track.album.trim().toLowerCase();
+    return g == 'podcast' || a == 'podcast';
+  }
   static const String _kFollowedArtistsKey = 'khang_followed_artists';
   static const String _kSettingsUpdatedAtKey = 'khang_settings_updated_at';
   static const String _kLegalConsentAcceptedKey = 'khang_legal_consent_accepted';
@@ -265,6 +284,10 @@ class AppState extends ChangeNotifier {
   List<LyricsSourceConfig> _lyricsSources =
       List<LyricsSourceConfig>.from(LyricsService.defaultSources);
   final SleepTimerService _sleepTimer = SleepTimerService();
+  final ConnectivityService _connectivity = ConnectivityService();
+  StreamSubscription<bool>? _connectivitySub;
+  double _playbackSpeed = 1.0;
+  double _podcastPlaybackSpeed = 1.0;
 
   Duration _pendingResumePosition = Duration.zero;
   bool _isRestoredPausedTrack = false;
@@ -330,6 +353,10 @@ class AppState extends ChangeNotifier {
     _hydrateHomeFromHiveSync();
     _bindAudioStreams();
     _bindSleepTimer();
+    _connectivitySub = _connectivity.offlineStream.listen((_) {
+      notifyListeners();
+    });
+    unawaited(_connectivity.checkNow());
   }
 
   @override
@@ -348,6 +375,9 @@ class AppState extends ChangeNotifier {
   bool get dynamicPlayerBgEnabled => _dynamicPlayerBgEnabled;
   bool get backupStreamEnabled => _backupStreamEnabled;
   bool get lowEndMode => _lowEndMode;
+  bool get isOffline => _connectivity.isOffline;
+  double get playbackSpeed => _playbackSpeed;
+  double get podcastPlaybackSpeed => _podcastPlaybackSpeed;
   DspConfig get dspConfig => DspService.instance.config;
   List<LyricsSourceConfig> get lyricsSources => List.unmodifiable(_lyricsSources);
   String? get userAvatarPath => _userAvatarPath;
@@ -679,6 +709,8 @@ class AppState extends ChangeNotifier {
     _dynamicPlayerBgEnabled = prefs.getBool(_kDynamicPlayerBgKey) ?? true;
     _backupStreamEnabled = prefs.getBool(_kBackupStreamKey) ?? true;
     _lowEndMode = prefs.getBool(_kLowEndModeKey) ?? false;
+    _podcastPlaybackSpeed =
+        (prefs.getDouble(_kPodcastSpeedKey) ?? 1.0).clamp(0.5, 2.0);
     _applyLowEndTuning(_lowEndMode);
     _settingsUpdatedAt = prefs.getInt(_kSettingsUpdatedAtKey) ?? 0;
     _legalConsentAccepted = prefs.getBool(_kLegalConsentAcceptedKey) ?? false;
@@ -722,21 +754,6 @@ class AppState extends ChangeNotifier {
         ),
       );
     } catch (_) {}
-  }
-
-  void removeHistoryTrack(String trackId) {
-    _history = _history.where((t) => t.id != trackId).toList();
-    _playRecords = _playRecords.where((r) => r.trackId != trackId).toList();
-    notifyListeners();
-    unawaited(_persistLocalLibrary());
-  }
-
-  void clearListeningHistory() {
-    _history = [];
-    _playRecords = [];
-    notifyListeners();
-    unawaited(_persistLocalLibrary());
-    showNotice(tr('Đã xóa lịch sử nghe', 'Cleared listening history'));
   }
 
   List<Track> _decodeTrackList(String? raw) {
@@ -1475,53 +1492,6 @@ class AppState extends ChangeNotifier {
     );
   }
 
-  void renamePlaylist(String playlistId, String newName) {
-    final trimmed = newName.trim();
-    if (trimmed.isEmpty) return;
-    _customPlaylists = _customPlaylists
-        .map((p) => p.id == playlistId ? p.copyWith(name: trimmed) : p)
-        .toList();
-    notifyListeners();
-    unawaited(_persistLocalLibrary());
-    _triggerAutoCloudSync();
-  }
-
-  void deletePlaylist(String playlistId) {
-    _customPlaylists =
-        _customPlaylists.where((p) => p.id != playlistId).toList();
-    notifyListeners();
-    unawaited(_persistLocalLibrary());
-    _triggerAutoCloudSync();
-    showNotice('Đã xóa playlist');
-  }
-
-  void addTrackToPlaylist(String playlistId, Track track) {
-    _customPlaylists = _customPlaylists.map((p) {
-      if (p.id != playlistId) return p;
-      if (p.tracks.any((t) => t.id == track.id)) return p;
-      return p.copyWith(
-        artworkUrl: p.artworkUrl ?? track.artworkUrl,
-        tracks: [...p.tracks, track],
-      );
-    }).toList();
-    notifyListeners();
-    unawaited(_persistLocalLibrary());
-    _triggerAutoCloudSync();
-    showNotice('Đã thêm "${track.title}" vào playlist');
-  }
-
-  void removeTrackFromPlaylist(String playlistId, String trackId) {
-    _customPlaylists = _customPlaylists.map((p) {
-      if (p.id != playlistId) return p;
-      return p.copyWith(
-        tracks: p.tracks.where((t) => t.id != trackId).toList(),
-      );
-    }).toList();
-    notifyListeners();
-    unawaited(_persistLocalLibrary());
-    _triggerAutoCloudSync();
-  }
-
   Set<String> _buildPreferredArtists() {
     final set = <String>{};
     for (final t in _likedSongs) {
@@ -1899,6 +1869,7 @@ class AppState extends ChangeNotifier {
     _queuedShuffleNextId = null;
     _isRestoredPausedTrack = false;
     _pendingResumePosition = Duration.zero;
+    _applySpeedForTrack(track);
     _rapidSwitchDebounce?.cancel();
     _rapidSwitchDebounce = null;
     _completePendingRapidSwitch();
@@ -2668,6 +2639,7 @@ class AppState extends ChangeNotifier {
     audioHandler.setBackgroundMode(false);
     _sleepTimer.checkCountdown();
     audioHandler.syncLockScreenState();
+    unawaited(_connectivity.checkNow());
     notifyListeners();
   }
 
@@ -2783,21 +2755,10 @@ class AppState extends ChangeNotifier {
     }
 
     try {
-      final generator = await PaletteGenerator.fromImageProvider(
+      final colors = await ArtworkColorExtractor.extractFromImageProvider(
         CachedNetworkImageProvider(track.artworkUrl),
-        size: const Size(112, 112),
-        maximumColorCount: 12,
-      ).timeout(const Duration(seconds: 4));
+      );
 
-      final dominant = generator.dominantColor?.color ?? const Color(0xFF0E2B40);
-      final vibrant = generator.vibrantColor?.color ??
-          generator.lightVibrantColor?.color ??
-          dominant;
-      final darkMuted = generator.darkMutedColor?.color ??
-          generator.darkVibrantColor?.color ??
-          const Color(0xFF09090B);
-
-      final colors = [dominant, vibrant, darkMuted];
       await HiveCacheService.savePaletteColors(
         track.id,
         colors.map((c) => c.toARGB32()).toList(),
@@ -2809,11 +2770,7 @@ class AppState extends ChangeNotifier {
       }
     } catch (_) {
       if (_currentTrack?.id == track.id) {
-        _meshColors = const [
-          Color(0xFF0E2B40),
-          Color(0xFF1D4E6B),
-          Color(0xFF09090B),
-        ];
+        _meshColors = ArtworkColorExtractor.fallbackColors;
         notifyListeners();
       }
     }
@@ -3393,6 +3350,8 @@ class AppState extends ChangeNotifier {
     }
     _noticeTimer?.cancel();
     _prefetchTimer?.cancel();
+    _connectivitySub?.cancel();
+    _connectivity.dispose();
     _sleepTimer.dispose();
     _downloadProgressController.close();
     SupabaseSyncService.unsubscribeFromUserLibrary();

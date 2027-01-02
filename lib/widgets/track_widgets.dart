@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -95,6 +96,36 @@ class ArtworkImage extends StatelessWidget {
         memCacheHeight: targetPx,
         errorWidget: (_, __, ___) => buildFallbackAt(idx + 1),
       );
+    }
+
+    final trimmed = url.trim();
+    if (trimmed.isNotEmpty &&
+        !trimmed.startsWith('http://') &&
+        !trimmed.startsWith('https://')) {
+      final localPath = trimmed.startsWith('file://')
+          ? Uri.tryParse(trimmed)?.toFilePath() ?? trimmed
+          : trimmed;
+      final file = File(localPath);
+      if (file.existsSync()) {
+        final localImg = Image.file(
+          file,
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          filterQuality: fq,
+          cacheWidth: targetPx,
+          cacheHeight: targetPx,
+          errorBuilder: (_, __, ___) => buildPlaceholder(),
+        );
+        return RepaintBoundary(
+          child: isCircle
+              ? ClipOval(child: localImg)
+              : ClipRRect(
+                  borderRadius: BorderRadius.circular(borderRadius),
+                  child: localImg,
+                ),
+        );
+      }
     }
 
     final img = CachedNetworkImage(

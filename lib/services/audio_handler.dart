@@ -23,6 +23,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   bool _standbyReady = false;
   bool _standbyIsLocal = false;
   bool _crossfadeEnabled = false;
+  double _playbackSpeed = 1.0;
   bool _isInBackground = false;
   bool _crossfadeInProgress = false;
   Track? _crossfadeIncomingTrack;
@@ -1560,6 +1561,11 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
             await _withControlTimeout(_activePlayer.seek(initialPosition));
           }
           await _withControlTimeout(_activePlayer.setLoopMode(_loopMode));
+          if ((_activePlayer.speed - _playbackSpeed).abs() > 0.001) {
+            try {
+              await _withControlTimeout(_activePlayer.setSpeed(_playbackSpeed));
+            } catch (_) {}
+          }
           if (openGen != _openGeneration || _disposed) return;
           _attachDspNow();
           _lastOpenAt = DateTime.now();
@@ -1964,9 +1970,23 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
         playing: _isPlaying,
         updatePosition: _position,
         bufferedPosition: _buffered,
-        speed: _isPlaying ? 1.0 : 0.0,
+        speed: _isPlaying ? _playbackSpeed : 0.0,
       ),
     );
+  }
+
+  double get playbackSpeed => _playbackSpeed;
+
+  Future<void> setPlaybackSpeed(double speed) async {
+    final clamped = speed.clamp(0.5, 2.0);
+    _playbackSpeed = clamped;
+    try {
+      await _playerA.setSpeed(clamped);
+    } catch (_) {}
+    try {
+      await _playerB.setSpeed(clamped);
+    } catch (_) {}
+    _broadcastState();
   }
 
   Duration get currentDuration => _duration;

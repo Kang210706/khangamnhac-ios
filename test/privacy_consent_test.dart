@@ -125,6 +125,7 @@ void main() {
 
   testWidgets('PrivacyPolicySheet displays citations and switches between Privacy and Terms', (tester) async {
     final state = _TestableAppState();
+    addTearDown(state.dispose);
     await tester.pumpWidget(_wrapWithApp(state, const PrivacyPolicySheet()));
     await tester.pumpAndSettle();
 

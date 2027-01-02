@@ -206,10 +206,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                   decoration: BoxDecoration(
                                     shape: BoxShape.circle,
                                     color: p.panel,
-                                    border: Border.all(
-                                      color: p.border,
-                                      width: 0.8,
-                                    ),
                                   ),
                                   child: ClipOval(
                                     child: hasLocalAvatar
@@ -291,7 +287,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                             decoration: BoxDecoration(
                               color: p.card,
                               borderRadius: BorderRadius.circular(18),
-                              border: Border.all(color: p.border),
                             ),
                             child: Column(
                               children: [
@@ -734,11 +729,7 @@ class _HeaderQuickActionState extends State<_HeaderQuickAction> {
               height: 36,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: active ? p.accent.withValues(alpha: 0.16) : p.panel,
-                border: Border.all(
-                  color: active ? p.borderGlow : p.border,
-                  width: 0.8,
-                ),
+                color: active ? p.accent.withValues(alpha: 0.14) : p.panel,
               ),
               child: Icon(
                 widget.icon,
@@ -1086,11 +1077,7 @@ class _DesktopTrendingVPopCardState
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 10),
         decoration: BoxDecoration(
           color: p.panel,
-          borderRadius: BorderRadius.circular(20),
-          border: Border.all(
-            color: p.border,
-            width: 0.7,
-          ),
+          borderRadius: BorderRadius.circular(18),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,

@@ -2,7 +2,10 @@ import 'dart:io';
 import 'dart:math';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:path_provider/path_provider.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../theme/app_theme.dart';
@@ -16,6 +19,14 @@ import 'artist_profile_screen.dart';
 import 'listening_history_screen.dart';
 import 'now_playing_screen.dart';
 import 'wrapped_story_screen.dart';
+
+Future<void> openOfflineDownloadsScreen(BuildContext context) {
+  return Navigator.of(context).push(
+    CupertinoPageRoute<void>(
+      builder: (_) => const _DownloadsPage(),
+    ),
+  );
+}
 
 class LibraryScreen extends ConsumerStatefulWidget {
   final ValueNotifier<int>? segmentNotifier;
@@ -241,26 +252,21 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
         padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
         decoration: BoxDecoration(
           color: p.panel,
-          borderRadius: BorderRadius.circular(18),
-          border: Border.all(color: p.border, width: 0.7),
+          borderRadius: BorderRadius.circular(16),
         ),
         child: Row(
           children: [
             Container(
-              width: 44,
-              height: 44,
+              width: 42,
+              height: 42,
               decoration: BoxDecoration(
-                color: p.accent.withValues(alpha: 0.14),
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(
-                  color: p.accent.withValues(alpha: 0.30),
-                  width: 0.7,
-                ),
+                color: p.cardHover,
+                borderRadius: BorderRadius.circular(11),
               ),
               child: Icon(
                 CupertinoIcons.link,
-                color: p.accent,
-                size: 20,
+                color: p.textSecondary,
+                size: 19,
               ),
             ),
             const SizedBox(width: 13),
@@ -598,11 +604,7 @@ class _LibraryScreenState extends ConsumerState<LibraryScreen> {
   }
 
   void _openDownloadsDetail(BuildContext context) {
-    Navigator.of(context).push(
-      CupertinoPageRoute<void>(
-        builder: (_) => const _DownloadsPage(),
-      ),
-    );
+    openOfflineDownloadsScreen(context);
   }
 }
 
@@ -763,6 +765,7 @@ class _TrackCollectionPage extends ConsumerStatefulWidget {
 class _TrackCollectionPageState extends ConsumerState<_TrackCollectionPage> {
   final TextEditingController _filterCtrl = TextEditingController();
   String _filterQuery = '';
+  bool _isReordering = false;
 
   @override
   void dispose() {
@@ -770,20 +773,226 @@ class _TrackCollectionPageState extends ConsumerState<_TrackCollectionPage> {
     super.dispose();
   }
 
+  Future<void> _pickPlaylistCover(AppState state, String playlistId) async {
+    try {
+      final picked = await ImagePicker().pickImage(
+        source: ImageSource.gallery,
+        maxWidth: 720,
+        maxHeight: 720,
+        imageQuality: 88,
+      );
+      if (picked == null) return;
+      final docs = await getApplicationDocumentsDirectory();
+      final ext =
+          picked.path.contains('.') ? picked.path.split('.').last : 'jpg';
+      final target =
+          '${docs.path}/pl_cover_${playlistId}_${DateTime.now().millisecondsSinceEpoch}.$ext';
+      final saved = await File(picked.path).copy(target);
+      state.updatePlaylistArtwork(playlistId, saved.path);
+    } catch (_) {
+      state.showNotice(tr(
+        'Không thể mở thư viện ảnh trên thiết bị này.',
+        'Unable to open photo library.',
+      ));
+    }
+  }
+
+  Future<void> _showRenameDialog(
+    BuildContext context,
+    AppState state,
+    String playlistId,
+    String currentName,
+  ) async {
+    final ctrl = TextEditingController(text: currentName);
+    await showAppleCenterDialog<void>(
+      context: context,
+      maxWidth: 330,
+      builder: (ctx) {
+        final p = ctx.palette;
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(20, 18, 20, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                tr('Đổi tên playlist', 'Rename Playlist'),
+                style: TextStyle(
+                  fontSize: 17.5,
+                  fontWeight: FontWeight.w700,
+                  color: p.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 12),
+              CupertinoTextField(
+                controller: ctrl,
+                autofocus: true,
+                placeholder: tr('Tên playlist mới...', 'New playlist name...'),
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+                style: TextStyle(color: p.textPrimary, fontSize: 15),
+                decoration: BoxDecoration(
+                  color: p.cardHover,
+                  borderRadius: BorderRadius.circular(10),
+                ),
+              ),
+              const SizedBox(height: 16),
+              Row(
+                children: [
+                  Expanded(
+                    child: TextButton(
+                      onPressed: () => Navigator.of(ctx).pop(),
+                      child: Text(
+                        tr('Hủy', 'Cancel'),
+                        style: TextStyle(color: p.textSecondary),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: FilledButton(
+                      style: FilledButton.styleFrom(
+                        backgroundColor: p.accent,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(11),
+                        ),
+                      ),
+                      onPressed: () {
+                        state.renamePlaylist(playlistId, ctrl.text);
+                        Navigator.of(ctx).pop();
+                      },
+                      child: Text(tr('Lưu', 'Save')),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        );
+      },
+    );
+    ctrl.dispose();
+  }
+
+  Future<void> _showPlaylistEditMenu(
+    BuildContext context,
+    AppState state,
+    String playlistId,
+    String currentName,
+  ) {
+    return showAppleCenterDialog<void>(
+      context: context,
+      maxWidth: 330,
+      builder: (ctx) {
+        final p = ctx.palette;
+        Widget item(IconData icon, String label, VoidCallback onTap) {
+          return Material(
+            color: Colors.transparent,
+            child: InkWell(
+              onTap: () {
+                Navigator.of(ctx).pop();
+                onTap();
+              },
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(minHeight: 48),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 16),
+                  child: Row(
+                    children: [
+                      Icon(icon, size: 19, color: p.textSecondary),
+                      const SizedBox(width: 14),
+                      Text(
+                        label,
+                        style: TextStyle(
+                          fontSize: 15,
+                          fontWeight: FontWeight.w500,
+                          color: p.textPrimary,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          );
+        }
+
+        return Padding(
+          padding: const EdgeInsets.fromLTRB(16, 18, 16, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text(
+                tr('Chỉnh sửa playlist', 'Edit Playlist'),
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 17.5,
+                  fontWeight: FontWeight.w700,
+                  color: p.textPrimary,
+                ),
+              ),
+              const SizedBox(height: 12),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(14),
+                child: ColoredBox(
+                  color: p.isLight
+                      ? Colors.black.withValues(alpha: 0.04)
+                      : Colors.white.withValues(alpha: 0.05),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      item(
+                        CupertinoIcons.pencil,
+                        tr('Đổi tên playlist', 'Rename playlist'),
+                        () => _showRenameDialog(
+                          context,
+                          state,
+                          playlistId,
+                          currentName,
+                        ),
+                      ),
+                      Divider(height: 0.5, thickness: 0.5, color: p.border),
+                      item(
+                        CupertinoIcons.photo,
+                        tr('Đổi ảnh bìa', 'Change cover image'),
+                        () => _pickPlaylistCover(state, playlistId),
+                      ),
+                      Divider(height: 0.5, thickness: 0.5, color: p.border),
+                      item(
+                        CupertinoIcons.line_horizontal_3,
+                        tr('Sắp xếp thứ tự bài', 'Reorder tracks'),
+                        () => setState(() {
+                          _filterCtrl.clear();
+                          _filterQuery = '';
+                          _isReordering = true;
+                        }),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
     final state = ref.watch(appStateProvider);
 
-    final List<Track> allTracks;
-    if (widget.playlistId != null) {
-      final pl = state.customPlaylists
-          .where((e) => e.id == widget.playlistId)
-          .firstOrNull;
-      allTracks = pl?.tracks ?? const [];
-    } else {
-      allTracks = state.likedSongs;
-    }
+    final Playlist? currentPlaylist = widget.playlistId != null
+        ? state.customPlaylists
+            .where((e) => e.id == widget.playlistId)
+            .firstOrNull
+        : null;
+    final List<Track> allTracks =
+        widget.playlistId != null ? (currentPlaylist?.tracks ?? const []) : state.likedSongs;
+    final displayTitle = currentPlaylist?.name ?? widget.title;
 
     final q = _filterQuery.trim().toLowerCase();
     final tracks = q.isEmpty
@@ -799,7 +1008,7 @@ class _TrackCollectionPageState extends ConsumerState<_TrackCollectionPage> {
       backgroundColor: p.canvas,
       appBar: AppBar(
         title: Text(
-          widget.title,
+          displayTitle,
           style: TextStyle(
             fontWeight: FontWeight.w700,
             fontSize: 17,
@@ -807,35 +1016,67 @@ class _TrackCollectionPageState extends ConsumerState<_TrackCollectionPage> {
           ),
         ),
         actions: [
-          if (allTracks.isNotEmpty) ...[
-            IconButton(
-              tooltip: 'Tải toàn bộ offline',
-              onPressed: () {
-                final id =
-                    widget.playlistId ?? 'col-${widget.title.hashCode.abs()}';
-                state.downloadFullAlbum(
-                  albumId: id,
-                  albumTitle: widget.title,
-                  coverUrl: allTracks.first.artworkUrl,
-                  artist: 'Playlist',
-                  tracks: allTracks,
-                );
-              },
-              icon: Icon(
-                CupertinoIcons.arrow_down_circle,
-                size: 20,
-                color: p.accent,
+          if (_isReordering)
+            CupertinoButton(
+              padding: const EdgeInsets.symmetric(horizontal: 14),
+              onPressed: () => setState(() => _isReordering = false),
+              child: Text(
+                tr('Xong', 'Done'),
+                style: TextStyle(
+                  fontWeight: FontWeight.w700,
+                  color: p.accent,
+                ),
               ),
-            ),
-            TextButton.icon(
-              onPressed: () =>
-                  state.playTrack(allTracks.first, contextQueue: allTracks),
-              icon: Icon(CupertinoIcons.play_fill, size: 14, color: p.accent),
-              label: Text(
-                tr('Phát tất cả', 'Play All'),
-                style: TextStyle(color: p.accent, fontWeight: FontWeight.w700),
+            )
+          else ...[
+            if (widget.playlistId != null)
+              IconButton(
+                tooltip: tr('Chỉnh sửa playlist', 'Edit playlist'),
+                onPressed: () => _showPlaylistEditMenu(
+                  context,
+                  state,
+                  widget.playlistId!,
+                  displayTitle,
+                ),
+                icon: Icon(
+                  CupertinoIcons.ellipsis_circle,
+                  size: 21,
+                  color: p.textPrimary,
+                ),
               ),
-            ),
+            if (allTracks.isNotEmpty) ...[
+              IconButton(
+                tooltip: 'Tải toàn bộ offline',
+                onPressed: () {
+                  final id =
+                      widget.playlistId ?? 'col-${displayTitle.hashCode.abs()}';
+                  state.downloadFullAlbum(
+                    albumId: id,
+                    albumTitle: displayTitle,
+                    coverUrl: allTracks.first.artworkUrl,
+                    artist: 'Playlist',
+                    tracks: allTracks,
+                  );
+                },
+                icon: Icon(
+                  CupertinoIcons.arrow_down_circle,
+                  size: 20,
+                  color: p.accent,
+                ),
+              ),
+              TextButton.icon(
+                onPressed: () =>
+                    state.playTrack(allTracks.first, contextQueue: allTracks),
+                icon: Icon(CupertinoIcons.play_fill, size: 14, color: p.accent),
+                label: Text(
+                  tr('Phát tất cả', 'Play All'),
+                  style: TextStyle(
+                    color: p.accent,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+              ),
+            ],
           ],
         ],
       ),
@@ -843,7 +1084,7 @@ class _TrackCollectionPageState extends ConsumerState<_TrackCollectionPage> {
         child: ResponsiveCenter(
           child: Column(
             children: [
-              if (allTracks.isNotEmpty)
+              if (allTracks.isNotEmpty && !_isReordering)
                 Padding(
                   padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
                   child: CupertinoSearchTextField(
@@ -872,39 +1113,88 @@ class _TrackCollectionPageState extends ConsumerState<_TrackCollectionPage> {
                           style: TextStyle(color: p.textSecondary, fontSize: 14),
                         ),
                       )
-                    : ListView.builder(
-                        itemExtent: 68.0,
-                        physics: const BouncingScrollPhysics(
-                          parent: AlwaysScrollableScrollPhysics(),
-                        ),
-                        padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
-                        itemCount: tracks.length,
-                        itemBuilder: (_, idx) {
-                          final t = tracks[idx];
-                          return TrackTile(
-                            track: t,
-                            contextQueue: tracks,
-                            onTapOverride: () {
-                              state.playTrack(t, contextQueue: tracks);
-                              openNowPlayingSheet(context);
+                    : (_isReordering && widget.playlistId != null
+                        ? ReorderableListView.builder(
+                            buildDefaultDragHandles: false,
+                            physics: const BouncingScrollPhysics(
+                              parent: AlwaysScrollableScrollPhysics(),
+                            ),
+                            padding: const EdgeInsets.fromLTRB(8, 4, 12, 120),
+                            itemCount: allTracks.length,
+                            onReorder: (oldIndex, newIndex) {
+                              HapticFeedback.selectionClick();
+                              state.reorderPlaylistTracks(
+                                widget.playlistId!,
+                                oldIndex,
+                                newIndex,
+                              );
                             },
-                            trailing: widget.playlistId != null
-                                ? IconButton(
-                                    icon: Icon(
-                                      CupertinoIcons.minus_circle,
-                                      size: 19,
-                                      color: p.textSecondary,
+                            itemBuilder: (_, idx) {
+                              final t = allTracks[idx];
+                              return Material(
+                                key: ValueKey('pl_reorder_${t.id}_$idx'),
+                                color: Colors.transparent,
+                                child: Row(
+                                  children: [
+                                    ReorderableDragStartListener(
+                                      index: idx,
+                                      child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                          horizontal: 10,
+                                          vertical: 14,
+                                        ),
+                                        child: Icon(
+                                          CupertinoIcons.line_horizontal_3,
+                                          size: 18,
+                                          color: p.textSecondary,
+                                        ),
+                                      ),
                                     ),
-                                    onPressed: () =>
-                                        state.removeTrackFromPlaylist(
-                                      widget.playlistId!,
-                                      t.id,
+                                    Expanded(
+                                      child: TrackTile(
+                                        track: t,
+                                        contextQueue: allTracks,
+                                        appleMusicStyle: true,
+                                      ),
                                     ),
-                                  )
-                                : null,
-                          );
-                        },
-                      ),
+                                  ],
+                                ),
+                              );
+                            },
+                          )
+                        : ListView.builder(
+                            itemExtent: 68.0,
+                            physics: const BouncingScrollPhysics(
+                              parent: AlwaysScrollableScrollPhysics(),
+                            ),
+                            padding: const EdgeInsets.fromLTRB(16, 4, 16, 120),
+                            itemCount: tracks.length,
+                            itemBuilder: (_, idx) {
+                              final t = tracks[idx];
+                              return TrackTile(
+                                track: t,
+                                contextQueue: tracks,
+                                onTapOverride: () {
+                                  state.playTrack(t, contextQueue: tracks);
+                                  openNowPlayingSheet(context);
+                                },
+                                trailing: widget.playlistId != null
+                                    ? IconButton(
+                                        icon: Icon(
+                                          CupertinoIcons.minus_circle,
+                                          size: 19,
+                                          color: p.textSecondary,
+                                        ),
+                                        onPressed: () =>
+                                            state.removeTrackFromPlaylist(
+                                          widget.playlistId!,
+                                          t.id,
+                                        ),
+                                      )
+                                    : null,
+                              );
+                            },
+                          )),
               ),
             ],
           ),

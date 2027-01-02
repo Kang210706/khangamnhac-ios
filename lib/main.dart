@@ -204,6 +204,7 @@ class _MainShellState extends ConsumerState<MainShell>
               ),
             ),
           ),
+          const _OfflineModeBanner(),
           const _StatusNoticeOverlay(),
           Positioned(
             left: 0,
@@ -317,6 +318,78 @@ class _AppleMinimalIntroOverlayState extends State<_AppleMinimalIntroOverlay>
                 ),
               ),
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _OfflineModeBanner extends ConsumerWidget {
+  const _OfflineModeBanner();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final isOffline = ref.watch(appStateProvider.select((s) => s.isOffline));
+    if (!isOffline) return const SizedBox.shrink();
+    final p = context.palette;
+    return Positioned(
+      top: MediaQuery.of(context).padding.top + 8,
+      left: 16,
+      right: 16,
+      child: Center(
+        child: Container(
+          padding: const EdgeInsets.fromLTRB(14, 8, 8, 8),
+          decoration: BoxDecoration(
+            color: p.isLight
+                ? const Color(0xF5FFFFFF)
+                : const Color(0xF51C1C1E),
+            borderRadius: BorderRadius.circular(999),
+            border: Border.all(color: p.border, width: 0.6),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                CupertinoIcons.wifi_slash,
+                size: 15,
+                color: p.accent,
+              ),
+              const SizedBox(width: 8),
+              Text(
+                tr('Đang ngoại tuyến', 'Offline mode'),
+                style: TextStyle(
+                  fontSize: 12.5,
+                  fontWeight: FontWeight.w600,
+                  color: p.textPrimary,
+                ),
+              ),
+              const SizedBox(width: 10),
+              GestureDetector(
+                onTap: () {
+                  HapticFeedback.selectionClick();
+                  openOfflineDownloadsScreen(context);
+                },
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  decoration: BoxDecoration(
+                    color: p.accent,
+                    borderRadius: BorderRadius.circular(999),
+                  ),
+                  child: Text(
+                    tr('Nhạc đã tải', 'Downloads'),
+                    style: const TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: FontWeight.w700,
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
       ),

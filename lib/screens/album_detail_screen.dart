@@ -5,12 +5,12 @@ import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:palette_generator/palette_generator.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
 import '../services/hive_cache_service.dart';
 import '../services/music_api_service.dart';
 import '../theme/app_theme.dart';
+import '../utils/artwork_color_extractor.dart';
 import '../widgets/glass_components.dart';
 import '../widgets/track_widgets.dart';
 import 'now_playing_screen.dart';
@@ -104,20 +104,15 @@ class _AlbumDetailScreenState extends ConsumerState<AlbumDetailScreen> {
           (localPath != null && File(localPath).existsSync())
               ? FileImage(File(localPath))
               : CachedNetworkImageProvider(artUrl);
-      final gen = await PaletteGenerator.fromImageProvider(
+      final colors = await ArtworkColorExtractor.extractFromImageProvider(
         provider,
-        size: const Size(112, 112),
-        maximumColorCount: 10,
-      ).timeout(const Duration(seconds: 4));
-
-      final dom = gen.dominantColor?.color ?? _dominantColor;
-      final vib = gen.vibrantColor?.color ??
-          gen.lightVibrantColor?.color ??
-          dom;
+      );
+      final dom = colors[0];
+      final vib = colors[1];
       unawaited(
         HiveCacheService.savePaletteColors(
           cacheKey,
-          [dom.toARGB32(), vib.toARGB32(), const Color(0xFF09090B).toARGB32()],
+          colors.map((c) => c.toARGB32()).toList(),
         ),
       );
       if (mounted) {

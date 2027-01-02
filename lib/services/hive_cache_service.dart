@@ -693,4 +693,25 @@ class HiveCacheService {
       await _remoteConfigBox!.put('user_avatar_path', path);
     }
   }
+
+  static int getLyricOffsetMs(String trackId) {
+    final box = _lyricsBox;
+    if (box == null || trackId.isEmpty) return 0;
+    final raw = box.get('offset:$trackId');
+    if (raw is num) {
+      return raw.toInt().clamp(-15000, 15000);
+    }
+    return 0;
+  }
+
+  static Future<void> saveLyricOffsetMs(String trackId, int offsetMs) async {
+    final box = _lyricsBox;
+    if (box == null || trackId.isEmpty) return;
+    final clamped = offsetMs.clamp(-15000, 15000);
+    if (clamped == 0) {
+      await box.delete('offset:$trackId');
+    } else {
+      await box.put('offset:$trackId', clamped);
+    }
+  }
 }
