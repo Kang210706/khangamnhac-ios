@@ -109,6 +109,36 @@ final durationProvider = StreamProvider<Duration>((ref) {
   return controller.stream.distinct();
 });
 
+final bufferedPositionProvider = StreamProvider<Duration>((ref) {
+  final state = ref.read(appStateProvider);
+  final controller = StreamController<Duration>();
+  DateTime lastEmit = DateTime.fromMillisecondsSinceEpoch(0);
+
+  controller.add(Duration.zero);
+
+  StreamSubscription<Duration>? sub;
+  try {
+    final Stream<Duration> stream = state.audioHandler.bufferedPositionStream;
+    sub = stream.listen((buf) {
+      final now = DateTime.now();
+      if (now.difference(lastEmit).inMilliseconds >= 250 ||
+          buf == Duration.zero) {
+        lastEmit = now;
+        if (!controller.isClosed) {
+          controller.add(buf);
+        }
+      }
+    });
+  } catch (_) {}
+
+  ref.onDispose(() {
+    sub?.cancel();
+    controller.close();
+  });
+
+  return controller.stream.distinct();
+});
+
 final downloadProgressProvider = StreamProvider.family<int?, String>((
   ref,
   trackId,
@@ -237,6 +267,9 @@ class AppState extends ChangeNotifier {
   int _playRequestId = 0;
   int _playbackSessionId = 0;
   CancelToken? _activeResolveCancelToken;
+  String? _lastResolvedTrackId;
+  String? _lastResolvedM3u8Url;
+  Map<String, String>? _lastResolvedM3u8Headers;
   Timer? _rapidSwitchDebounce;
   Completer<void>? _rapidSwitchCompleter;
   DateTime _lastManualSwitchAt = DateTime.fromMillisecondsSinceEpoch(0);
@@ -2022,6 +2055,7 @@ class AppState extends ChangeNotifier {
         concurrentResolveFuture = RustMusicEngine.instance.resolveStream(
           track,
           forceRefresh: forceRefreshStream,
+          preferDirectAdaptive: preferMuxed,
           cancelToken: _activeResolveCancelToken,
         );
         // Prevent unhandled error if this request is superseded before awaiting.
@@ -2092,6 +2126,7 @@ class AppState extends ChangeNotifier {
             RustMusicEngine.instance.resolveStream(
               track,
               forceRefresh: forceRefreshStream,
+              preferDirectAdaptive: preferMuxed,
               cancelToken: _activeResolveCancelToken,
             ));
         if (currentRequestId != _playRequestId ||
@@ -2110,9 +2145,21 @@ class AppState extends ChangeNotifier {
               currentSession != _playbackSessionId) {
             return;
           }
-          showNotice('Không tìm thấy luồng phát cho "${track.title}".');
+          final err = RustMusicEngine.instance.lastError;
+          debugPrint('[Playback] Failed to resolve "${track.title}": $err');
+          final hint = (err != null && err.isNotEmpty)
+              ? ' (${err.length > 48 ? err.substring(0, 48) : err})'
+              : '';
+          showNotice('Không tìm thấy luồng phát cho "${track.title}"$hint.');
           return;
         }
+        _lastResolvedTrackId = track.id;
+        _lastResolvedM3u8Url = resolved.m3u8Url;
+        _lastResolvedM3u8Headers = resolved.headers;
+        final cachedLocalFile = (resolved.localFilePath != null &&
+                File(resolved.localFilePath!).existsSync())
+            ? resolved.localFilePath
+            : null;
         if (delayStopUntilResolved) {
           await audioHandler.stopForSwitch(
             preserveForCrossfade: false,
@@ -2129,8 +2176,11 @@ class AppState extends ChangeNotifier {
         }
         await audioHandler.loadAndPlay(
           track: track,
-          proxyUri: resolved.streamUri,
-          sourceLabel: resolved.source,
+          localFilePath: cachedLocalFile,
+          proxyUri: cachedLocalFile == null ? resolved.streamUri : null,
+          sourceLabel: cachedLocalFile != null
+              ? '${resolved.source}_file'
+              : resolved.source,
           resolvedMs: 0,
           crossfadeEnabled: _crossfadeEnabled,
           crossfadeSeconds: _crossfadeDuration,
@@ -2492,14 +2542,35 @@ class AppState extends ChangeNotifier {
           track,
           contextQueue: _queue,
           forceRefreshStream: true,
+          preferMuxed: true,
           initialPosition: resumePosition,
           transitionDirection: _trackTransitionDirection,
         );
         return;
       }
 
+      if (stage == 1 &&
+          _lastResolvedTrackId == track.id &&
+          _lastResolvedM3u8Url != null &&
+          _lastResolvedM3u8Url!.isNotEmpty) {
+        _retryStageByTrackId[track.id] = 2;
+        await audioHandler.loadAndPlay(
+          track: track,
+          audioUrl: _lastResolvedM3u8Url,
+          headers: _lastResolvedM3u8Headers,
+          sourceLabel: 'NATIVE_HLS_FALLBACK',
+          crossfadeEnabled: _crossfadeEnabled,
+          crossfadeSeconds: _crossfadeDuration,
+          normalizeVolume: _normalizeVolume,
+          isManualSwitch: false,
+          initialPosition: resumePosition,
+          expectedDurationSeconds: track.duration,
+        );
+        return;
+      }
+
       final int terminalRequestId = _playRequestId;
-      _retryStageByTrackId[track.id] = 2;
+      _retryStageByTrackId[track.id] = 3;
       _isPlaying = false;
       _isLoadingStream = false;
       _isBuffering = false;
@@ -2509,7 +2580,9 @@ class AppState extends ChangeNotifier {
       } catch (_) {}
       if (terminalRequestId == _playRequestId &&
           _currentTrack?.id == track.id) {
-        showNotice('Không thể phát "${track.title}". Vui lòng thử bài khác.');
+        final shortReason =
+            reason.length > 36 ? '${reason.substring(0, 36)}...' : reason;
+        showNotice('Không thể phát "${track.title}" ($shortReason).');
       }
     } finally {
       if (_recoveringRequestId == activeRecoveryId) {
@@ -2639,6 +2712,7 @@ class AppState extends ChangeNotifier {
     audioHandler.setBackgroundMode(false);
     _sleepTimer.checkCountdown();
     audioHandler.syncLockScreenState();
+    unawaited(RustCoreBridge.instance.ensureAlive());
     unawaited(_connectivity.checkNow());
     notifyListeners();
   }

@@ -304,7 +304,7 @@ async fn forward_upstream_audio(
                     if vid.starts_with("sc-") {
                         return (StatusCode::GONE, "SoundCloud stream expired").into_response();
                     }
-                    match youtube::resolve_visionos_audio(state, &current.track, vid, current.itag).await {
+                    match youtube::resolve_visionos_audio(state, &current.track, vid, current.itag, false).await {
                         Ok(fresh) => {
                             let same_container = fresh.mime_type == current.mime_type
                                 && fresh.content_length == current.content_length;
@@ -415,7 +415,7 @@ async fn handle_stream(
                     title: track_id.clone(),
                     ..Default::default()
                 });
-            if youtube::resolve_audio_stream_meta(&state, &meta_track)
+            if youtube::resolve_audio_stream_meta(&state, &meta_track, false)
                 .await
                 .is_err()
             {
@@ -465,7 +465,8 @@ async fn api_stream_meta(
     if params.get("force").map(|s| s.as_str()) == Some("1") {
         state.invalidate_track(&track.id).await;
     }
-    match youtube::resolve_audio_stream_meta(&state, &track).await {
+    let prefer_direct = params.get("mode").map(|s| s.as_str()) == Some("direct");
+    match youtube::resolve_audio_stream_meta(&state, &track, prefer_direct).await {
         Ok(meta) => (StatusCode::OK, Json(meta)).into_response(),
         Err(e) => (StatusCode::BAD_GATEWAY, Json(json!({ "error": e }))).into_response(),
     }
@@ -481,7 +482,7 @@ async fn api_preload(
     }
     let st = state.clone();
     tokio::spawn(async move {
-        let _ = youtube::resolve_audio_stream_meta(&st, &track).await;
+        let _ = youtube::resolve_audio_stream_meta(&st, &track, false).await;
     });
     (StatusCode::ACCEPTED, Json(json!({ "ok": true }))).into_response()
 }
@@ -673,6 +674,14 @@ async fn api_network_test(State(state): State<Arc<AppState>>, headers: HeaderMap
     }
     let client = state.client().await;
     let t0 = Instant::now();
+    let port = state.proxy_port();
+    let yt_ok = state
+        .yt_session
+        .read()
+        .await
+        .as_ref()
+        .is_some_and(|s| !s.visitor_data.is_empty());
+    let yt_tag = if yt_ok { "YT OK" } else { "YT cold" };
     let res = match client
         .get("https://www.youtube.com/generate_204")
         .timeout(Duration::from_secs(6))
@@ -686,14 +695,14 @@ async fn api_network_test(State(state): State<Arc<AppState>>, headers: HeaderMap
                 ok: (200..400).contains(&status),
                 latency_ms: ms,
                 status,
-                message: format!("HTTP {} ({} ms)", status, ms),
+                message: format!("HTTP {} ({} ms) • Core :{} • {}", status, ms, port, yt_tag),
             }
         }
         Err(err) => TestConnectionResult {
             ok: false,
             latency_ms: t0.elapsed().as_millis() as u64,
             status: 0,
-            message: err.to_string(),
+            message: format!("{} • Core :{} • {}", err, port, yt_tag),
         },
     };
     (StatusCode::OK, Json(res)).into_response()

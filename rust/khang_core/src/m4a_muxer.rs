@@ -120,19 +120,19 @@ fn push_full_box(out: &mut Vec<u8>, box_type: &[u8; 4], version: u8, flags: u32,
 
 fn push_desc(out: &mut Vec<u8>, tag: u8, payload: &[u8]) {
     out.push(tag);
-    // Single-byte length is sufficient for our ESDS descriptors (< 128 bytes).
+    // Standard ISO 14496-1 4-byte extended descriptor length (matches FFmpeg / Apple CoreAudio).
     debug_assert!(payload.len() < 128);
-    out.push(payload.len() as u8);
+    out.extend_from_slice(&[0x80, 0x80, 0x80, payload.len() as u8]);
     out.extend_from_slice(payload);
 }
 
 fn build_ftyp() -> Vec<u8> {
     let mut c = Vec::with_capacity(20);
     c.extend_from_slice(b"M4A ");
-    c.extend_from_slice(&0u32.to_be_bytes());
+    c.extend_from_slice(&0x00000200u32.to_be_bytes());
     c.extend_from_slice(b"M4A ");
-    c.extend_from_slice(b"mp42");
     c.extend_from_slice(b"isom");
+    c.extend_from_slice(b"iso2");
     let mut out = Vec::with_capacity(28);
     push_box(&mut out, b"ftyp", &c);
     out
@@ -161,7 +161,7 @@ fn build_esds(stream: &AdtsStream, avg_bitrate: u32) -> Vec<u8> {
     push_desc(&mut slc, 0x06, &[0x02]);
 
     let mut es_body = Vec::with_capacity(3 + dcd.len() + slc.len());
-    es_body.extend_from_slice(&1u16.to_be_bytes()); // ES_ID
+    es_body.extend_from_slice(&0u16.to_be_bytes()); // ES_ID=0 (matches FFmpeg / Apple CoreMedia)
     es_body.push(0x00); // flags
     es_body.extend_from_slice(&dcd);
     es_body.extend_from_slice(&slc);
@@ -291,13 +291,43 @@ fn build_moov(stream: &AdtsStream, ftyp_len: usize) -> Vec<u8> {
     let mut stts = Vec::with_capacity(24);
     push_full_box(&mut stts, b"stts", 0, 0, &stts_c);
 
-    // stsc (single contiguous chunk holding all frames)
-    let mut stsc_c = Vec::with_capacity(16);
-    stsc_c.extend_from_slice(&1u32.to_be_bytes());
-    stsc_c.extend_from_slice(&1u32.to_be_bytes());
-    stsc_c.extend_from_slice(&frame_count.to_be_bytes());
-    stsc_c.extend_from_slice(&1u32.to_be_bytes());
-    let mut stsc = Vec::with_capacity(28);
+    // Chunk samples (~1.0s / 43 AAC-LC frames per chunk) for Apple CoreMedia / AVPlayer compatibility.
+    const FRAMES_PER_CHUNK: usize = 43;
+    let total_frames = stream.sample_sizes.len();
+    let full_chunks = total_frames / FRAMES_PER_CHUNK;
+    let rem_frames = total_frames % FRAMES_PER_CHUNK;
+
+    let mut chunk_rel_offsets = Vec::with_capacity(full_chunks + usize::from(rem_frames > 0));
+    let mut running_off: u32 = 0;
+    for chunk in stream.sample_sizes.chunks(FRAMES_PER_CHUNK) {
+        chunk_rel_offsets.push(running_off);
+        for &sz in chunk {
+            running_off = running_off.saturating_add(sz);
+        }
+    }
+
+    // stsc
+    let mut stsc_c = Vec::with_capacity(28);
+    if full_chunks == 0 {
+        stsc_c.extend_from_slice(&1u32.to_be_bytes());
+        stsc_c.extend_from_slice(&1u32.to_be_bytes());
+        stsc_c.extend_from_slice(&(rem_frames as u32).to_be_bytes());
+        stsc_c.extend_from_slice(&1u32.to_be_bytes());
+    } else if rem_frames == 0 {
+        stsc_c.extend_from_slice(&1u32.to_be_bytes());
+        stsc_c.extend_from_slice(&1u32.to_be_bytes());
+        stsc_c.extend_from_slice(&(FRAMES_PER_CHUNK as u32).to_be_bytes());
+        stsc_c.extend_from_slice(&1u32.to_be_bytes());
+    } else {
+        stsc_c.extend_from_slice(&2u32.to_be_bytes());
+        stsc_c.extend_from_slice(&1u32.to_be_bytes());
+        stsc_c.extend_from_slice(&(FRAMES_PER_CHUNK as u32).to_be_bytes());
+        stsc_c.extend_from_slice(&1u32.to_be_bytes());
+        stsc_c.extend_from_slice(&((full_chunks + 1) as u32).to_be_bytes());
+        stsc_c.extend_from_slice(&(rem_frames as u32).to_be_bytes());
+        stsc_c.extend_from_slice(&1u32.to_be_bytes());
+    }
+    let mut stsc = Vec::with_capacity(12 + stsc_c.len());
     push_full_box(&mut stsc, b"stsc", 0, 0, &stsc_c);
 
     // stsz
@@ -310,11 +340,14 @@ fn build_moov(stream: &AdtsStream, ftyp_len: usize) -> Vec<u8> {
     let mut stsz = Vec::with_capacity(12 + stsz_c.len());
     push_full_box(&mut stsz, b"stsz", 0, 0, &stsz_c);
 
-    // stco (placeholder offset at the very end of moov; patched below)
-    let mut stco_c = Vec::with_capacity(8);
-    stco_c.extend_from_slice(&1u32.to_be_bytes());
-    stco_c.extend_from_slice(&0u32.to_be_bytes());
-    let mut stco = Vec::with_capacity(20);
+    // stco (placeholder offsets at the very end of moov; patched below)
+    let chunk_count = chunk_rel_offsets.len() as u32;
+    let mut stco_c = Vec::with_capacity(4 + chunk_rel_offsets.len() * 4);
+    stco_c.extend_from_slice(&chunk_count.to_be_bytes());
+    for _ in 0..chunk_rel_offsets.len() {
+        stco_c.extend_from_slice(&0u32.to_be_bytes());
+    }
+    let mut stco = Vec::with_capacity(12 + stco_c.len());
     push_full_box(&mut stco, b"stco", 0, 0, &stco_c);
 
     // stbl
@@ -357,10 +390,14 @@ fn build_moov(stream: &AdtsStream, ftyp_len: usize) -> Vec<u8> {
     let mut moov = Vec::with_capacity(8 + moov_c.len());
     push_box(&mut moov, b"moov", &moov_c);
 
-    // Patch stco chunk_offset (very last 4 bytes of moov) to point at first byte inside mdat payload.
+    // Patch all stco chunk offsets at the very end of moov to point inside mdat payload.
     let data_offset = (ftyp_len + moov.len() + 8) as u32;
-    let patch_pos = moov.len() - 4;
-    moov[patch_pos..patch_pos + 4].copy_from_slice(&data_offset.to_be_bytes());
+    let patch_base = moov.len() - chunk_rel_offsets.len() * 4;
+    for (idx, rel) in chunk_rel_offsets.iter().enumerate() {
+        let abs_off = data_offset.saturating_add(*rel);
+        let p = patch_base + idx * 4;
+        moov[p..p + 4].copy_from_slice(&abs_off.to_be_bytes());
+    }
     moov
 }
 
@@ -425,6 +462,7 @@ mod tests {
         let (m4a, dur) = mux_adts_segments_to_m4a(&[seg1, seg2]).expect("mux must succeed");
         assert_eq!(&m4a[4..8], b"ftyp");
         assert_eq!(&m4a[8..12], b"M4A ");
+        assert_eq!(&m4a[12..16], &0x00000200u32.to_be_bytes());
         let moov_len = u32::from_be_bytes([m4a[28], m4a[29], m4a[30], m4a[31]]) as usize;
         assert_eq!(&m4a[32..36], b"moov");
         let stco_off = u32::from_be_bytes([
@@ -436,7 +474,32 @@ mod tests {
         assert_eq!(stco_off, 28 + moov_len + 8);
         assert_eq!(&m4a[28 + moov_len + 4..28 + moov_len + 8], b"mdat");
         assert_eq!(m4a.len(), stco_off + 200 + 220 + 180);
+        // Confirm ISO 14496-1 extended 4-byte descriptor length (0x80 0x80 0x80) inside esds
+        assert!(m4a[..28 + moov_len].windows(3).any(|w| w == [0x80, 0x80, 0x80]));
         let expected_dur = (3.0 * 1024.0) / 44100.0;
+        assert!((dur - expected_dur).abs() < 1e-6);
+    }
+
+    #[test]
+    fn test_mux_multi_chunk_stsc_and_stco() {
+        let mut seg = Vec::new();
+        for i in 0..100 {
+            seg.extend_from_slice(&make_synthetic_adts_frame(150 + (i % 10)));
+        }
+        let (m4a, dur) = mux_adts_segments_to_m4a(&[seg]).expect("multi-chunk mux must succeed");
+        let moov_len = u32::from_be_bytes([m4a[28], m4a[29], m4a[30], m4a[31]]) as usize;
+        let data_offset = (28 + moov_len + 8) as u32;
+        // 100 frames @ 43/chunk = 3 chunks (43, 43, 14) -> 3 entries at tail of moov.
+        let c0 = u32::from_be_bytes(m4a[28 + moov_len - 12..28 + moov_len - 8].try_into().unwrap());
+        let c1 = u32::from_be_bytes(m4a[28 + moov_len - 8..28 + moov_len - 4].try_into().unwrap());
+        let c2 = u32::from_be_bytes(m4a[28 + moov_len - 4..28 + moov_len].try_into().unwrap());
+        assert_eq!(c0, data_offset);
+        assert!(c1 > c0 && c2 > c1 && (c2 as usize) < m4a.len());
+        let expected_c1: u32 = (0..43).map(|i| (150 + (i % 10)) as u32).sum();
+        let expected_c2: u32 = (0..86).map(|i| (150 + (i % 10)) as u32).sum();
+        assert_eq!(c1 - c0, expected_c1);
+        assert_eq!(c2 - c0, expected_c2);
+        let expected_dur = (100.0 * 1024.0) / 44100.0;
         assert!((dur - expected_dur).abs() < 1e-6);
     }
 }

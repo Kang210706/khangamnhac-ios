@@ -82,6 +82,8 @@ pub struct StreamMetadata {
     pub expires_at: i64,
     #[serde(default)]
     pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_file_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -339,7 +341,7 @@ impl AppState {
         data: Bytes,
         content_type: String,
         expires_at: i64,
-    ) {
+    ) -> Option<String> {
         let data_for_disk = data.clone();
         let key_for_disk = key.clone();
         let ct_for_disk = content_type.clone();
@@ -379,8 +381,12 @@ impl AppState {
         }
 
         tokio::task::spawn_blocking(move || {
-            disk_cache::put(&cache_dir, &key_for_disk, &data_for_disk, &ct_for_disk);
-        });
+            disk_cache::put_returning_path(&cache_dir, &key_for_disk, &data_for_disk, &ct_for_disk)
+                .map(|p| p.to_string_lossy().into_owned())
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     pub async fn get_assembled_audio(&self, key: &str) -> Option<(Bytes, String)> {

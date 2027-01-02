@@ -30,11 +30,11 @@ class MiniPlayer extends ConsumerStatefulWidget {
 class _MiniPlayerState extends ConsumerState<MiniPlayer>
     with SingleTickerProviderStateMixin {
   bool _pressed = false;
-  double _dragDx = 0.0;
-  double _dragDy = 0.0;
+  final ValueNotifier<Offset> _dragOffset =
+      ValueNotifier<Offset>(Offset.zero);
   String? _lastPrecachedNextId;
   late final AnimationController _snapCtrl;
-  double _snapStartDx = 0.0;
+  Offset _snapStart = Offset.zero;
 
   @override
   void initState() {
@@ -42,42 +42,45 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer>
     _snapCtrl = AnimationController.unbounded(vsync: this)
       ..addListener(() {
         if (!mounted) return;
-        setState(() {
-          _dragDx = _snapStartDx * (1.0 - _snapCtrl.value.clamp(0.0, 1.0));
-        });
+        final t = _snapCtrl.value.clamp(0.0, 1.0);
+        _dragOffset.value = Offset.lerp(_snapStart, Offset.zero, t)!;
       });
   }
 
   @override
   void dispose() {
     _snapCtrl.dispose();
+    _dragOffset.dispose();
     super.dispose();
   }
 
   void _animateSnapBack() {
-    _snapStartDx = _dragDx;
-    if (_snapStartDx.abs() < 0.5) {
-      setState(() => _dragDx = 0.0);
+    _snapStart = _dragOffset.value;
+    if (_snapStart.distance < 0.5) {
+      _dragOffset.value = Offset.zero;
       return;
     }
     _snapCtrl.value = 0.0;
-    final spring = const SpringDescription(mass: 1, stiffness: 380, damping: 28);
+    const spring = SpringDescription(mass: 1, stiffness: 380, damping: 28);
     _snapCtrl.animateWith(SpringSimulation(spring, 0.0, 1.0, 0.0));
   }
 
   void _onHorizontalDragUpdate(DragUpdateDetails details) {
     if (_snapCtrl.isAnimating) _snapCtrl.stop();
-    setState(() {
-      _dragDx = (_dragDx + (details.primaryDelta ?? 0)).clamp(-64.0, 64.0);
-    });
+    final cur = _dragOffset.value;
+    _dragOffset.value = Offset(
+      (cur.dx + (details.primaryDelta ?? 0)).clamp(-64.0, 64.0),
+      cur.dy,
+    );
   }
 
   void _onHorizontalDragEnd(DragEndDetails details) {
     final velocity = details.primaryVelocity ?? 0;
-    if (velocity < -260 || _dragDx < -36) {
+    final dx = _dragOffset.value.dx;
+    if (velocity < -260 || dx < -36) {
       HapticFeedback.lightImpact();
       ref.read(appStateProvider).skipNext();
-    } else if (velocity > 260 || _dragDx > 36) {
+    } else if (velocity > 260 || dx > 36) {
       HapticFeedback.lightImpact();
       ref.read(appStateProvider).skipPrevious();
     }
@@ -85,19 +88,22 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer>
   }
 
   void _onVerticalDragUpdate(DragUpdateDetails details) {
+    if (_snapCtrl.isAnimating) _snapCtrl.stop();
     final delta = details.primaryDelta ?? 0;
-    if (delta < 0 || _dragDy < 0) {
-      _dragDy = (_dragDy + delta).clamp(-60.0, 0.0);
+    final cur = _dragOffset.value;
+    if (delta < 0 || cur.dy < 0) {
+      _dragOffset.value = Offset(cur.dx, (cur.dy + delta).clamp(-48.0, 0.0));
     }
   }
 
   void _onVerticalDragEnd(DragEndDetails details) {
     final velocity = details.primaryVelocity ?? 0;
-    if (velocity < -260 || _dragDy < -24) {
+    final dy = _dragOffset.value.dy;
+    if (velocity < -260 || dy < -24) {
       HapticFeedback.lightImpact();
       openNowPlayingSheet(context);
     }
-    _dragDy = 0.0;
+    _animateSnapBack();
   }
 
   @override
@@ -117,6 +123,9 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer>
     );
     final lowEndMode = ref.watch(
       appStateProvider.select((s) => s.lowEndMode),
+    );
+    final transitionDir = ref.watch(
+      appStateProvider.select((s) => s.trackTransitionDirection),
     );
 
     if (!lowEndMode &&
@@ -154,7 +163,7 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer>
       onHorizontalDragCancel: _animateSnapBack,
       onVerticalDragUpdate: _onVerticalDragUpdate,
       onVerticalDragEnd: _onVerticalDragEnd,
-      onVerticalDragCancel: () => _dragDy = 0.0,
+      onVerticalDragCancel: _animateSnapBack,
       onTapDown: (_) => setState(() => _pressed = true),
       onTapUp: (_) => setState(() => _pressed = false),
       onTapCancel: () => setState(() => _pressed = false),
@@ -162,8 +171,12 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer>
         scale: _pressed ? 0.98 : 1.0,
         duration: kMicroDuration,
         curve: kMicroCurve,
-        child: Transform.translate(
-          offset: Offset(_dragDx * 0.42, 0),
+        child: ValueListenableBuilder<Offset>(
+          valueListenable: _dragOffset,
+          builder: (_, off, child) => Transform.translate(
+            offset: Offset(off.dx * 0.42, off.dy * 0.35),
+            child: child,
+          ),
           child: ClipRRect(
             borderRadius: radius,
             child: _MiniGlassWrapper(
@@ -195,53 +208,85 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer>
                             ),
                             const SizedBox(width: 11),
                             Expanded(
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Row(
-                                    children: [
-                                      if (isPlaying) ...[
-                                        MiniEqualizer(
-                                          color: p.accent,
-                                          height: 11,
-                                        ),
-                                        const SizedBox(width: 6),
-                                      ],
-                                      Expanded(
-                                        child: Text(
-                                          track.title,
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            fontSize: 14,
-                                            letterSpacing: -0.2,
-                                            fontWeight: FontWeight.w600,
-                                            color: p.textPrimary,
+                              child: AnimatedSwitcher(
+                                duration: Duration(
+                                  milliseconds: lowEndMode ? 100 : 220,
+                                ),
+                                layoutBuilder: (currentChild, previousChildren) =>
+                                    Stack(
+                                  alignment: Alignment.centerLeft,
+                                  children: [
+                                    ...previousChildren,
+                                    if (currentChild != null) currentChild,
+                                  ],
+                                ),
+                                transitionBuilder: (child, anim) {
+                                  final slide = Tween<Offset>(
+                                    begin: Offset(transitionDir * 0.14, 0),
+                                    end: Offset.zero,
+                                  ).animate(
+                                    CurvedAnimation(
+                                      parent: anim,
+                                      curve: Curves.easeOutCubic,
+                                    ),
+                                  );
+                                  return FadeTransition(
+                                    opacity: anim,
+                                    child: SlideTransition(
+                                      position: slide,
+                                      child: child,
+                                    ),
+                                  );
+                                },
+                                child: Column(
+                                  key: ValueKey<String>(track.id),
+                                  mainAxisAlignment: MainAxisAlignment.center,
+                                  crossAxisAlignment: CrossAxisAlignment.start,
+                                  children: [
+                                    Row(
+                                      children: [
+                                        if (isPlaying) ...[
+                                          MiniEqualizer(
+                                            color: p.accent,
+                                            height: 11,
+                                          ),
+                                          const SizedBox(width: 6),
+                                        ],
+                                        Expanded(
+                                          child: Text(
+                                            track.title,
+                                            maxLines: 1,
+                                            overflow: TextOverflow.ellipsis,
+                                            style: TextStyle(
+                                              fontSize: 14,
+                                              letterSpacing: -0.2,
+                                              fontWeight: FontWeight.w600,
+                                              color: p.textPrimary,
+                                            ),
                                           ),
                                         ),
-                                      ),
-                                      if (track.source == 'soundcloud' ||
-                                          track.id.startsWith('sc-')) ...[
-                                        const SizedBox(width: 6),
-                                        const SoundCloudBadge(
-                                          showLabel: false,
-                                          iconSize: 12,
-                                        ),
+                                        if (track.source == 'soundcloud' ||
+                                            track.id.startsWith('sc-')) ...[
+                                          const SizedBox(width: 6),
+                                          const SoundCloudBadge(
+                                            showLabel: false,
+                                            iconSize: 12,
+                                          ),
+                                        ],
                                       ],
-                                    ],
-                                  ),
-                                  const SizedBox(height: 1),
-                                  Text(
-                                    track.artist,
-                                    maxLines: 1,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: TextStyle(
-                                      fontSize: 12,
-                                      color: p.textSecondary,
                                     ),
-                                  ),
-                                ],
+                                    const SizedBox(height: 1),
+                                    Text(
+                                      track.artist,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 12,
+                                        color: p.textSecondary,
+                                      ),
+                                    ),
+                                  ],
+                                ),
                               ),
                             ),
                             const SizedBox(width: 4),

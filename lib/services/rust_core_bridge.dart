@@ -11,6 +11,9 @@ typedef _StartDart = int Function(Pointer<Utf8> dataDir, Pointer<Utf8> cacheDir)
 typedef _PortNative = Uint16 Function();
 typedef _PortDart = int Function();
 
+typedef _EnsureAliveNative = Uint16 Function();
+typedef _EnsureAliveDart = int Function();
+
 typedef _TokenNative = IntPtr Function(Pointer<Utf8> buf, IntPtr bufLen);
 typedef _TokenDart = int Function(Pointer<Utf8> buf, int bufLen);
 
@@ -28,6 +31,7 @@ class RustCoreBridge {
   int _port = 0;
   String _token = '';
   String _baseUrl = '';
+  String? _lastError;
   Future<bool>? _startFuture;
   bool _testConfigured = false;
   DynamicLibrary? _lib;
@@ -35,6 +39,7 @@ class RustCoreBridge {
   int get port => _port;
   String get token => _token;
   String get baseUrl => _baseUrl;
+  String? get lastError => _lastError;
   bool get isReady => _port > 0 && _baseUrl.isNotEmpty && _token.isNotEmpty;
 
   @visibleForTesting
@@ -94,6 +99,32 @@ class RustCoreBridge {
     });
   }
 
+  Future<bool> ensureAlive() async {
+    if (_testConfigured) return isReady;
+    if (!isReady) return ensureStarted();
+    try {
+      final lib = _lib ?? _openLibrary();
+      final ensureFn = lib.lookupFunction<_EnsureAliveNative, _EnsureAliveDart>(
+        'khang_core_ensure_alive',
+      );
+      final alivePort = ensureFn();
+      if (alivePort > 0) {
+        if (alivePort != _port) {
+          debugPrint('[RustCore] Rebound loopback engine from :$_port to :$alivePort');
+        }
+        _port = alivePort;
+        _baseUrl = 'http://127.0.0.1:$_port';
+        _lastError = null;
+        return true;
+      }
+    } catch (e) {
+      _lastError = 'ensure_alive:$e';
+    }
+    _port = 0;
+    _baseUrl = '';
+    return ensureStarted();
+  }
+
   Future<bool> _startInternal() async {
     try {
       final lib = _openLibrary();
@@ -120,17 +151,20 @@ class RustCoreBridge {
       try {
         final boundPort = startFn(dataPtr, cachePtr);
         if (boundPort <= 0) {
+          _lastError = 'start_returned_0';
           debugPrint('[RustCore] khang_core_start returned 0');
           return false;
         }
         final tokLen = tokenFn(bufPtr, 128);
         if (tokLen <= 0) {
+          _lastError = 'token_returned_0';
           debugPrint('[RustCore] khang_core_token returned 0');
           return false;
         }
         _port = boundPort;
         _token = bufPtr.toDartString(length: tokLen);
         _baseUrl = 'http://127.0.0.1:$_port';
+        _lastError = null;
         debugPrint('[RustCore] Started loopback engine on port $_port');
         return true;
       } finally {
@@ -139,6 +173,7 @@ class RustCoreBridge {
         calloc.free(bufPtr);
       }
     } catch (e) {
+      _lastError = e.toString();
       debugPrint('[RustCore] Failed to initialize native engine: $e');
       return false;
     }

@@ -83,6 +83,28 @@ pub extern "C" fn khang_core_port() -> u16 {
     CORE.get().map(|h| h.state.proxy_port()).unwrap_or(0)
 }
 
+fn ensure_listener_alive(rt: &Runtime, state: &Arc<AppState>) -> u16 {
+    let cur_port = state.proxy_port();
+    if cur_port > 0 {
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], cur_port));
+        if std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(80)).is_ok()
+        {
+            return cur_port;
+        }
+    }
+    rt.block_on(proxy::start_proxy_server(state.clone()))
+}
+
+/// Probes the local loopback proxy socket and rebinds on a fresh port if iOS background
+/// suspension reclaimed the listening socket. Returns active port (> 0), or 0 if not started.
+#[no_mangle]
+pub extern "C" fn khang_core_ensure_alive() -> u16 {
+    let Some(handle) = CORE.get() else {
+        return 0;
+    };
+    ensure_listener_alive(&handle.runtime, &handle.state)
+}
+
 /// Copies the NUL-terminated 256-bit session token into `buf`.
 /// Returns token byte length (excluding NUL), or 0 if not started or buffer too small.
 #[no_mangle]
@@ -110,5 +132,37 @@ pub extern "C" fn khang_core_stop() {
             st.stream_cache.write().await.clear();
             st.assembled_audio_cache.write().await.clear();
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_ensure_listener_alive_rebinds_dead_port() {
+        let tmp = std::env::temp_dir().join(format!("khang_alive_test_{}", std::process::id()));
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let state = Arc::new(AppState::new(tmp.join("data"), tmp.join("cache")));
+        // Simulate dead port (nothing listening on ephemeral port we pick via bind+drop).
+        let dead_port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        state.proxy_port.store(dead_port, std::sync::atomic::Ordering::Relaxed);
+
+        let rebound = ensure_listener_alive(&rt, &state);
+        assert!(rebound > 0);
+        // Same call while alive keeps the same port.
+        let again = ensure_listener_alive(&rt, &state);
+        assert_eq!(again, rebound);
+
+        let addr = std::net::SocketAddr::from(([127, 0, 0, 1], rebound));
+        assert!(std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(200)).is_ok());
+        let _ = std::fs::remove_dir_all(&tmp);
     }
 }

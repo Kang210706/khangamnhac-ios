@@ -808,6 +808,7 @@ private final class KhangItemTapInstaller: NSObject {
       return
     }
     KhangIosDspCenter.shared.setHlsSkipped(false)
+    guard KhangIosDspCenter.shared.isAnyEffectActive() else { return }
     guard item.status == .readyToPlay else { return }
     guard item.audioMix == nil else { return }
 
@@ -1234,6 +1235,7 @@ private func installKhangPlayerDspSwizzling() {
     acc ^= Int(bitPattern: unsafeBitCast(khang_core_port as @convention(c) () -> UInt16, to: UnsafeRawPointer.self))
     acc ^= Int(bitPattern: unsafeBitCast(khang_core_token as @convention(c) (UnsafeMutablePointer<CChar>?, Int) -> Int, to: UnsafeRawPointer.self))
     acc ^= Int(bitPattern: unsafeBitCast(khang_core_stop as @convention(c) () -> Void, to: UnsafeRawPointer.self))
+    acc ^= Int(bitPattern: unsafeBitCast(khang_core_ensure_alive as @convention(c) () -> UInt16, to: UnsafeRawPointer.self))
     return acc
   }
 

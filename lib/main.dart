@@ -514,13 +514,33 @@ class _AppleBottomDock extends ConsumerWidget {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        if (hasTrack) ...[
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 10),
-            child: MiniPlayer(embedded: true),
+        AnimatedSize(
+          duration: Duration(milliseconds: isLowEnd ? 120 : 240),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.bottomCenter,
+          child: AnimatedSwitcher(
+            duration: Duration(milliseconds: isLowEnd ? 120 : 240),
+            transitionBuilder: (child, anim) => SlideTransition(
+              position: Tween<Offset>(
+                begin: const Offset(0, 0.28),
+                end: Offset.zero,
+              ).animate(
+                CurvedAnimation(
+                  parent: anim,
+                  curve: Curves.easeOutCubic,
+                ),
+              ),
+              child: FadeTransition(opacity: anim, child: child),
+            ),
+            child: hasTrack
+                ? const Padding(
+                    key: ValueKey('mini_player_dock'),
+                    padding: EdgeInsets.fromLTRB(10, 0, 10, 8),
+                    child: MiniPlayer(embedded: true),
+                  )
+                : const SizedBox.shrink(key: ValueKey('mini_player_empty')),
           ),
-          const SizedBox(height: 8),
-        ],
+        ),
         ClipRect(
           child: isLowEnd
               ? tabBar
@@ -534,7 +554,7 @@ class _AppleBottomDock extends ConsumerWidget {
   }
 }
 
-class _AppleTabItem extends StatelessWidget {
+class _AppleTabItem extends StatefulWidget {
   final bool active;
   final IconData icon;
   final IconData activeIcon;
@@ -550,35 +570,50 @@ class _AppleTabItem extends StatelessWidget {
   });
 
   @override
+  State<_AppleTabItem> createState() => _AppleTabItemState();
+}
+
+class _AppleTabItemState extends State<_AppleTabItem> {
+  bool _pressed = false;
+
+  @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final color = active ? p.accent : p.textSecondary;
+    final color = widget.active ? p.accent : p.textSecondary;
 
     return Expanded(
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
-        onTap: onTap,
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(
-              active ? activeIcon : icon,
-              size: 22,
-              color: color,
-            ),
-            const SizedBox(height: 2),
-            Text(
-              label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 10.5,
-                letterSpacing: -0.1,
-                fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+        onTap: widget.onTap,
+        onTapDown: (_) => setState(() => _pressed = true),
+        onTapUp: (_) => setState(() => _pressed = false),
+        onTapCancel: () => setState(() => _pressed = false),
+        child: AnimatedScale(
+          scale: _pressed ? 0.88 : 1.0,
+          duration: const Duration(milliseconds: 120),
+          curve: Curves.easeOutCubic,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                widget.active ? widget.activeIcon : widget.icon,
+                size: 22,
                 color: color,
               ),
-            ),
-          ],
+              const SizedBox(height: 2),
+              Text(
+                widget.label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 10.5,
+                  letterSpacing: -0.1,
+                  fontWeight: widget.active ? FontWeight.w600 : FontWeight.w500,
+                  color: color,
+                ),
+              ),
+            ],
+          ),
         ),
       ),
     );

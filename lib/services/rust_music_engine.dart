@@ -10,12 +10,18 @@ class RustStreamMeta {
   final String mimeType;
   final int expiresAtMs;
   final String source;
+  final String? localFilePath;
+  final String? m3u8Url;
+  final Map<String, String> headers;
 
   const RustStreamMeta({
     required this.streamUri,
     required this.mimeType,
     required this.expiresAtMs,
     required this.source,
+    this.localFilePath,
+    this.m3u8Url,
+    this.headers = const {},
   });
 }
 
@@ -129,6 +135,9 @@ class RustMusicEngine {
 
   static final RustMusicEngine instance = RustMusicEngine._();
 
+  String? _lastError;
+  String? get lastError => _lastError;
+
   Dio _dio = Dio(
     BaseOptions(
       connectTimeout: const Duration(seconds: 3),
@@ -210,35 +219,84 @@ class RustMusicEngine {
   Future<RustStreamMeta?> resolveStream(
     Track track, {
     bool forceRefresh = false,
+    bool preferDirectAdaptive = false,
     CancelToken? cancelToken,
   }) async {
-    final opts = await _authOptions(receiveTimeout: const Duration(seconds: 20));
-    if (opts == null) return null;
-    try {
-      final url =
-          '${RustCoreBridge.instance.baseUrl}/api/stream-meta${forceRefresh ? '?force=1' : ''}';
-      final res = await _dio.post<dynamic>(
-        url,
-        data: trackToInput(track),
-        options: opts,
-        cancelToken: cancelToken,
-      );
-      if (res.statusCode != 200 || res.data is! Map) return null;
-      final map = Map<String, dynamic>.from(res.data as Map);
-      final streamUrl = (map['streamUrl'] ?? '').toString();
-      final uri = Uri.tryParse(streamUrl);
-      if (uri == null || !uri.hasAuthority) return null;
-      return RustStreamMeta(
-        streamUri: uri,
-        mimeType: (map['mimeType'] ?? 'audio/mp4').toString(),
-        expiresAtMs: (map['expiresAt'] is num)
-            ? (map['expiresAt'] as num).toInt()
-            : DateTime.now().millisecondsSinceEpoch + 3600 * 1000,
-        source: (map['source'] ?? 'rust_core').toString(),
-      );
-    } catch (_) {
-      return null;
+    for (var attempt = 0; attempt < 2; attempt++) {
+      final opts =
+          await _authOptions(receiveTimeout: const Duration(seconds: 22));
+      if (opts == null) {
+        _lastError = RustCoreBridge.instance.lastError ?? 'bridge_not_ready';
+        return null;
+      }
+      final queryParams = <String>[
+        if (forceRefresh && attempt == 0) 'force=1',
+        if (preferDirectAdaptive) 'mode=direct',
+      ];
+      final qs = queryParams.isEmpty ? '' : '?${queryParams.join('&')}';
+      final url = '${RustCoreBridge.instance.baseUrl}/api/stream-meta$qs';
+      try {
+        final res = await _dio.post<dynamic>(
+          url,
+          data: trackToInput(track),
+          options: opts,
+          cancelToken: cancelToken,
+        );
+        if (res.statusCode != 200 || res.data is! Map) {
+          final errBody = res.data is Map ? (res.data as Map)['error'] : null;
+          _lastError = 'http_${res.statusCode}:${errBody ?? 'invalid_response'}';
+          return null;
+        }
+        final map = Map<String, dynamic>.from(res.data as Map);
+        final streamUrl = (map['streamUrl'] ?? '').toString();
+        final uri = Uri.tryParse(streamUrl);
+        if (uri == null || !uri.hasAuthority) {
+          _lastError = 'invalid_stream_url';
+          return null;
+        }
+        final rawLocal = map['localFilePath']?.toString().trim();
+        final rawM3u8 = map['m3u8Url']?.toString().trim();
+        final rawHeaders = map['headers'];
+        final headers = <String, String>{};
+        if (rawHeaders is Map) {
+          rawHeaders.forEach((k, v) {
+            if (k != null && v != null) {
+              headers[k.toString()] = v.toString();
+            }
+          });
+        }
+        _lastError = null;
+        return RustStreamMeta(
+          streamUri: uri,
+          mimeType: (map['mimeType'] ?? 'audio/mp4').toString(),
+          expiresAtMs: (map['expiresAt'] is num)
+              ? (map['expiresAt'] as num).toInt()
+              : DateTime.now().millisecondsSinceEpoch + 3600 * 1000,
+          source: (map['source'] ?? 'rust_core').toString(),
+          localFilePath:
+              (rawLocal != null && rawLocal.isNotEmpty) ? rawLocal : null,
+          m3u8Url: (rawM3u8 != null && rawM3u8.isNotEmpty) ? rawM3u8 : null,
+          headers: headers,
+        );
+      } on DioException catch (e) {
+        if (e.type == DioExceptionType.cancel) {
+          return null;
+        }
+        final isSocketDrop = e.type == DioExceptionType.connectionError ||
+            e.type == DioExceptionType.connectionTimeout ||
+            e.type == DioExceptionType.unknown;
+        if (attempt == 0 && isSocketDrop) {
+          final alive = await RustCoreBridge.instance.ensureAlive();
+          if (alive) continue;
+        }
+        _lastError = 'dio_${e.type.name}';
+        return null;
+      } catch (e) {
+        _lastError = e.toString();
+        return null;
+      }
     }
+    return null;
   }
 
   Future<void> preload(Track track) async {

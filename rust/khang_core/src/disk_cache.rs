@@ -69,9 +69,15 @@ pub fn get(cache_root: &Path, key: &str) -> Option<(PathBuf, String, u64)> {
     None
 }
 
-pub fn put_with_limit(cache_root: &Path, key: &str, bytes: &[u8], content_type: &str, max_bytes: u64) {
+pub fn put_returning_path_with_limit(
+    cache_root: &Path,
+    key: &str,
+    bytes: &[u8],
+    content_type: &str,
+    max_bytes: u64,
+) -> Option<PathBuf> {
     if bytes.is_empty() || key.is_empty() {
-        return;
+        return None;
     }
     let dir = cache_dir_from_root(cache_root);
     let base = safe_filename(key);
@@ -85,14 +91,31 @@ pub fn put_with_limit(cache_root: &Path, key: &str, bytes: &[u8], content_type: 
         }
         if std::fs::rename(&tmp_path, &final_path).is_err() {
             let _ = std::fs::remove_file(&tmp_path);
-            return;
+            return None;
         }
         evict_lru(&dir, max_bytes);
+        return Some(final_path);
     }
+    None
 }
 
+pub fn put_returning_path(
+    cache_root: &Path,
+    key: &str,
+    bytes: &[u8],
+    content_type: &str,
+) -> Option<PathBuf> {
+    put_returning_path_with_limit(cache_root, key, bytes, content_type, MAX_DISK_CACHE_BYTES)
+}
+
+#[allow(dead_code)]
+pub fn put_with_limit(cache_root: &Path, key: &str, bytes: &[u8], content_type: &str, max_bytes: u64) {
+    let _ = put_returning_path_with_limit(cache_root, key, bytes, content_type, max_bytes);
+}
+
+#[allow(dead_code)]
 pub fn put(cache_root: &Path, key: &str, bytes: &[u8], content_type: &str) {
-    put_with_limit(cache_root, key, bytes, content_type, MAX_DISK_CACHE_BYTES);
+    let _ = put_returning_path(cache_root, key, bytes, content_type);
 }
 
 fn evict_lru(dir: &Path, max_bytes: u64) {

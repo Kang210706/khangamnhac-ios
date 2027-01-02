@@ -595,6 +595,66 @@ pub async fn ensure_yt_session(state: &Arc<AppState>, force_refresh: bool) -> Yt
         }
     }
 
+    if visitor_data.is_empty() {
+        if let Ok(res) = client
+            .get("https://m.youtube.com/")
+            .header(
+                "User-Agent",
+                "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/15E148 Safari/604.1",
+            )
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+        {
+            if let Ok(text) = res.text().await {
+                if let Some(cap) = RE_VISITOR_DATA_JSON.captures(&text) {
+                    visitor_data = cap.get(1).map(|m| m.as_str().to_string()).unwrap_or_default();
+                }
+            }
+        }
+    }
+
+    if visitor_data.is_empty() {
+        let vid_endpoint = if yt_api_key.is_empty() {
+            "https://www.youtube.com/youtubei/v1/visitor_id?prettyPrint=false".to_string()
+        } else {
+            format!(
+                "https://www.youtube.com/youtubei/v1/visitor_id?key={}&prettyPrint=false",
+                urlencoding::encode(&yt_api_key)
+            )
+        };
+        let vid_body = json!({
+            "context": {
+                "client": {
+                    "clientName": "WEB",
+                    "clientVersion": FALLBACK_YT_WEB_VER,
+                    "hl": "en",
+                    "gl": "US"
+                }
+            }
+        });
+        if let Ok(res) = client
+            .post(&vid_endpoint)
+            .header("Content-Type", "application/json")
+            .header("User-Agent", DEFAULT_CHROME_UA)
+            .timeout(Duration::from_secs(5))
+            .json(&vid_body)
+            .send()
+            .await
+        {
+            if let Ok(val) = res.json::<Value>().await {
+                if let Some(vd) = val
+                    .pointer("/responseContext/visitorData")
+                    .and_then(|v| v.as_str())
+                {
+                    if vd.len() >= 20 {
+                        visitor_data = vd.to_string();
+                    }
+                }
+            }
+        }
+    }
+
     let session = YtSession {
         visitor_data,
         yt_api_key,
@@ -736,7 +796,11 @@ async fn download_visionos_hls_m4a(
         let sem_c = sem.clone();
         handles.push(tokio::spawn(async move {
             let _permit = sem_c.acquire().await.ok()?;
-            for _attempt in 0..2 {
+            for attempt in 0..3 {
+                if attempt > 0 {
+                    let delay_ms = if attempt == 1 { 120 } else { 300 };
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                }
                 if let Ok(r) = cl
                     .get(&seg_url)
                     .header("User-Agent", VISIONOS_UA)
@@ -766,7 +830,7 @@ async fn download_visionos_hls_m4a(
             ok_count += 1;
         }
     }
-    if ok_count * 100 < total_segs * 98 {
+    if ok_count * 100 < total_segs * 95 {
         return Err(format!("HLS incomplete segments: {}/{}", ok_count, total_segs));
     }
     let seg_vecs: Vec<Vec<u8>> = ordered.into_iter().flatten().collect();
@@ -774,11 +838,83 @@ async fn download_visionos_hls_m4a(
     Ok((m4a, dur, chosen_itag, sub_uri))
 }
 
+async fn download_adaptive_audio_to_bytes(
+    state: &Arc<AppState>,
+    url: &str,
+    ua: &str,
+    content_length: u64,
+) -> Option<Vec<u8>> {
+    if content_length == 0 || content_length > 40 * 1024 * 1024 {
+        return None;
+    }
+    const CHUNK: u64 = 1024 * 1024;
+    let mut ranges = Vec::new();
+    let mut start = 0u64;
+    while start < content_length {
+        let end = (start + CHUNK - 1).min(content_length - 1);
+        ranges.push((start, end));
+        start = end + 1;
+    }
+    let client = state.client().await;
+    let sem = Arc::new(tokio::sync::Semaphore::new(4));
+    let mut handles = Vec::with_capacity(ranges.len());
+    for (idx, (rs, re)) in ranges.into_iter().enumerate() {
+        let cl = client.clone();
+        let u = url.to_string();
+        let ua_c = ua.to_string();
+        let sem_c = sem.clone();
+        handles.push(tokio::spawn(async move {
+            let _permit = sem_c.acquire().await.ok()?;
+            for attempt in 0..3 {
+                if attempt > 0 {
+                    let delay_ms = if attempt == 1 { 120 } else { 300 };
+                    tokio::time::sleep(Duration::from_millis(delay_ms)).await;
+                }
+                if let Ok(r) = cl
+                    .get(&u)
+                    .header("User-Agent", &ua_c)
+                    .header("Range", format!("bytes={}-{}", rs, re))
+                    .timeout(Duration::from_secs(10))
+                    .send()
+                    .await
+                {
+                    if r.status().is_success() || r.status().as_u16() == 206 {
+                        if let Ok(b) = r.bytes().await {
+                            let expected = (re - rs + 1) as usize;
+                            if b.len() == expected {
+                                return Some((idx, b.to_vec()));
+                            }
+                        }
+                    }
+                }
+            }
+            None
+        }));
+    }
+    let total_chunks = handles.len();
+    let mut ordered: Vec<Option<Vec<u8>>> = vec![None; total_chunks];
+    for h in handles {
+        if let Ok(Some((idx, data))) = h.await {
+            ordered[idx] = Some(data);
+        }
+    }
+    let mut out = Vec::with_capacity(content_length as usize);
+    for part in ordered {
+        out.extend_from_slice(&part?);
+    }
+    if out.len() as u64 == content_length {
+        Some(out)
+    } else {
+        None
+    }
+}
+
 pub async fn resolve_visionos_audio(
     state: &Arc<AppState>,
     track: &TrackInput,
     video_id: &str,
     preferred_itag: Option<u32>,
+    prefer_direct_adaptive: bool,
 ) -> Result<ResolvedStream, String> {
     let mut last_err = String::new();
     for attempt in 0..2 {
@@ -813,14 +949,20 @@ pub async fn resolve_visionos_audio(
                 .and_then(|v| v.as_str())
                 .is_some_and(|d| d.contains("Provided to YouTube by") && d.contains("Auto-generated by YouTube"));
 
-        // PRIMARY: VISIONOS HLS itag 234 -> Pure-Rust M4A (zero 403, ~150-350ms total, 0ms seek!)
-        if let Some(hls_url) = data.pointer("/streamingData/hlsManifestUrl").and_then(|v| v.as_str()) {
-            if !hls_url.is_empty() {
+        let hls_url_opt = data
+            .pointer("/streamingData/hlsManifestUrl")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+
+        // PRIMARY: VISIONOS HLS itag 234 -> Pure-Rust multi-chunk Apple-compliant M4A
+        if !prefer_direct_adaptive {
+            if let Some(ref hls_url) = hls_url_opt {
                 match download_visionos_hls_m4a(state, hls_url).await {
                     Ok((m4a_bytes, _dur_s, hls_itag, sub_uri)) => {
                         let content_len = m4a_bytes.len() as u64;
                         let expires_at = parse_expire_from_url(&sub_uri);
-                        state
+                        let _ = state
                             .set_assembled_audio(
                                 track.id.clone(),
                                 Bytes::from(m4a_bytes),
@@ -833,7 +975,7 @@ pub async fn resolve_visionos_audio(
                         return Ok(ResolvedStream {
                             track: track.clone(),
                             url: sub_uri,
-                            m3u8_url: Some(hls_url.to_string()),
+                            m3u8_url: Some(hls_url.clone()),
                             headers,
                             mime_type: "audio/mp4".to_string(),
                             expires_at,
@@ -851,7 +993,7 @@ pub async fn resolve_visionos_audio(
             }
         }
 
-        // FALLBACK: Direct adaptiveFormats (using VISIONOS_UA)
+        // TIER 2: Google native VISIONOS adaptiveFormats (itag 140/139 M4A downloaded directly to disk)
         let af = data
             .pointer("/streamingData/adaptiveFormats")
             .and_then(|v| v.as_array())
@@ -866,9 +1008,9 @@ pub async fn resolve_visionos_audio(
         };
 
         let chosen = if let Some(pref) = preferred_itag {
-            pick(pref).or_else(|| pick(140)).or_else(|| pick(251))
+            pick(pref).or_else(|| pick(140)).or_else(|| pick(139)).or_else(|| pick(251))
         } else {
-            pick(140).or_else(|| pick(251))
+            pick(140).or_else(|| pick(139)).or_else(|| pick(251))
         }
         .or_else(|| {
             af.iter().find(|f| {
@@ -894,17 +1036,35 @@ pub async fn resolve_visionos_audio(
                 .get("contentLength")
                 .and_then(|v| v.as_str().and_then(|s| s.parse::<u64>().ok()).or_else(|| v.as_u64()))
                 .or_else(|| parse_clen_from_url(&url));
+            let expires_at = parse_expire_from_url(&url);
+
+            if mime == "audio/mp4" {
+                if let Some(clen) = content_length {
+                    if let Some(raw_m4a) =
+                        download_adaptive_audio_to_bytes(state, &url, VISIONOS_UA, clen).await
+                    {
+                        let _ = state
+                            .set_assembled_audio(
+                                track.id.clone(),
+                                Bytes::from(raw_m4a),
+                                "audio/mp4".to_string(),
+                                expires_at,
+                            )
+                            .await;
+                    }
+                }
+            }
 
             let mut headers = HashMap::new();
             headers.insert("User-Agent".to_string(), VISIONOS_UA.to_string());
 
             return Ok(ResolvedStream {
                 track: track.clone(),
-                url: url.clone(),
-                m3u8_url: None,
+                url,
+                m3u8_url: hls_url_opt,
                 headers,
                 mime_type: mime.to_string(),
-                expires_at: parse_expire_from_url(&url),
+                expires_at,
                 content_length,
                 video_id: Some(video_id.to_string()),
                 itag,
@@ -1407,6 +1567,12 @@ pub async fn find_audio_video_id(state: &Arc<AppState>, track: &TrackInput) -> R
 }
 
 async fn build_stream_meta_from_cache(state: &Arc<AppState>, track_id: &str) -> Option<StreamMetadata> {
+    let cache_dir = state.cache_dir.clone();
+    let tid = track_id.to_string();
+    let disk_hit = tokio::task::spawn_blocking(move || disk_cache::get(&cache_dir, &tid))
+        .await
+        .ok()
+        .flatten();
     if state.get_assembled_audio(track_id).await.is_some() {
         return Some(StreamMetadata {
             stream_url: state.stream_url_for(track_id),
@@ -1416,13 +1582,10 @@ async fn build_stream_meta_from_cache(state: &Arc<AppState>, track_id: &str) -> 
             mime_type: "audio/mp4".to_string(),
             expires_at: now_ms() + crate::state::CACHE_TTL_MS,
             source: "ram_cache".to_string(),
+            local_file_path: disk_hit.map(|(p, _, _)| p.to_string_lossy().into_owned()),
         });
     }
-    let cache_dir = state.cache_dir.clone();
-    let tid = track_id.to_string();
-    if let Ok(Some((_, ct, _))) =
-        tokio::task::spawn_blocking(move || disk_cache::get(&cache_dir, &tid)).await
-    {
+    if let Some((path, ct, _)) = disk_hit {
         return Some(StreamMetadata {
             stream_url: state.stream_url_for(track_id),
             upstream_url: String::new(),
@@ -1431,6 +1594,7 @@ async fn build_stream_meta_from_cache(state: &Arc<AppState>, track_id: &str) -> 
             mime_type: ct,
             expires_at: now_ms() + crate::state::CACHE_TTL_MS,
             source: "disk_cache".to_string(),
+            local_file_path: Some(path.to_string_lossy().into_owned()),
         });
     }
     let cache = state.stream_cache.read().await;
@@ -1444,6 +1608,7 @@ async fn build_stream_meta_from_cache(state: &Arc<AppState>, track_id: &str) -> 
             mime_type: c.mime_type.clone(),
             expires_at: c.expires_at,
             source: "stream_cache".to_string(),
+            local_file_path: None,
         });
     }
     None
@@ -1452,14 +1617,17 @@ async fn build_stream_meta_from_cache(state: &Arc<AppState>, track_id: &str) -> 
 pub async fn resolve_audio_stream_meta(
     state: &Arc<AppState>,
     track: &TrackInput,
+    prefer_direct_adaptive: bool,
 ) -> Result<StreamMetadata, String> {
     if !track.title.is_empty() {
         state.track_meta_map.write().await.insert(track.id.clone(), track.clone());
     }
 
     // Fast path: RAM LRU -> Disk LRU -> valid metadata cache (0ms!)
-    if let Some(meta) = build_stream_meta_from_cache(state, &track.id).await {
-        return Ok(meta);
+    if !prefer_direct_adaptive {
+        if let Some(meta) = build_stream_meta_from_cache(state, &track.id).await {
+            return Ok(meta);
+        }
     }
 
     // In-flight request deduplication (preload + play click share 1 single resolution)
@@ -1475,21 +1643,29 @@ pub async fn resolve_audio_stream_meta(
     };
     if let Some(notify) = wait_notify {
         let _ = tokio::time::timeout(Duration::from_secs(12), notify.notified()).await;
-        if let Some(meta) = build_stream_meta_from_cache(state, &track.id).await {
-            return Ok(meta);
+        if !prefer_direct_adaptive {
+            if let Some(meta) = build_stream_meta_from_cache(state, &track.id).await {
+                return Ok(meta);
+            }
         }
     }
 
     let result = async {
-        let mut resolved_source = "visionos_hls".to_string();
+        let mut resolved_source = if prefer_direct_adaptive {
+            "visionos_direct_adaptive".to_string()
+        } else {
+            "visionos_hls".to_string()
+        };
         let resolved = if track.id.starts_with("sc-") || track.source.as_deref() == Some("soundcloud") {
             resolved_source = "soundcloud".to_string();
             soundcloud::resolve_stream(state, track).await?
         } else {
             let (vid, is_art) = find_audio_video_id(state, track).await?;
-            match resolve_visionos_audio(state, track, &vid, None).await {
+            match resolve_visionos_audio(state, track, &vid, None, prefer_direct_adaptive).await {
                 Ok(mut r) => {
-                    if r.m3u8_url.is_none() {
+                    if prefer_direct_adaptive {
+                        resolved_source = "visionos_direct_adaptive".to_string();
+                    } else if r.m3u8_url.is_none() {
                         resolved_source = "visionos_adaptive".to_string();
                     }
                     if is_art {
@@ -1519,7 +1695,15 @@ pub async fn resolve_audio_stream_meta(
                             });
                             alt_cands.sort_by_key(|c| (!c.is_official, std::cmp::Reverse(c.plays)));
                             for alt in alt_cands.into_iter().take(2) {
-                                if let Ok(mut r) = resolve_visionos_audio(state, track, &alt.video_id, None).await {
+                                if let Ok(mut r) = resolve_visionos_audio(
+                                    state,
+                                    track,
+                                    &alt.video_id,
+                                    None,
+                                    prefer_direct_adaptive,
+                                )
+                                .await
+                                {
                                     r.is_art_track = false;
                                     resolved_source = "visionos_alt_official".to_string();
                                     alt_resolved = Some(r);
@@ -1543,6 +1727,14 @@ pub async fn resolve_audio_stream_meta(
             }
         };
 
+        let cdir = state.cache_dir.clone();
+        let tid_key = track.id.clone();
+        let local_file_path = tokio::task::spawn_blocking(move || disk_cache::get(&cdir, &tid_key))
+            .await
+            .ok()
+            .flatten()
+            .map(|(p, _, _)| p.to_string_lossy().into_owned());
+
         let meta = StreamMetadata {
             stream_url: state.stream_url_for(&track.id),
             upstream_url: resolved.url.clone(),
@@ -1551,6 +1743,7 @@ pub async fn resolve_audio_stream_meta(
             mime_type: resolved.mime_type.clone(),
             expires_at: resolved.expires_at,
             source: resolved_source,
+            local_file_path,
         };
 
         if let Some(ref vid) = resolved.video_id {
@@ -2704,10 +2897,20 @@ mod tests {
                 ..Default::default()
             };
             // Exercise the full production resolve path (including automatic alternate official fallback for UNPLAYABLE Art Tracks!)
-            let meta = resolve_audio_stream_meta(&state, &tr)
+            let meta = resolve_audio_stream_meta(&state, &tr, false)
                 .await
                 .unwrap_or_else(|e| panic!("resolve_audio_stream_meta failed for {} ({}): {}", q, vid, e));
             let play_ms = t_play.elapsed().as_millis();
+
+            let local_path = meta
+                .local_file_path
+                .as_deref()
+                .expect("expected local_file_path populated synchronously on disk");
+            assert!(
+                std::path::Path::new(local_path).exists(),
+                "local_file_path missing on disk: {}",
+                local_path
+            );
 
             let (bytes, ct) = state
                 .get_assembled_audio(&top.id)
@@ -2718,9 +2921,13 @@ mod tests {
             assert_eq!(&bytes[4..8], b"ftyp", "missing ftyp header");
             assert!(bytes.windows(4).any(|w| w == b"moov"), "missing moov box");
             assert!(bytes.windows(4).any(|w| w == b"mdat"), "missing mdat box");
+            if q == "tìm em hngle" {
+                let sample = std::env::temp_dir().join("khang_v630_verify.m4a");
+                let _ = std::fs::write(&sample, &bytes);
+            }
 
             println!(
-                "[COLD OK] q=\"{}\" | top=\"{}\" ({}) | search={}ms | resolve+mux={}ms | m4a={}KB mime={}",
+                "[COLD OK] q=\"{}\" | top=\"{}\" ({}) | search={}ms | resolve+mux={}ms | m4a={}KB mime={} local=true",
                 q,
                 top.title,
                 vid,
@@ -2745,9 +2952,16 @@ mod tests {
             };
             tokio::time::sleep(Duration::from_millis(200)).await;
             let t_warm = std::time::Instant::now();
-            let warm_meta = resolve_audio_stream_meta(&state, &tr).await.unwrap();
+            let warm_meta = resolve_audio_stream_meta(&state, &tr, false).await.unwrap();
             let warm_ms = t_warm.elapsed().as_millis();
-            println!("[WARM DISK HIT] id={} source={} warm={}ms", tid, warm_meta.source, warm_ms);
+            println!(
+                "[WARM DISK HIT] id={} source={} warm={}ms local={}",
+                tid,
+                warm_meta.source,
+                warm_ms,
+                warm_meta.local_file_path.is_some()
+            );
+            assert!(warm_meta.local_file_path.is_some());
             assert!(warm_ms < 250, "warm disk hit too slow: {}ms", warm_ms);
         }
         let _ = std::fs::remove_dir_all(&tmp);

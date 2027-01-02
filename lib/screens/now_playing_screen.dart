@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:math';
 import 'package:flutter/cupertino.dart' hide RepeatMode;
 import 'package:flutter/material.dart' hide RepeatMode;
+import 'package:flutter/physics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/music_models.dart';
@@ -27,7 +28,7 @@ Future<void> openNowPlayingSheet(BuildContext context) {
   return Navigator.of(context).push(
     PageRouteBuilder<void>(
       opaque: false,
-      barrierColor: Colors.black54,
+      barrierColor: Colors.transparent,
       transitionDuration: Duration.zero,
       reverseTransitionDuration: Duration.zero,
       pageBuilder: (_, __, ___) => const _GpuNowPlayingSheetHost(),
@@ -52,17 +53,13 @@ class _GpuNowPlayingSheetHostState extends State<_GpuNowPlayingSheetHost>
   @override
   void initState() {
     super.initState();
-    _controller = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 260),
-      reverseDuration: const Duration(milliseconds: 240),
-      value: 1.0,
-    )..addListener(() {
-        _dragOffsetNotifier.value = _controller.value;
+    _controller = AnimationController.unbounded(vsync: this, value: 1.0)
+      ..addListener(() {
+        _dragOffsetNotifier.value = _controller.value.clamp(0.0, 1.0);
       });
     _controller.animateTo(
       0.0,
-      duration: const Duration(milliseconds: 260),
+      duration: const Duration(milliseconds: 280),
       curve: Curves.easeOutQuart,
     );
   }
@@ -83,6 +80,7 @@ class _GpuNowPlayingSheetHostState extends State<_GpuNowPlayingSheetHost>
 
   void _onDragUpdate(DragUpdateDetails details, double screenHeight) {
     if (_closing || screenHeight <= 0) return;
+    if (_controller.isAnimating) _controller.stop();
     final delta = (details.primaryDelta ?? 0) / screenHeight;
     _dragOffsetNotifier.value =
         (_dragOffsetNotifier.value + delta).clamp(0.0, 1.0);
@@ -95,11 +93,12 @@ class _GpuNowPlayingSheetHostState extends State<_GpuNowPlayingSheetHost>
     if (velocity > 500 || draggedPixels > 120.0) {
       _dismiss();
     } else {
-      _controller.value = _dragOffsetNotifier.value;
-      _controller.animateTo(
-        0.0,
-        duration: const Duration(milliseconds: 220),
-        curve: Curves.easeOutCubic,
+      final start = _dragOffsetNotifier.value;
+      final normVel =
+          screenHeight > 0 ? (velocity / screenHeight).clamp(-4.0, 4.0) : 0.0;
+      const spring = SpringDescription(mass: 1, stiffness: 340, damping: 28);
+      _controller.animateWith(
+        SpringSimulation(spring, start, 0.0, normVel),
       );
     }
   }
@@ -127,9 +126,31 @@ class _GpuNowPlayingSheetHostState extends State<_GpuNowPlayingSheetHost>
       builder: (context, child) {
         final dragProgress = _dragOffsetNotifier.value.clamp(0.0, 1.0);
         final offsetY = dragProgress * screenHeight;
-        return Transform.translate(
-          offset: Offset(0, offsetY),
-          child: child,
+        final radius = 24.0 + dragProgress * 12.0;
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: IgnorePointer(
+                child: ColoredBox(
+                  color: Colors.black.withValues(
+                    alpha: (0.60 * (1.0 - dragProgress)).clamp(0.0, 0.60),
+                  ),
+                ),
+              ),
+            ),
+            Transform.translate(
+              offset: Offset(0, offsetY),
+              child: Transform.scale(
+                scale: 1.0 - dragProgress * 0.045,
+                alignment: Alignment.topCenter,
+                child: ClipRRect(
+                  borderRadius:
+                      BorderRadius.vertical(top: Radius.circular(radius)),
+                  child: child,
+                ),
+              ),
+            ),
+          ],
         );
       },
     );
@@ -153,11 +174,16 @@ class NowPlayingScreen extends ConsumerStatefulWidget {
 }
 
 class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   final ValueNotifier<double> _artSwipeDx = ValueNotifier<double>(0.0);
+  final ScrollController _sheetScrollCtrl = ScrollController();
   late final AnimationController _heartCtrl;
+  late final AnimationController _artSnapCtrl;
+  double _artSnapStartDx = 0.0;
+  bool _artCrossedThreshold = false;
   bool _heartLikedState = true;
   bool _showHeartOverlay = false;
+  bool _draggingDismiss = false;
 
   @override
   void initState() {
@@ -170,13 +196,33 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
           setState(() => _showHeartOverlay = false);
         }
       });
+    _artSnapCtrl = AnimationController.unbounded(vsync: this)
+      ..addListener(() {
+        if (!mounted) return;
+        final t = _artSnapCtrl.value.clamp(0.0, 1.0);
+        _artSwipeDx.value = _artSnapStartDx * (1.0 - t);
+      });
   }
 
   @override
   void dispose() {
     _heartCtrl.dispose();
+    _artSnapCtrl.dispose();
     _artSwipeDx.dispose();
+    _sheetScrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _animateArtSnapBack() {
+    _artSnapStartDx = _artSwipeDx.value;
+    _artCrossedThreshold = false;
+    if (_artSnapStartDx.abs() < 0.5) {
+      _artSwipeDx.value = 0.0;
+      return;
+    }
+    _artSnapCtrl.value = 0.0;
+    const spring = SpringDescription(mass: 1, stiffness: 360, damping: 26);
+    _artSnapCtrl.animateWith(SpringSimulation(spring, 0.0, 1.0, 0.0));
   }
 
   void _triggerDoubleTapLike(Track track) {
@@ -192,20 +238,46 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
   }
 
   void _onArtHorizontalDragUpdate(DragUpdateDetails details) {
-    _artSwipeDx.value =
-        (_artSwipeDx.value + (details.primaryDelta ?? 0)).clamp(-60.0, 60.0);
+    if (_artSnapCtrl.isAnimating) _artSnapCtrl.stop();
+    final next = (_artSwipeDx.value + (details.primaryDelta ?? 0))
+        .clamp(-72.0, 72.0);
+    _artSwipeDx.value = next;
+    final crossed = next.abs() >= 48.0;
+    if (crossed && !_artCrossedThreshold) {
+      _artCrossedThreshold = true;
+      HapticFeedback.selectionClick();
+    } else if (!crossed) {
+      _artCrossedThreshold = false;
+    }
   }
 
   void _onArtHorizontalDragEnd(DragEndDetails details) {
     final v = details.primaryVelocity ?? 0;
-    if (v < -300 || _artSwipeDx.value < -48) {
+    if (v < -300 || _artSwipeDx.value <= -48) {
       HapticFeedback.lightImpact();
       ref.read(appStateProvider).skipNext();
-    } else if (v > 300 || _artSwipeDx.value > 48) {
+    } else if (v > 300 || _artSwipeDx.value >= 48) {
       HapticFeedback.lightImpact();
       ref.read(appStateProvider).skipPrevious();
     }
-    _artSwipeDx.value = 0.0;
+    _animateArtSnapBack();
+  }
+
+  void _onControlsVerticalDragUpdate(DragUpdateDetails details) {
+    final atTop =
+        !_sheetScrollCtrl.hasClients || _sheetScrollCtrl.offset <= 1.0;
+    final delta = details.primaryDelta ?? 0;
+    if (_draggingDismiss || (atTop && delta > 0)) {
+      _draggingDismiss = true;
+      widget.onHeaderDragUpdate(details);
+    }
+  }
+
+  void _onControlsVerticalDragEnd(DragEndDetails details) {
+    if (_draggingDismiss) {
+      _draggingDismiss = false;
+      widget.onHeaderDragEnd(details);
+    }
   }
 
   @override
@@ -424,6 +496,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
                         const SizedBox(height: 10),
                         Expanded(
                           child: SingleChildScrollView(
+                            controller: _sheetScrollCtrl,
                             physics: const BouncingScrollPhysics(),
                             padding: const EdgeInsets.only(bottom: 36),
                             child: Column(
@@ -436,21 +509,69 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
                                       _onArtHorizontalDragUpdate,
                                   onHorizontalDragEnd:
                                       _onArtHorizontalDragEnd,
-                                  onHorizontalDragCancel: () =>
-                                      _artSwipeDx.value = 0.0,
-                                  onVerticalDragUpdate: widget.onHeaderDragUpdate,
-                                  onVerticalDragEnd: widget.onHeaderDragEnd,
+                                  onHorizontalDragCancel: _animateArtSnapBack,
+                                  onVerticalDragUpdate:
+                                      _onControlsVerticalDragUpdate,
+                                  onVerticalDragEnd: _onControlsVerticalDragEnd,
                                   child: Padding(
                                     padding: const EdgeInsets.symmetric(
                                         vertical: 8),
                                     child: Center(
                                       child: ValueListenableBuilder<double>(
                                         valueListenable: _artSwipeDx,
-                                        builder: (_, dx, child) =>
-                                            Transform.translate(
-                                          offset: Offset(dx * 0.55, 0),
-                                          child: child,
-                                        ),
+                                        builder: (_, dx, child) {
+                                          final hintAlpha = dx.abs() > 14
+                                              ? ((dx.abs() - 14) / 34.0)
+                                                  .clamp(0.0, 0.92)
+                                              : 0.0;
+                                          final isNextHint = dx < 0;
+                                          return Stack(
+                                            alignment: Alignment.center,
+                                            clipBehavior: Clip.none,
+                                            children: [
+                                              if (hintAlpha > 0.02)
+                                                Positioned(
+                                                  left: isNextHint ? null : 6,
+                                                  right: isNextHint ? 6 : null,
+                                                  child: IgnorePointer(
+                                                    child: Opacity(
+                                                      opacity: hintAlpha,
+                                                      child: Container(
+                                                        padding:
+                                                            const EdgeInsets
+                                                                .all(10),
+                                                        decoration:
+                                                            BoxDecoration(
+                                                          shape:
+                                                              BoxShape.circle,
+                                                          color: Colors.black
+                                                              .withValues(
+                                                            alpha: 0.45,
+                                                          ),
+                                                        ),
+                                                        child: Icon(
+                                                          isNextHint
+                                                              ? CupertinoIcons
+                                                                  .forward_fill
+                                                              : CupertinoIcons
+                                                                  .backward_fill,
+                                                          size: 20,
+                                                          color: Colors.white,
+                                                        ),
+                                                      ),
+                                                    ),
+                                                  ),
+                                                ),
+                                              Transform.translate(
+                                                offset: Offset(dx * 0.58, 0),
+                                                child: Transform.rotate(
+                                                  angle: dx * 0.00085,
+                                                  child: child,
+                                                ),
+                                              ),
+                                            ],
+                                          );
+                                        },
                                         child: RepaintBoundary(
                                           child: AnimatedScale(
                                             scale: isPlaying ? 1.0 : 0.89,
@@ -580,7 +701,14 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
                                   ),
                                 ),
                                 const SizedBox(height: 20),
-                                Row(
+                                GestureDetector(
+                                  behavior: HitTestBehavior.translucent,
+                                  onVerticalDragUpdate:
+                                      _onControlsVerticalDragUpdate,
+                                  onVerticalDragEnd: _onControlsVerticalDragEnd,
+                                  onVerticalDragCancel: () =>
+                                      _draggingDismiss = false,
+                                  child: Row(
                                   crossAxisAlignment: CrossAxisAlignment.center,
                                   children: [
                                     Expanded(
@@ -678,11 +806,16 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
                                           ? p.accent
                                           : Colors.white
                                               .withValues(alpha: 0.65),
-                                      onTap: () => ref
-                                          .read(appStateProvider)
-                                          .toggleLike(track),
+                                      animateIconChange: true,
+                                      onTap: () {
+                                        HapticFeedback.mediumImpact();
+                                        ref
+                                            .read(appStateProvider)
+                                            .toggleLike(track);
+                                      },
                                     ),
                                   ],
+                                ),
                                 ),
                                 const SizedBox(height: 18),
                                 const RepaintBoundary(
@@ -699,17 +832,23 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
                                           ? p.accent
                                           : Colors.white
                                               .withValues(alpha: 0.58),
-                                      onTap: () => ref
-                                          .read(appStateProvider)
-                                          .toggleShuffle(),
+                                      onTap: () {
+                                        HapticFeedback.selectionClick();
+                                        ref
+                                            .read(appStateProvider)
+                                            .toggleShuffle();
+                                      },
                                     ),
                                     _PressScaleIconButton(
                                       icon: CupertinoIcons.backward_fill,
                                       size: 34,
                                       color: Colors.white,
-                                      onTap: () => ref
-                                          .read(appStateProvider)
-                                          .skipPrevious(),
+                                      onTap: () {
+                                        HapticFeedback.lightImpact();
+                                        ref
+                                            .read(appStateProvider)
+                                            .skipPrevious();
+                                      },
                                     ),
                                     showSpinner
                                         ? Container(
@@ -733,9 +872,12 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
                                           )
                                         : TactileScaleButton(
                                             pressedScale: 0.92,
-                                            onTap: () => ref
-                                                .read(appStateProvider)
-                                                .togglePlayPause(),
+                                            onTap: () {
+                                              HapticFeedback.lightImpact();
+                                              ref
+                                                  .read(appStateProvider)
+                                                  .togglePlayPause();
+                                            },
                                             child: Container(
                                               width: 68,
                                               height: 68,
@@ -770,12 +912,43 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
                                                         ),
                                                       ],
                                               ),
-                                              child: Icon(
-                                                isPlaying
-                                                    ? CupertinoIcons.pause_fill
-                                                    : CupertinoIcons.play_fill,
-                                                size: 31,
-                                                color: const Color(0xFF07080C),
+                                              child: AnimatedSwitcher(
+                                                duration: Duration(
+                                                  milliseconds:
+                                                      disableAnimations
+                                                          ? 0
+                                                          : 160,
+                                                ),
+                                                transitionBuilder:
+                                                    (child, anim) =>
+                                                        ScaleTransition(
+                                                  scale: Tween<double>(
+                                                    begin: 0.72,
+                                                    end: 1.0,
+                                                  ).animate(
+                                                    CurvedAnimation(
+                                                      parent: anim,
+                                                      curve: Curves.easeOutBack,
+                                                    ),
+                                                  ),
+                                                  child: FadeTransition(
+                                                    opacity: anim,
+                                                    child: child,
+                                                  ),
+                                                ),
+                                                child: Icon(
+                                                  isPlaying
+                                                      ? CupertinoIcons
+                                                          .pause_fill
+                                                      : CupertinoIcons
+                                                          .play_fill,
+                                                  key: ValueKey<bool>(
+                                                    isPlaying,
+                                                  ),
+                                                  size: 31,
+                                                  color:
+                                                      const Color(0xFF07080C),
+                                                ),
                                               ),
                                             ),
                                           ),
@@ -783,9 +956,10 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
                                       icon: CupertinoIcons.forward_fill,
                                       size: 34,
                                       color: Colors.white,
-                                      onTap: () => ref
-                                          .read(appStateProvider)
-                                          .skipNext(),
+                                      onTap: () {
+                                        HapticFeedback.lightImpact();
+                                        ref.read(appStateProvider).skipNext();
+                                      },
                                     ),
                                     _PressScaleIconButton(
                                       icon: repeatMode == RepeatMode.one
@@ -796,9 +970,12 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
                                           ? p.accent
                                           : Colors.white
                                               .withValues(alpha: 0.58),
-                                      onTap: () => ref
-                                          .read(appStateProvider)
-                                          .cycleRepeatMode(),
+                                      onTap: () {
+                                        HapticFeedback.selectionClick();
+                                        ref
+                                            .read(appStateProvider)
+                                            .cycleRepeatMode();
+                                      },
                                     ),
                                   ],
                                 ),
@@ -1183,16 +1360,45 @@ class TrackScrubberWidget extends ConsumerStatefulWidget {
 class _TrackScrubberWidgetState extends ConsumerState<TrackScrubberWidget> {
   bool _dragging = false;
   double? _dragSec;
+  double? _pendingSeekSec;
+  Timer? _pendingSeekTimer;
+  bool _showRemaining = false;
+  bool _hitEdgeHaptic = false;
+
+  @override
+  void dispose() {
+    _pendingSeekTimer?.cancel();
+    super.dispose();
+  }
+
+  void _lockPendingSeek(double targetSec) {
+    _pendingSeekTimer?.cancel();
+    _pendingSeekSec = targetSec;
+    _pendingSeekTimer = Timer(const Duration(milliseconds: 450), () {
+      if (mounted && _pendingSeekSec != null) {
+        setState(() => _pendingSeekSec = null);
+      }
+    });
+  }
 
   void _updateFromDx(double dx, double width, double maxSec) {
     if (width <= 0) return;
     final ratio = (dx / width).clamp(0.0, 1.0);
+    final atEdge = ratio <= 0.0 || ratio >= 1.0;
+    if (atEdge && !_hitEdgeHaptic) {
+      _hitEdgeHaptic = true;
+      HapticFeedback.lightImpact();
+    } else if (!atEdge) {
+      _hitEdgeHaptic = false;
+    }
     setState(() => _dragSec = ratio * maxSec);
   }
 
   @override
   Widget build(BuildContext context) {
     final pos = ref.watch(positionProvider).valueOrNull ?? Duration.zero;
+    final buffered =
+        ref.watch(bufferedPositionProvider).valueOrNull ?? Duration.zero;
     final dur = ref.watch(durationProvider).valueOrNull ?? Duration.zero;
     final trackDur = ref.watch(
       currentTrackProvider.select((t) => t?.duration ?? 0),
@@ -1209,9 +1415,20 @@ class _TrackScrubberWidgetState extends ConsumerState<TrackScrubberWidget> {
         ? expectedDur
         : rawTotalSec;
     final totalSec = safeTotalSec > 0 ? safeTotalSec.toDouble() : 1.0;
+    final livePosSec = pos.inMilliseconds / 1000.0;
+    if (_pendingSeekSec != null &&
+        (livePosSec - _pendingSeekSec!).abs() <= 1.5) {
+      _pendingSeekTimer?.cancel();
+      _pendingSeekSec = null;
+    }
     final currentSec =
-        (_dragSec ?? pos.inMilliseconds / 1000.0).clamp(0.0, totalSec);
+        (_dragSec ?? _pendingSeekSec ?? livePosSec).clamp(0.0, totalSec);
     final ratio = totalSec > 0 ? (currentSec / totalSec).clamp(0.0, 1.0) : 0.0;
+    final bufferedRatio = totalSec > 0
+        ? (buffered.inMilliseconds / 1000.0 / totalSec).clamp(0.0, 1.0)
+        : 0.0;
+    final remainingRounded =
+        (totalSec - currentSec).round().clamp(0, totalSec.round());
 
     return Column(
       mainAxisSize: MainAxisSize.min,
@@ -1220,9 +1437,11 @@ class _TrackScrubberWidgetState extends ConsumerState<TrackScrubberWidget> {
           builder: (context, constraints) {
             final width = constraints.maxWidth;
             return GestureDetector(
+              key: const Key('track_scrubber_gesture'),
               behavior: HitTestBehavior.opaque,
               onHorizontalDragStart: (details) {
                 HapticFeedback.selectionClick();
+                _hitEdgeHaptic = false;
                 setState(() => _dragging = true);
                 _updateFromDx(details.localPosition.dx, width, totalSec);
               },
@@ -1236,8 +1455,17 @@ class _TrackScrubberWidgetState extends ConsumerState<TrackScrubberWidget> {
                       Duration(milliseconds: (targetSec * 1000).round()),
                     );
                 setState(() {
+                  _lockPendingSeek(targetSec);
                   _dragging = false;
                   _dragSec = null;
+                  _hitEdgeHaptic = false;
+                });
+              },
+              onHorizontalDragCancel: () {
+                setState(() {
+                  _dragging = false;
+                  _dragSec = null;
+                  _hitEdgeHaptic = false;
                 });
               },
               onTapDown: (details) {
@@ -1245,75 +1473,98 @@ class _TrackScrubberWidgetState extends ConsumerState<TrackScrubberWidget> {
                 final next =
                     ((details.localPosition.dx / width).clamp(0.0, 1.0)) *
                         totalSec;
+                setState(() => _lockPendingSeek(next));
                 ref.read(appStateProvider).seekTo(
                       Duration(milliseconds: (next * 1000).round()),
                     );
               },
               child: SizedBox(
-                height: 28,
-                child: Stack(
-                  alignment: Alignment.centerLeft,
-                  clipBehavior: Clip.none,
-                  children: [
-                    AnimatedContainer(
-                      duration: const Duration(milliseconds: 160),
-                      curve: Curves.easeOutCubic,
-                      height: _dragging ? 7.0 : 4.5,
-                      width: width,
-                      decoration: BoxDecoration(
-                        color: Colors.white.withValues(alpha: 0.28),
-                        borderRadius: BorderRadius.circular(999),
-                      ),
+                height: 44,
+                child: Center(
+                  child: AnimatedContainer(
+                    duration: const Duration(milliseconds: 160),
+                    curve: Curves.easeOutCubic,
+                    height: _dragging ? 9.5 : 5.0,
+                    width: width,
+                    decoration: BoxDecoration(
+                      color: Colors.white.withValues(alpha: 0.20),
+                      borderRadius: BorderRadius.circular(999),
+                    ),
+                    clipBehavior: Clip.antiAlias,
+                    child: Stack(
                       alignment: Alignment.centerLeft,
-                      child: FractionallySizedBox(
-                        widthFactor: ratio,
-                        child: Container(
-                          decoration: BoxDecoration(
-                            color: Colors.white,
-                            borderRadius: BorderRadius.circular(999),
+                      children: [
+                        if (bufferedRatio > 0.0)
+                          FractionallySizedBox(
+                            widthFactor: bufferedRatio,
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: Colors.white.withValues(alpha: 0.26),
+                                borderRadius: BorderRadius.circular(999),
+                              ),
+                              child: const SizedBox.expand(),
+                            ),
+                          ),
+                        FractionallySizedBox(
+                          widthFactor: ratio,
+                          child: DecoratedBox(
+                            decoration: BoxDecoration(
+                              color: Colors.white,
+                              borderRadius: BorderRadius.circular(999),
+                              boxShadow: _dragging
+                                  ? [
+                                      BoxShadow(
+                                        color: Colors.white
+                                            .withValues(alpha: 0.35),
+                                        blurRadius: 8,
+                                      ),
+                                    ]
+                                  : null,
+                            ),
+                            child: const SizedBox.expand(),
                           ),
                         ),
-                      ),
+                      ],
                     ),
-                    Positioned(
-                      left: (width * ratio - (_dragging ? 7.5 : 6.0))
-                          .clamp(0.0, (width - 12.0).clamp(0.0, width)),
-                      child: AnimatedContainer(
-                        duration: const Duration(milliseconds: 140),
-                        width: _dragging ? 15.0 : 12.0,
-                        height: _dragging ? 15.0 : 12.0,
-                        decoration: BoxDecoration(
-                          shape: BoxShape.circle,
-                          color: Colors.white,
-                          boxShadow: [
-                            BoxShadow(
-                              color: Colors.black.withValues(alpha: 0.35),
-                              blurRadius: 6,
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ],
+                  ),
                 ),
               ),
             );
           },
         ),
-        const SizedBox(height: 6),
         Row(
           mainAxisAlignment: MainAxisAlignment.spaceBetween,
           children: [
-            Text(
-              formatDurationSeconds(currentSec.round()),
-              style: AppleTypography.tabularTime(
-                Colors.white.withValues(alpha: 0.82),
+            AnimatedScale(
+              scale: _dragging ? 1.08 : 1.0,
+              duration: const Duration(milliseconds: 140),
+              curve: Curves.easeOutCubic,
+              alignment: Alignment.centerLeft,
+              child: Text(
+                formatDurationSeconds(currentSec.round()),
+                key: const Key('scrubber_elapsed_text'),
+                style: AppleTypography.tabularTime(
+                  Colors.white.withValues(alpha: _dragging ? 0.96 : 0.82),
+                ),
               ),
             ),
-            Text(
-              formatDurationSeconds(totalSec.round()),
-              style: AppleTypography.tabularTime(
-                Colors.white.withValues(alpha: 0.72),
+            GestureDetector(
+              key: const Key('scrubber_duration_toggle'),
+              behavior: HitTestBehavior.opaque,
+              onTap: () {
+                HapticFeedback.selectionClick();
+                setState(() => _showRemaining = !_showRemaining);
+              },
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 2),
+                child: Text(
+                  _showRemaining
+                      ? '-${formatDurationSeconds(remainingRounded)}'
+                      : formatDurationSeconds(totalSec.round()),
+                  style: AppleTypography.tabularTime(
+                    Colors.white.withValues(alpha: 0.72),
+                  ),
+                ),
               ),
             ),
           ],
@@ -2071,12 +2322,14 @@ class _PressScaleIconButton extends StatefulWidget {
   final double size;
   final Color color;
   final VoidCallback onTap;
+  final bool animateIconChange;
 
   const _PressScaleIconButton({
     required this.icon,
     required this.size,
     required this.color,
     required this.onTap,
+    this.animateIconChange = false,
   });
 
   @override
@@ -2089,6 +2342,12 @@ class _PressScaleIconButtonState extends State<_PressScaleIconButton> {
   @override
   Widget build(BuildContext context) {
     final extent = widget.size + 16;
+    final iconWidget = Icon(
+      widget.icon,
+      key: widget.animateIconChange ? ValueKey<IconData>(widget.icon) : null,
+      size: widget.size,
+      color: widget.color,
+    );
     return MouseRegion(
       cursor: SystemMouseCursors.click,
       child: GestureDetector(
@@ -2105,11 +2364,21 @@ class _PressScaleIconButtonState extends State<_PressScaleIconButton> {
             width: extent,
             height: extent,
             child: Center(
-              child: Icon(
-                widget.icon,
-                size: widget.size,
-                color: widget.color,
-              ),
+              child: widget.animateIconChange
+                  ? AnimatedSwitcher(
+                      duration: const Duration(milliseconds: 200),
+                      transitionBuilder: (child, anim) => ScaleTransition(
+                        scale: Tween<double>(begin: 0.70, end: 1.0).animate(
+                          CurvedAnimation(
+                            parent: anim,
+                            curve: Curves.easeOutBack,
+                          ),
+                        ),
+                        child: FadeTransition(opacity: anim, child: child),
+                      ),
+                      child: iconWidget,
+                    )
+                  : iconWidget,
             ),
           ),
         ),

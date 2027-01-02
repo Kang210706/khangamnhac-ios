@@ -43,6 +43,8 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
       StreamController<Duration>.broadcast();
   final StreamController<Duration> _durationCtrl =
       StreamController<Duration>.broadcast();
+  final StreamController<Duration> _bufferedCtrl =
+      StreamController<Duration>.broadcast();
   final StreamController<bool> _bufferingCtrl =
       StreamController<bool>.broadcast();
 
@@ -395,7 +397,9 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
   Stream<bool> get playingStream => _playingCtrl.stream;
   Stream<Duration> get positionStream => _positionCtrl.stream;
   Stream<Duration> get durationStream => _durationCtrl.stream;
+  Stream<Duration> get bufferedPositionStream => _bufferedCtrl.stream;
   Stream<bool> get bufferingStream => _bufferingCtrl.stream;
+  Duration get currentBuffered => _buffered;
 
   Future<AudioSession?> _ensureAudioSession() async {
     if (Platform.isWindows || _disposed) return null;
@@ -746,6 +750,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
         _preloadedSignaledTrackId = nextTrack.id;
         _position = Duration.zero;
         _buffered = Duration.zero;
+        if (!_bufferedCtrl.isClosed) _bufferedCtrl.add(Duration.zero);
         _lastPositionBroadcastAt = DateTime.fromMillisecondsSinceEpoch(0);
         _expectedDurationSec = nextTrack.duration > 0 ? nextTrack.duration : 0;
         _duration = nextTrack.duration > 0
@@ -829,6 +834,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
       deck.bufferedPositionStream.listen((buf) {
         if (!isActive()) return;
         _buffered = buf;
+        if (!_bufferedCtrl.isClosed) _bufferedCtrl.add(buf);
       }),
     );
 
@@ -1500,6 +1506,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
       }
       _position = initialPosition ?? Duration.zero;
       _buffered = Duration.zero;
+      if (!_bufferedCtrl.isClosed) _bufferedCtrl.add(Duration.zero);
       final fallbackSec = track.duration > 0 ? track.duration : 0;
       _expectedDurationSec = standbyHit
           ? (_standbyExpectedDurationSec > 0
@@ -1698,6 +1705,11 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
           await _withControlTimeout(active.seek(initialPosition));
         }
         await _withControlTimeout(active.setLoopMode(_loopMode));
+        if ((active.speed - _playbackSpeed).abs() > 0.001) {
+          try {
+            await _withControlTimeout(active.setSpeed(_playbackSpeed));
+          } catch (_) {}
+        }
         if (openGen != _openGeneration || _disposed) return;
         _attachDspNow();
         _lastOpenAt = DateTime.now();
@@ -2192,6 +2204,7 @@ class KhangAudioHandler extends BaseAudioHandler with SeekHandler {
     await _playingCtrl.close();
     await _positionCtrl.close();
     await _durationCtrl.close();
+    await _bufferedCtrl.close();
     await _bufferingCtrl.close();
     await _playerA.dispose();
     await _playerB.dispose();

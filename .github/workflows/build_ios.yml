@@ -54,9 +54,9 @@ jobs:
 
       - name: Verify khang_core C-FFI symbols exported
         run: |
-          SYMS=$(nm -gU build/ios/iphoneos/Runner.app/Runner | grep -E 'khang_core_(start|port|token|stop)' || true)
+          SYMS=$(nm -gU build/ios/iphoneos/Runner.app/Runner | grep -E 'khang_core_(start|port|token|stop|ensure_alive)' || true)
           echo "$SYMS"
-          for fn in khang_core_start khang_core_port khang_core_token khang_core_stop; do
+          for fn in khang_core_start khang_core_port khang_core_token khang_core_stop khang_core_ensure_alive; do
             echo "$SYMS" | grep -q "$fn" || { echo "ERROR: Missing symbol $fn in Runner binary"; exit 1; }
           done
 
