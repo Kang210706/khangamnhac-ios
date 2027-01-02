@@ -331,8 +331,21 @@ class AppState extends ChangeNotifier {
   int _lastPodcastSavedAtMs = 0;
   Timer? _jamHeartbeatTimer;
   bool _applyingRemoteJamSync = false;
+  bool? _latestJamHostIsPlaying;
+  JamSyncPayload? _pendingJamSync;
   String? _jamLoadingTrackId;
   bool _lastJamIsHost = false;
+  bool _lastJamIsGuest = false;
+
+  bool get isJamGuestLocked => KhangJamService.instance.isGuest;
+
+  bool _blockIfJamGuest() {
+    if (KhangJamService.instance.isGuest) {
+      showNotice('Chỉ Host mới có quyền phát nhạc & tua trong Phòng Jam');
+      return true;
+    }
+    return false;
+  }
 
   static String encodeResumeSnapshot({
     required Track track,
@@ -646,6 +659,16 @@ class AppState extends ChangeNotifier {
 
     _playerSubs.add(
       audioHandler.playingStream.listen((playing) {
+        if (playing &&
+            KhangJamService.instance.isGuest &&
+            _latestJamHostIsPlaying == false) {
+          unawaited(audioHandler.pause());
+          if (_isPlaying) {
+            _isPlaying = false;
+            notifyListeners();
+          }
+          return;
+        }
         if (_isPlaying != playing) {
           _isPlaying = playing;
           notifyListeners();
@@ -675,7 +698,10 @@ class AppState extends ChangeNotifier {
             _isBuffering = false;
             changed = true;
           }
-          if (!_isPlaying && audioHandler.isPlaying) {
+          if (!_isPlaying &&
+              audioHandler.isPlaying &&
+              !(KhangJamService.instance.isGuest &&
+                  _latestJamHostIsPlaying == false)) {
             _isPlaying = true;
             changed = true;
           }
@@ -727,8 +753,35 @@ class AppState extends ChangeNotifier {
       unawaited(_handleJamHostSync(payload));
     };
     jam.onQueueAddReceived = (track, sender) {
-      addToQueue(track, showDefaultNotice: false);
+      final wasRemote = _applyingRemoteJamSync;
+      _applyingRemoteJamSync = true;
+      try {
+        addToQueue(track, showDefaultNotice: false);
+      } finally {
+        _applyingRemoteJamSync = wasRemote;
+      }
       showNotice('$sender đã thêm "${track.title}" vào hàng đợi Jam');
+      if (jam.isHost) {
+        unawaited(_broadcastJamHostSync());
+      }
+    };
+    jam.onQueueRemoveReceived = (trackId, sender) {
+      final cid = canonicalJamTrackId(trackId);
+      final curCid = canonicalJamTrackId(_currentTrack?.id ?? '');
+      if (cid.isEmpty || cid == curCid) return;
+      final before = _queue.length;
+      _queue = _queue.where((t) => canonicalJamTrackId(t.id) != cid).toList();
+      if (_queue.length != before) {
+        if (_queuedShuffleNextId != null &&
+            canonicalJamTrackId(_queuedShuffleNextId!) == cid) {
+          _queuedShuffleNextId = null;
+        }
+        notifyListeners();
+        showNotice('$sender đã xóa 1 bài khỏi hàng đợi Jam');
+        if (jam.isHost) {
+          unawaited(_broadcastJamHostSync());
+        }
+      }
     };
     _onJamStateChanged();
   }
@@ -737,6 +790,11 @@ class AppState extends ChangeNotifier {
     if (_disposed) return;
     final jam = KhangJamService.instance;
     final nowHost = jam.isHost;
+    final nowGuest = jam.isGuest;
+    if (!nowGuest) {
+      _latestJamHostIsPlaying = null;
+      _pendingJamSync = null;
+    }
     if (nowHost != _lastJamIsHost) {
       _lastJamIsHost = nowHost;
       _jamHeartbeatTimer?.cancel();
@@ -753,6 +811,10 @@ class AppState extends ChangeNotifier {
         );
       }
     }
+    if (nowGuest != _lastJamIsGuest) {
+      _lastJamIsGuest = nowGuest;
+      notifyListeners();
+    }
   }
 
   Future<void> _broadcastJamHostSync({
@@ -765,84 +827,174 @@ class AppState extends ChangeNotifier {
     final track = trackOverride ?? _currentTrack;
     final pos = posOverride ?? _position;
     final playing = isPlayingOverride ?? _isPlaying;
+    final upcoming = track == null
+        ? _queue.take(25).toList()
+        : _queue
+            .where((t) =>
+                canonicalJamTrackId(t.id) != canonicalJamTrackId(track.id))
+            .take(25)
+            .toList();
     await jam.broadcastHostSync(
       track: track,
       positionSeconds: pos.inMilliseconds / 1000.0,
       isPlaying: playing,
+      queue: upcoming,
     );
   }
 
   Future<void> _handleJamHostSync(JamSyncPayload payload) async {
     final jam = KhangJamService.instance;
     if (!jam.isGuest || _disposed) return;
+
+    // Always capture the latest host play/pause intent immediately and never drop a pause.
+    _latestJamHostIsPlaying = payload.isPlaying;
+    _pendingJamSync = payload;
+    if (!payload.isPlaying) {
+      unawaited(audioHandler.pause());
+      if (_isPlaying) {
+        _isPlaying = false;
+        notifyListeners();
+      }
+    }
+
     if (_applyingRemoteJamSync) return;
     _applyingRemoteJamSync = true;
     try {
-      final expectedSec = computeGuestExpectedPositionSeconds(
-        payload,
-        DateTime.now().millisecondsSinceEpoch,
-      );
-      final targetTrack = payload.track;
-      if (targetTrack == null) {
-        if (_isPlaying) {
+      while (_pendingJamSync != null && !_disposed && jam.isGuest) {
+        final nextPayload = _pendingJamSync!;
+        _pendingJamSync = null;
+        await _applySingleJamHostSync(nextPayload);
+      }
+    } finally {
+      _applyingRemoteJamSync = false;
+    }
+  }
+
+  void _mergeQueueFromJamHost(Track? hostCurrent, List<Track> hostUpcoming) {
+    final desired = <Track>[];
+    final seen = <String>{};
+    if (hostCurrent != null) {
+      final cid = canonicalJamTrackId(hostCurrent.id);
+      if (seen.add(cid)) desired.add(hostCurrent);
+    } else if (_currentTrack != null) {
+      final cid = canonicalJamTrackId(_currentTrack!.id);
+      if (seen.add(cid)) desired.add(_currentTrack!);
+    }
+    for (final t in hostUpcoming) {
+      final cid = canonicalJamTrackId(t.id);
+      if (seen.add(cid)) desired.add(t);
+    }
+    final currentKey = _queue.map((t) => canonicalJamTrackId(t.id)).join('|');
+    final desiredKey = desired.map((t) => canonicalJamTrackId(t.id)).join('|');
+    if (desired.isNotEmpty && currentKey != desiredKey) {
+      _queue = desired;
+      notifyListeners();
+    }
+  }
+
+  Future<void> _applySingleJamHostSync(JamSyncPayload payload) async {
+    final jam = KhangJamService.instance;
+    if (!jam.isGuest || _disposed) return;
+    final expectedSec = computeGuestExpectedPositionSeconds(
+      payload,
+      DateTime.now().millisecondsSinceEpoch,
+    );
+    final targetTrack = payload.track;
+
+    if (payload.queue != null) {
+      _mergeQueueFromJamHost(targetTrack, payload.queue!);
+    }
+
+    if (targetTrack == null) {
+      _latestJamHostIsPlaying = false;
+      await audioHandler.pause();
+      if (_isPlaying) {
+        _isPlaying = false;
+        notifyListeners();
+      }
+      return;
+    }
+
+    final targetCid = canonicalJamTrackId(targetTrack.id);
+    final localCid = canonicalJamTrackId(_currentTrack?.id ?? '');
+
+    if (targetCid != localCid) {
+      if (_jamLoadingTrackId == targetCid && _isLoadingStream) {
+        if (_latestJamHostIsPlaying == false) {
           await audioHandler.pause();
         }
         return;
       }
-
-      final targetCid = canonicalJamTrackId(targetTrack.id);
-      final localCid = canonicalJamTrackId(_currentTrack?.id ?? '');
-
-      if (targetCid != localCid) {
-        if (_jamLoadingTrackId == targetCid && _isLoadingStream) return;
-        _jamLoadingTrackId = targetCid;
-        try {
-          await playTrack(
-            targetTrack,
-            isManualSwitch: false,
-            initialPosition: Duration(milliseconds: (expectedSec * 1000).round()),
-          );
-          if (_disposed || !jam.isGuest) return;
-          if (canonicalJamTrackId(_currentTrack?.id ?? '') != targetCid) return;
-          if (!payload.isPlaying && _isPlaying) {
+      _jamLoadingTrackId = targetCid;
+      try {
+        await _playTrackInternal(
+          targetTrack,
+          contextQueue: _queue.isNotEmpty ? _queue : [targetTrack],
+          isManualSwitch: false,
+          initialPosition: Duration(milliseconds: (expectedSec * 1000).round()),
+        );
+        if (_disposed || !jam.isGuest) return;
+        if (_pendingJamSync != null) {
+          if (_latestJamHostIsPlaying == false) {
             await audioHandler.pause();
-          } else if (payload.isPlaying) {
-            final postExpectedSec = computeGuestExpectedPositionSeconds(
-              payload,
-              DateTime.now().millisecondsSinceEpoch,
-            );
-            final localSec = _position.inMilliseconds / 1000.0;
-            if (shouldGuestSeek(localSec, postExpectedSec, thresholdSeconds: 1.0)) {
-              await audioHandler.seek(
-                Duration(milliseconds: (postExpectedSec * 1000).round()),
-              );
-            }
           }
-        } finally {
-          if (_jamLoadingTrackId == targetCid) {
-            _jamLoadingTrackId = null;
+          return;
+        }
+        if (canonicalJamTrackId(_currentTrack?.id ?? '') != targetCid) return;
+        if (_latestJamHostIsPlaying == false || !payload.isPlaying) {
+          await audioHandler.pause();
+          if (_isPlaying) {
+            _isPlaying = false;
+            notifyListeners();
+          }
+        } else {
+          final postExpectedSec = computeGuestExpectedPositionSeconds(
+            payload,
+            DateTime.now().millisecondsSinceEpoch,
+          );
+          final localSec = _position.inMilliseconds / 1000.0;
+          if (shouldGuestSeek(localSec, postExpectedSec, thresholdSeconds: 1.0)) {
+            await audioHandler.seek(
+              Duration(milliseconds: (postExpectedSec * 1000).round()),
+            );
           }
         }
-        return;
+      } finally {
+        if (_jamLoadingTrackId == targetCid) {
+          _jamLoadingTrackId = null;
+        }
       }
+      return;
+    }
 
-      // Same track: never disturb an active stream resolve.
-      if (_isLoadingStream) return;
-
-      if (payload.isPlaying && !_isPlaying) {
-        await audioHandler.play();
-      } else if (!payload.isPlaying && _isPlaying) {
-        await audioHandler.pause();
+    // Same track: pause must execute unconditionally even while stream is resolving.
+    if (!payload.isPlaying || _latestJamHostIsPlaying == false) {
+      await audioHandler.pause();
+      if (_isPlaying) {
+        _isPlaying = false;
+        notifyListeners();
       }
-
-      final localSec = _position.inMilliseconds / 1000.0;
-      if (shouldGuestSeek(localSec, expectedSec, thresholdSeconds: 1.0)) {
-        await audioHandler.seek(
-          Duration(milliseconds: (expectedSec * 1000).round()),
-        );
+      if (!_isLoadingStream) {
+        final localSec = _position.inMilliseconds / 1000.0;
+        if (shouldGuestSeek(localSec, expectedSec, thresholdSeconds: 1.0)) {
+          await audioHandler.seek(
+            Duration(milliseconds: (expectedSec * 1000).round()),
+          );
+        }
       }
-    } finally {
-      _applyingRemoteJamSync = false;
+      return;
+    }
+
+    // Same track, Host playing: never disturb an active stream resolve.
+    if (_isLoadingStream) return;
+    if (!_isPlaying) {
+      await audioHandler.play();
+    }
+    final localSec = _position.inMilliseconds / 1000.0;
+    if (shouldGuestSeek(localSec, expectedSec, thresholdSeconds: 1.0)) {
+      await audioHandler.seek(
+        Duration(milliseconds: (expectedSec * 1000).round()),
+      );
     }
   }
 
@@ -2083,6 +2235,27 @@ class AppState extends ChangeNotifier {
     int? transitionDirection,
     Duration? initialPosition,
   }) async {
+    if (!_applyingRemoteJamSync && _blockIfJamGuest()) return;
+    return _playTrackInternal(
+      track,
+      contextQueue: contextQueue,
+      forceRefreshStream: forceRefreshStream,
+      preferMuxed: preferMuxed,
+      isManualSwitch: isManualSwitch,
+      transitionDirection: transitionDirection,
+      initialPosition: initialPosition,
+    );
+  }
+
+  Future<void> _playTrackInternal(
+    Track track, {
+    List<Track>? contextQueue,
+    bool forceRefreshStream = false,
+    bool preferMuxed = false,
+    bool isManualSwitch = true,
+    int? transitionDirection,
+    Duration? initialPosition,
+  }) async {
     Duration? effectiveInitialPosition = initialPosition;
     if (effectiveInitialPosition == null &&
         !_applyingRemoteJamSync &&
@@ -3089,6 +3262,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> togglePlayPause() async {
+    if (!_applyingRemoteJamSync && _blockIfJamGuest()) return;
     HapticFeedback.lightImpact();
     if (_isRestoredPausedTrack && _currentTrack != null) {
       final track = _currentTrack!;
@@ -3096,7 +3270,7 @@ class AppState extends ChangeNotifier {
       final resumePos = _pendingResumePosition;
       _isRestoredPausedTrack = false;
       _pendingResumePosition = Duration.zero;
-      await playTrack(
+      await _playTrackInternal(
         track,
         contextQueue: resumeQueue.isNotEmpty ? resumeQueue : [track],
         initialPosition: resumePos > Duration.zero ? resumePos : null,
@@ -3105,13 +3279,20 @@ class AppState extends ChangeNotifier {
     }
     if (_isPlaying) {
       unawaited(_persistResumeSnapshot());
+      if (!_applyingRemoteJamSync && KhangJamService.instance.isHost) {
+        unawaited(_broadcastJamHostSync(isPlayingOverride: false));
+      }
       await audioHandler.pause();
     } else {
+      if (!_applyingRemoteJamSync && KhangJamService.instance.isHost) {
+        unawaited(_broadcastJamHostSync(isPlayingOverride: true));
+      }
       await audioHandler.play();
     }
   }
 
   Future<void> seekTo(Duration pos) async {
+    if (!_applyingRemoteJamSync && _blockIfJamGuest()) return;
     await audioHandler.seek(pos);
     if (!_applyingRemoteJamSync && KhangJamService.instance.isHost) {
       unawaited(_broadcastJamHostSync(posOverride: pos));
@@ -3286,6 +3467,9 @@ class AppState extends ChangeNotifier {
     if (!_queue.any((t) => canonicalJamTrackId(t.id) == cid)) {
       _queue = [..._queue, track];
       notifyListeners();
+      if (!_applyingRemoteJamSync && KhangJamService.instance.isHost) {
+        unawaited(_broadcastJamHostSync());
+      }
       if (showDefaultNotice) {
         showNotice('Đã thêm "${track.title}" vào danh sách chờ');
       }
@@ -3293,11 +3477,16 @@ class AppState extends ChangeNotifier {
   }
 
   void removeFromQueue(String trackId) {
-    if (_queuedShuffleNextId == trackId) {
+    final cid = canonicalJamTrackId(trackId);
+    if (_queuedShuffleNextId != null &&
+        canonicalJamTrackId(_queuedShuffleNextId!) == cid) {
       _queuedShuffleNextId = null;
     }
-    _queue = _queue.where((t) => t.id != trackId).toList();
+    _queue = _queue.where((t) => canonicalJamTrackId(t.id) != cid).toList();
     notifyListeners();
+    if (!_applyingRemoteJamSync && KhangJamService.instance.isHost) {
+      unawaited(_broadcastJamHostSync());
+    }
   }
 
   void clearUpcomingQueue() {
@@ -3309,10 +3498,14 @@ class AppState extends ChangeNotifier {
       _queue = [];
     }
     notifyListeners();
+    if (!_applyingRemoteJamSync && KhangJamService.instance.isHost) {
+      unawaited(_broadcastJamHostSync());
+    }
     showNotice('Đã xóa danh sách chờ');
   }
 
   Future<void> skipNext({bool isManual = true}) async {
+    if (!_applyingRemoteJamSync && _blockIfJamGuest()) return;
     if (isManual) HapticFeedback.lightImpact();
     if (_queue.isEmpty || _currentTrack == null) return;
     final Track? target = (_isShuffle && _queue.length > 1)
@@ -3327,7 +3520,7 @@ class AppState extends ChangeNotifier {
       await _executeTrueCrossfade(target, isManual: isManual);
       return;
     }
-    await playTrack(
+    await _playTrackInternal(
       target,
       contextQueue: _queue,
       isManualSwitch: isManual,
@@ -3336,6 +3529,7 @@ class AppState extends ChangeNotifier {
   }
 
   Future<void> skipPrevious() async {
+    if (!_applyingRemoteJamSync && _blockIfJamGuest()) return;
     HapticFeedback.lightImpact();
     if (_position.inSeconds > 3) {
       await seekTo(Duration.zero);
@@ -3344,7 +3538,7 @@ class AppState extends ChangeNotifier {
     if (_queue.isEmpty || _currentTrack == null) return;
     final idx = _queue.indexWhere((t) => t.id == _currentTrack!.id);
     if (idx > 0) {
-      await playTrack(
+      await _playTrackInternal(
         _queue[idx - 1],
         contextQueue: _queue,
         isManualSwitch: true,
@@ -3361,6 +3555,10 @@ class AppState extends ChangeNotifier {
       unawaited(removePodcastContinue(finishedTrack.id));
     }
     if (_sleepTimer.handleTrackCompleted()) {
+      unawaited(audioHandler.pause());
+      return;
+    }
+    if (KhangJamService.instance.isGuest) {
       unawaited(audioHandler.pause());
       return;
     }
@@ -3678,6 +3876,7 @@ class AppState extends ChangeNotifier {
     jam.onSyncRequested = null;
     jam.onHostSyncReceived = null;
     jam.onQueueAddReceived = null;
+    jam.onQueueRemoveReceived = null;
     _connectivitySub?.cancel();
     _connectivity.dispose();
     _sleepTimer.dispose();

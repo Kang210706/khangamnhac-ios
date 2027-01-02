@@ -963,11 +963,16 @@ Future<void> showTrackOptionsSheet(
                           'Thêm vào hàng đợi Jam',
                           style: TextStyle(color: p.textPrimary, fontSize: 14),
                         ),
-                        onTap: () {
+                        onTap: () async {
                           Navigator.pop(ctx);
-                          unawaited(
-                            KhangJamService.instance.broadcastQueueAdd(track),
-                          );
+                          final ok = await KhangJamService.instance
+                              .broadcastQueueAdd(track);
+                          if (!ok) {
+                            state.showNotice(
+                              'Host đã khóa quyền thêm/xóa bài cho Khách',
+                            );
+                            return;
+                          }
                           state.addToQueue(track, showDefaultNotice: false);
                           state.showNotice(
                             'Đã thêm "${track.title}" vào hàng đợi Jam',

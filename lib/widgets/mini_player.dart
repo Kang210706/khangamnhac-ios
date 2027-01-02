@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../providers/app_state.dart';
 import '../screens/now_playing_screen.dart';
+import '../services/khang_jam_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/high_res_artwork.dart';
 import 'glass_components.dart';
@@ -66,6 +67,7 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer>
   }
 
   void _onHorizontalDragUpdate(DragUpdateDetails details) {
+    if (KhangJamService.instance.isGuest) return;
     if (_snapCtrl.isAnimating) _snapCtrl.stop();
     final cur = _dragOffset.value;
     _dragOffset.value = Offset(
@@ -75,6 +77,13 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer>
   }
 
   void _onHorizontalDragEnd(DragEndDetails details) {
+    if (KhangJamService.instance.isGuest) {
+      ref.read(appStateProvider).showNotice(
+            'Chỉ Host mới có quyền phát nhạc & tua trong Phòng Jam',
+          );
+      _animateSnapBack();
+      return;
+    }
     final velocity = details.primaryVelocity ?? 0;
     final dx = _dragOffset.value.dx;
     if (velocity < -260 || dx < -36) {
@@ -117,6 +126,7 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer>
     final isLoading = ref.watch(
       appStateProvider.select((s) => s.isLoadingStream),
     );
+    final isJamGuest = ref.watch(jamProvider.select((j) => j.isGuest));
     final showSpinner = isLoading || (isBuffering && !isPlaying);
     final upcoming = ref.watch(
       appStateProvider.select((s) => s.nextTrack),
@@ -306,30 +316,36 @@ class _MiniPlayerState extends ConsumerState<MiniPlayer>
                                 ),
                               )
                             else
-                              IconButton(
-                                onPressed: () {
-                                  HapticFeedback.lightImpact();
-                                  ref.read(appStateProvider).togglePlayPause();
-                                },
-                                iconSize: 25,
-                                visualDensity: VisualDensity.compact,
-                                icon: Icon(
-                                  isPlaying
-                                      ? CupertinoIcons.pause_fill
-                                      : CupertinoIcons.play_fill,
-                                  color: p.textPrimary,
+                              Opacity(
+                                opacity: isJamGuest ? 0.42 : 1.0,
+                                child: IconButton(
+                                  onPressed: () {
+                                    HapticFeedback.lightImpact();
+                                    ref.read(appStateProvider).togglePlayPause();
+                                  },
+                                  iconSize: 25,
+                                  visualDensity: VisualDensity.compact,
+                                  icon: Icon(
+                                    isPlaying
+                                        ? CupertinoIcons.pause_fill
+                                        : CupertinoIcons.play_fill,
+                                    color: p.textPrimary,
+                                  ),
                                 ),
                               ),
-                            IconButton(
-                              onPressed: () {
-                                HapticFeedback.lightImpact();
-                                ref.read(appStateProvider).skipNext();
-                              },
-                              iconSize: 22,
-                              visualDensity: VisualDensity.compact,
-                              icon: Icon(
-                                CupertinoIcons.forward_fill,
-                                color: p.textPrimary,
+                            Opacity(
+                              opacity: isJamGuest ? 0.42 : 1.0,
+                              child: IconButton(
+                                onPressed: () {
+                                  HapticFeedback.lightImpact();
+                                  ref.read(appStateProvider).skipNext();
+                                },
+                                iconSize: 22,
+                                visualDensity: VisualDensity.compact,
+                                icon: Icon(
+                                  CupertinoIcons.forward_fill,
+                                  color: p.textPrimary,
+                                ),
                               ),
                             ),
                           ],

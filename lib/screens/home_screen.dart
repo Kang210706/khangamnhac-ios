@@ -7,7 +7,6 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/music_models.dart';
 import '../providers/app_state.dart';
-import '../services/khang_jam_service.dart';
 import '../services/taste_discovery_service.dart';
 import '../theme/app_theme.dart';
 import '../utils/app_strings.dart';
@@ -16,7 +15,6 @@ import '../widgets/khang_logo.dart';
 import '../widgets/scifi_cover_transition.dart';
 import '../widgets/track_widgets.dart';
 import 'album_detail_screen.dart';
-import 'jam_room_screen.dart';
 import 'listening_history_screen.dart';
 import 'user_profile_screen.dart';
 
@@ -77,9 +75,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
     );
     final followedArtists = ref.watch(
       appStateProvider.select((s) => s.followedArtists),
-    );
-    final isJamConnected = ref.watch(
-      jamProvider.select((j) => j.isConnected),
     );
     final avatarPath = ref.watch(
       appStateProvider.select((s) => s.userAvatarPath),
@@ -236,14 +231,6 @@ class _HomeScreenState extends ConsumerState<HomeScreen> {
                                           ),
                                   ),
                                 ),
-                              ),
-                              const SizedBox(width: 8),
-                              _HeaderQuickAction(
-                                key: const Key('home_jam_button'),
-                                icon: CupertinoIcons.person_2_fill,
-                                tooltip: tr('Khang Jam', 'Khang Jam'),
-                                showLiveDot: isJamConnected,
-                                onTap: () => openJamRoomScreen(context),
                               ),
                               const SizedBox(width: 8),
                               _HeaderQuickAction(
@@ -734,14 +721,11 @@ class _HeaderQuickAction extends StatefulWidget {
   final IconData icon;
   final String tooltip;
   final VoidCallback? onTap;
-  final bool showLiveDot;
 
   const _HeaderQuickAction({
-    super.key,
     required this.icon,
     required this.tooltip,
     this.onTap,
-    this.showLiveDot = false,
   });
 
   @override
@@ -774,43 +758,20 @@ class _HeaderQuickActionState extends State<_HeaderQuickAction> {
             scale: _pressed ? 0.94 : (_hovered ? 1.06 : 1.0),
             duration: kMicroDuration,
             curve: kMicroCurve,
-            child: Stack(
-              clipBehavior: Clip.none,
-              children: [
-                AnimatedContainer(
-                  duration: kMicroDuration,
-                  curve: kMicroCurve,
-                  width: 36,
-                  height: 36,
-                  decoration: BoxDecoration(
-                    shape: BoxShape.circle,
-                    color: widget.showLiveDot
-                        ? const Color(0xFF34C759).withValues(alpha: 0.16)
-                        : (active ? p.accent.withValues(alpha: 0.14) : p.panel),
-                  ),
-                  child: Icon(
-                    widget.icon,
-                    size: 17,
-                    color: widget.showLiveDot
-                        ? const Color(0xFF34C759)
-                        : (active ? p.accent : p.textPrimary),
-                  ),
-                ),
-                if (widget.showLiveDot)
-                  Positioned(
-                    top: 1,
-                    right: 1,
-                    child: Container(
-                      width: 9,
-                      height: 9,
-                      decoration: BoxDecoration(
-                        shape: BoxShape.circle,
-                        color: const Color(0xFF34C759),
-                        border: Border.all(color: p.canvas, width: 1.5),
-                      ),
-                    ),
-                  ),
-              ],
+            child: AnimatedContainer(
+              duration: kMicroDuration,
+              curve: kMicroCurve,
+              width: 36,
+              height: 36,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                color: active ? p.accent.withValues(alpha: 0.14) : p.panel,
+              ),
+              child: Icon(
+                widget.icon,
+                size: 17,
+                color: active ? p.accent : p.textPrimary,
+              ),
             ),
           ),
         ),

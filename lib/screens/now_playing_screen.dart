@@ -241,6 +241,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
   }
 
   void _onArtHorizontalDragUpdate(DragUpdateDetails details) {
+    if (KhangJamService.instance.isGuest) return;
     if (_artSnapCtrl.isAnimating) _artSnapCtrl.stop();
     final next = (_artSwipeDx.value + (details.primaryDelta ?? 0))
         .clamp(-72.0, 72.0);
@@ -255,6 +256,13 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
   }
 
   void _onArtHorizontalDragEnd(DragEndDetails details) {
+    if (KhangJamService.instance.isGuest) {
+      ref.read(appStateProvider).showNotice(
+            'Chỉ Host mới có quyền phát nhạc & tua trong Phòng Jam',
+          );
+      _animateArtSnapBack();
+      return;
+    }
     final v = details.primaryVelocity ?? 0;
     if (v < -300 || _artSwipeDx.value <= -48) {
       HapticFeedback.lightImpact();
@@ -310,6 +318,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
     final isLoadingStream = ref.watch(
       appStateProvider.select((s) => s.isLoadingStream),
     );
+    final isJamGuest = ref.watch(jamProvider.select((j) => j.isGuest));
     final showSpinner = isLoadingStream || (isBuffering && !isPlaying);
     final isLiked = ref.watch(
       appStateProvider.select((s) => s.likedTrackIds.contains(track.id)),
@@ -821,10 +830,53 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
                                 ),
                                 ),
                                 const SizedBox(height: 18),
-                                const RepaintBoundary(
-                                    child: TrackScrubberWidget()),
+                                RepaintBoundary(
+                                  child: TrackScrubberWidget(
+                                    readOnly: isJamGuest,
+                                  ),
+                                ),
+                                if (isJamGuest) ...[
+                                  const SizedBox(height: 10),
+                                  Container(
+                                    padding: const EdgeInsets.symmetric(
+                                      horizontal: 12,
+                                      vertical: 5,
+                                    ),
+                                    decoration: BoxDecoration(
+                                      color: const Color(0xFF34C759)
+                                          .withValues(alpha: 0.16),
+                                      borderRadius: BorderRadius.circular(999),
+                                      border: Border.all(
+                                        color: const Color(0xFF34C759)
+                                            .withValues(alpha: 0.42),
+                                        width: 0.6,
+                                      ),
+                                    ),
+                                    child: const Row(
+                                      mainAxisSize: MainAxisSize.min,
+                                      children: [
+                                        Icon(
+                                          CupertinoIcons.lock_fill,
+                                          size: 11.5,
+                                          color: Color(0xFF34C759),
+                                        ),
+                                        SizedBox(width: 5),
+                                        Text(
+                                          'Đang đồng bộ theo Host · Chỉ Host điều khiển',
+                                          style: TextStyle(
+                                            fontSize: 11.5,
+                                            fontWeight: FontWeight.w700,
+                                            color: Color(0xFF34C759),
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ],
                                 const SizedBox(height: 16),
-                                Row(
+                                Opacity(
+                                  opacity: isJamGuest ? 0.50 : 1.0,
+                                  child: Row(
                                   mainAxisAlignment:
                                       MainAxisAlignment.spaceBetween,
                                   children: [
@@ -836,6 +888,12 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
                                           : Colors.white
                                               .withValues(alpha: 0.58),
                                       onTap: () {
+                                        if (isJamGuest) {
+                                          ref.read(appStateProvider).showNotice(
+                                                'Chỉ Host mới có quyền phát nhạc & tua trong Phòng Jam',
+                                              );
+                                          return;
+                                        }
                                         HapticFeedback.selectionClick();
                                         ref
                                             .read(appStateProvider)
@@ -974,6 +1032,12 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
                                           : Colors.white
                                               .withValues(alpha: 0.58),
                                       onTap: () {
+                                        if (isJamGuest) {
+                                          ref.read(appStateProvider).showNotice(
+                                                'Chỉ Host mới có quyền phát nhạc & tua trong Phòng Jam',
+                                              );
+                                          return;
+                                        }
                                         HapticFeedback.selectionClick();
                                         ref
                                             .read(appStateProvider)
@@ -981,6 +1045,7 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
                                       },
                                     ),
                                   ],
+                                ),
                                 ),
                                 const SizedBox(height: 18),
                                 SingleChildScrollView(
@@ -1378,7 +1443,9 @@ class _NowPlayingScreenState extends ConsumerState<NowPlayingScreen>
 }
 
 class TrackScrubberWidget extends ConsumerStatefulWidget {
-  const TrackScrubberWidget({super.key});
+  final bool readOnly;
+
+  const TrackScrubberWidget({super.key, this.readOnly = false});
 
   @override
   ConsumerState<TrackScrubberWidget> createState() =>
@@ -1468,15 +1535,23 @@ class _TrackScrubberWidgetState extends ConsumerState<TrackScrubberWidget> {
               key: const Key('track_scrubber_gesture'),
               behavior: HitTestBehavior.opaque,
               onHorizontalDragStart: (details) {
+                if (widget.readOnly) {
+                  ref.read(appStateProvider).showNotice(
+                        'Chỉ Host mới có quyền phát nhạc & tua trong Phòng Jam',
+                      );
+                  return;
+                }
                 HapticFeedback.selectionClick();
                 _hitEdgeHaptic = false;
                 setState(() => _dragging = true);
                 _updateFromDx(details.localPosition.dx, width, totalSec);
               },
               onHorizontalDragUpdate: (details) {
+                if (widget.readOnly) return;
                 _updateFromDx(details.localPosition.dx, width, totalSec);
               },
               onHorizontalDragEnd: (_) {
+                if (widget.readOnly) return;
                 HapticFeedback.selectionClick();
                 final targetSec = _dragSec ?? currentSec;
                 ref.read(appStateProvider).seekTo(
@@ -1490,6 +1565,7 @@ class _TrackScrubberWidgetState extends ConsumerState<TrackScrubberWidget> {
                 });
               },
               onHorizontalDragCancel: () {
+                if (widget.readOnly) return;
                 setState(() {
                   _dragging = false;
                   _dragSec = null;
@@ -1497,6 +1573,12 @@ class _TrackScrubberWidgetState extends ConsumerState<TrackScrubberWidget> {
                 });
               },
               onTapDown: (details) {
+                if (widget.readOnly) {
+                  ref.read(appStateProvider).showNotice(
+                        'Chỉ Host mới có quyền phát nhạc & tua trong Phòng Jam',
+                      );
+                  return;
+                }
                 HapticFeedback.selectionClick();
                 final next =
                     ((details.localPosition.dx / width).clamp(0.0, 1.0)) *

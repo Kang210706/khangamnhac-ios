@@ -9,12 +9,14 @@ import 'package:flutter_dotenv/flutter_dotenv.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'providers/app_state.dart';
 import 'screens/home_screen.dart';
+import 'screens/jam_room_screen.dart';
 import 'screens/library_screen.dart';
 import 'screens/search_screen.dart';
 import 'screens/settings_screen.dart';
 import 'services/app_update_service.dart';
 import 'services/audio_handler.dart';
 import 'services/hive_cache_service.dart';
+import 'services/khang_jam_service.dart';
 import 'services/remote_config_service.dart';
 import 'services/rust_core_bridge.dart';
 import 'services/supabase_sync_service.dart';
@@ -112,7 +114,7 @@ class MainShell extends ConsumerStatefulWidget {
 
 class _MainShellState extends ConsumerState<MainShell>
     with WidgetsBindingObserver {
-  // Tab order: 0 = Home, 1 = Library, 2 = Search, 3 = Settings
+  // Tab order: 0 = Home, 1 = Library, 2 = Jam, 3 = Search, 4 = Settings
   final ValueNotifier<int> _tabIndexNotifier = ValueNotifier<int>(0);
   final ValueNotifier<int> _librarySegmentNotifier = ValueNotifier<int>(0);
   bool _showIntro = true;
@@ -130,6 +132,7 @@ class _MainShellState extends ConsumerState<MainShell>
         onOpenSettings: _openSettingsTab,
       ),
       LibraryScreen(segmentNotifier: _librarySegmentNotifier),
+      const JamRoomScreen(embedded: true),
       const SearchScreen(),
       const SettingsScreen(),
     ];
@@ -180,7 +183,7 @@ class _MainShellState extends ConsumerState<MainShell>
   }
 
   void _openSettingsTab() {
-    _selectTab(3);
+    _selectTab(4);
   }
 
   @override
@@ -456,6 +459,12 @@ class _AppleBottomDock extends ConsumerWidget {
     final hasTrack = ref.watch(
       currentTrackProvider.select((t) => t != null),
     );
+    final jamConnected = ref.watch(
+      jamProvider.select((j) => j.isConnected),
+    );
+    final jamMemberCount = ref.watch(
+      jamProvider.select((j) => j.memberCount),
+    );
 
     final tabBarColor = p.isLight
         ? const Color(0xF0F9F9FB)
@@ -491,18 +500,29 @@ class _AppleBottomDock extends ConsumerWidget {
                   onTap: () => onSelectTab(1),
                 ),
                 _AppleTabItem(
+                  key: const Key('dock_jam_tab'),
                   active: currentIndex == 2,
-                  icon: CupertinoIcons.search,
-                  activeIcon: CupertinoIcons.search,
-                  label: tr('Tìm kiếm', 'Search'),
+                  icon: CupertinoIcons.person_2,
+                  activeIcon: CupertinoIcons.person_2_fill,
+                  activeColorOverride: jamConnected ? const Color(0xFF34C759) : null,
+                  showLiveBadge: jamConnected,
+                  liveBadgeCount: jamMemberCount,
+                  label: tr('Phòng Jam', 'Jam'),
                   onTap: () => onSelectTab(2),
                 ),
                 _AppleTabItem(
                   active: currentIndex == 3,
+                  icon: CupertinoIcons.search,
+                  activeIcon: CupertinoIcons.search,
+                  label: tr('Tìm kiếm', 'Search'),
+                  onTap: () => onSelectTab(3),
+                ),
+                _AppleTabItem(
+                  active: currentIndex == 4,
                   icon: CupertinoIcons.gear,
                   activeIcon: CupertinoIcons.gear_solid,
                   label: tr('Cài đặt', 'Settings'),
-                  onTap: () => onSelectTab(3),
+                  onTap: () => onSelectTab(4),
                 ),
               ],
             ),
@@ -560,13 +580,20 @@ class _AppleTabItem extends StatefulWidget {
   final IconData activeIcon;
   final String label;
   final VoidCallback onTap;
+  final Color? activeColorOverride;
+  final bool showLiveBadge;
+  final int liveBadgeCount;
 
   const _AppleTabItem({
+    super.key,
     required this.active,
     required this.icon,
     required this.activeIcon,
     required this.label,
     required this.onTap,
+    this.activeColorOverride,
+    this.showLiveBadge = false,
+    this.liveBadgeCount = 0,
   });
 
   @override
@@ -579,7 +606,10 @@ class _AppleTabItemState extends State<_AppleTabItem> {
   @override
   Widget build(BuildContext context) {
     final p = context.palette;
-    final color = widget.active ? p.accent : p.textSecondary;
+    final activeColor = widget.activeColorOverride ?? p.accent;
+    final color = widget.active
+        ? activeColor
+        : (widget.showLiveBadge ? const Color(0xFF34C759) : p.textSecondary);
 
     return Expanded(
       child: GestureDetector(
@@ -595,10 +625,46 @@ class _AppleTabItemState extends State<_AppleTabItem> {
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              Icon(
-                widget.active ? widget.activeIcon : widget.icon,
-                size: 22,
-                color: color,
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Icon(
+                    widget.active ? widget.activeIcon : widget.icon,
+                    size: 21,
+                    color: color,
+                  ),
+                  if (widget.showLiveBadge)
+                    Positioned(
+                      right: -8,
+                      top: -4,
+                      child: Container(
+                        padding: EdgeInsets.symmetric(
+                          horizontal: widget.liveBadgeCount > 0 ? 4 : 3.5,
+                          vertical: 1,
+                        ),
+                        constraints: const BoxConstraints(minWidth: 14, minHeight: 14),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFF34C759),
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(
+                            color: p.isLight ? Colors.white : const Color(0xFF141416),
+                            width: 1.2,
+                          ),
+                        ),
+                        child: Center(
+                          child: Text(
+                            widget.liveBadgeCount > 0 ? '${widget.liveBadgeCount}' : '•',
+                            style: const TextStyle(
+                              fontSize: 8.5,
+                              height: 1.0,
+                              fontWeight: FontWeight.w800,
+                              color: Colors.black,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
               ),
               const SizedBox(height: 2),
               Text(
@@ -606,9 +672,11 @@ class _AppleTabItemState extends State<_AppleTabItem> {
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 10.5,
-                  letterSpacing: -0.1,
-                  fontWeight: widget.active ? FontWeight.w600 : FontWeight.w500,
+                  fontSize: 10,
+                  letterSpacing: -0.15,
+                  fontWeight: (widget.active || widget.showLiveBadge)
+                      ? FontWeight.w600
+                      : FontWeight.w500,
                   color: color,
                 ),
               ),

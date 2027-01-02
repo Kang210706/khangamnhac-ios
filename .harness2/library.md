@@ -65,3 +65,16 @@
   - **Custom User Lyrics**: Priority-0 Hive custom lyrics (`custom_lyric:<trackId>`) with Apple Music center editor dialog from lyrics controls and track options.
   - **Taste Discovery (`taste_discovery_service.dart`)**: 10 genres + 4 time-of-day vibes seeded from history/likes/followed artists, 15m cache, lazy-loaded `1100ms` after Home paints.
   - **Continue Listening Podcasts**: `PodcastContinueEntry` (up to 12 episodes, auto-saved every 5s in `>5s && <dur-15s`, auto-cleared on end), auto-resumed via `initialPosition`, with Home shelf & dismiss button.
+
+## v6.5.0 (Build 24) & Desktop v7.0.1 — Jam v2 Pause Fix, Moderation & Tab Dock
+- **Pause Sync Root-Cause Fix (Both Platforms)**:
+  - Mobile `app_state.dart`: Replaced early-returning `_handleJamHostSync` with a coalescing queue (`_pendingJamSync` + `_latestJamHostIsPlaying`) so Pause packets arriving while loading or syncing are never dropped. Added phantom-play guard in `playingStream` & `positionStream` listeners so iOS `AVPlayer` cannot keep playing after Host pauses. Pause executes unconditionally even during `_isLoadingStream`. Host broadcasts immediately on play/pause/seek/track/queue edits + 6s heartbeat.
+  - Desktop `usePlayerStore.ts` + `App.tsx`: Immediate `set({ isPlaying: false })` on pause, coalescing `latestHostSyncRef`, explicit `pausePlayback()`/`resumePlayback()`, `canonicalJamTrackId` matching, and `track === null` pause handling.
+- **Jam v2 Protocol (`room-meta`, `room-permissions`, `queue-remove`, `queue` in `host-sync`)**:
+  - 3 room-wide Host moderation switches (`allowChat`, `allowReactions`, `allowQueue`) enforced on both sender and receiver (Host is never restricted).
+  - 2-way shared queue sync (up to 25 upcoming tracks) with inline live search & add/remove right inside the Jam room on Mobile and Desktop.
+  - Hard app-wide playback & seek lock when acting as Guest on both platforms (MiniPlayer/NowPlaying/PlayerBar/ImmersivePlayer/MiniPopup/keyboard/media keys/lockscreen skip) with gentle notice.
+- **Mobile Prominent Entry & Apple Music Obsidian Redesign**:
+  - Upgraded bottom dock to 5 tabs (`Trang chủ · Thư viện · Phòng Jam · Tìm kiếm · Cài đặt`) with live emerald badge/count on Tab 2; removed redundant tiny Home header button.
+  - Redesigned `JamRoomScreen` (`embedded: true` / pushed): room name lobby + rename dialog, Host 3-toggle moderation strip, artwork-tinted Spotlight stage, inline live search + shared queue + remove `×`, and restricted Guest lock badges.
+- **Zero Playback Regression**: Mobile `rust/`, `audio_handler.dart`, `rust_core_bridge.dart`, `ios/` and Desktop `src-tauri/src/*.rs` remain completely untouched.
